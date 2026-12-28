@@ -298,6 +298,8 @@ export interface ReadonlyWorldView {
   getFreeItemsInRegion(itemTypeId: ItemTypeId, regionId: RegionId): readonly ItemId[];
   getActiveFluidChunkCount(): number;
   getActiveTempTileCount(): number;
+  getActiveAquiferTileCount(): number;
+  getConstructionPlanCount(): number;
   listIdleUnits(): readonly UnitId[];
   listUnits(): readonly UnitSnapshot[];
   getUnitInfo(unitId: UnitId): UnitSnapshot | null;
@@ -2104,6 +2106,12 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
     getActiveTempTileCount(): number {
       return world.activeTempTiles.size;
     },
+    getActiveAquiferTileCount(): number {
+      return world.activeAquiferTiles.size;
+    },
+    getConstructionPlanCount(): number {
+      return world.constructions.size;
+    },
     listIdleUnits(): readonly UnitId[] {
       const idle: UnitId[] = [];
       for (let id = 1; id < world.units.nextId; id++) {
@@ -2531,6 +2539,7 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
 }
 
 export * from "./boundary";
+export * from "./governor";
 export * from "./ipc";
 export * from "./worker-bus";
 
