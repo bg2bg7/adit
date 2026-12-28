@@ -1,6 +1,6 @@
 # Adit — Permanent Architectural Contract (`00_CONTRACT.md`)
 
-This document defines the immutable cross-phase boundaries for **Adit**. All active development phases (Phases 1–8) and post-Phase 8 horizons (`docs/LONG_TERM_ROADMAP.md`) build on these invariants.
+This document defines the immutable cross-phase boundaries for **Adit**. All active development phases (Phases 1–12) and post-Phase 12 horizons (`docs/LONG_TERM_ROADMAP.md`) build on these invariants.
 
 ---
 
@@ -77,11 +77,14 @@ Do **not** introduce fine-grained intra-tick locks or shared-memory mutation ins
 
 ---
 
-## 6. Forward-Compatibility Guardrails (Horizons A–D)
+## 6. Forward-Compatibility Guardrails (Phases 9–12 & Post-Phase 12 Horizons)
 
-Enforce these constraints during Phases 6–8 without loading `docs/LONG_TERM_ROADMAP.md`:
+Enforce these constraints during Phases 9–12 without loading `docs/LONG_TERM_ROADMAP.md`:
 
 1. **O(1) Snapshot Branching Ready (Horizon A):** Keep 100% of `sim-core` and `civ-core` state in flat, contiguous, copyable `TypedArray` buffers and plain JSON-serializable structs; never couple tick advancement to wall-clock timers or SDL3 frames.
 2. **Unified Chunk & Discriminated-Union Extensibility (Horizon B):** Keep `LinkTable`, `RelationTable`, and `Zone` extensible via discriminated unions; Hell (`Z 15 → 0`) and caverns must use standard `16x16x16` chunks, `WalkableRegion`, and breach events—no special-cased map modes.
 3. **Multi-Fort Boundary Isolation (Horizon C):** `sim-core` and `civ-core` communicate exclusively via timestamped serializable `pkg/protocol` boundary payloads keyed by node/`SettlementId` (never assume only one fortress node exists).
 4. **FFI-Ready SAB Layouts & Pure Raw IDs (Horizon D):** Keep hot-loop arrays (`chunks`, `regions`, `tileFlags`, `liquidDepth`) in `SharedArrayBuffer`-backed `TypedArray`s and resolve all creatures, materials, items, and glyphs via `pkg/raws` integer IDs and TOML manifests.
+5. **Strict 1×1 Unit Occupancy:** Keep all creatures, pack animals, and megabeasts strictly `1×1` in `PlacementTable` and `WalkableRegion`; no 2×2 units or 3×3 wagons (express scale via high mass/knockback and `3×3` AoE attacks).
+6. **Genre-Agnostic Seams (Zero Premature Abstraction):** Keep `tileFlags` physical (`blocksSight`, `blocksMovement`, `airtight`, `conductsPower`), represent `civ-core` seasonal edge passability as generic `availabilityMask` + `transitCost`, and support an optional `canMove3D` capability bit in A\*.
+7. **Module Extraction Protocol (Multi-Game Monorepo Expansion):** Sibling packages under `games/*` may never import each other; extract into `engine/*` or `sim/*` only when a second game needs it (after `/plan` and `/grill-me`); require byte-for-byte golden replay world-hash parity preserving per-subsystem `Xoroshiro128**` PRNG streams, branded integer ID tie-breaking, and integer/fixed-point math order.

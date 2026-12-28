@@ -1,14 +1,15 @@
 # Adit — Session Handoff (`HANDOFF.md`)
 
-> **Cap this file at ~80 lines.** Cold-start token rule: read **ONLY** `AGENTS.md`, `docs/00_CONTRACT.md`, `docs/HANDOFF.md`, and the single active phase spec. Do **NOT** load future phase specs (Phases 9–12) unless explicitly editing the contract.
+> **Cap this file at ~80 lines.** Cold-start token rule: read **ONLY** `AGENTS.md`, `docs/00_CONTRACT.md`, `docs/HANDOFF.md`, and the single active phase spec. Do **NOT** load future phase specs (Phases 10–12) or unnumbered post-Phase 12 horizons unless explicitly editing the contract.
 
 ---
 
 ## Current Status
 
 - **Active Phase:** `Phase 8 (docs/PHASE_8_GOVERNORS_ARENA.md)` — **Complete & merged into `main`** (from `phase-8/governors-arena`)
-- **Completed Phases:** Phases 1–8 complete (`SIM_SCHEMA_VERSION = 6` / `ADIT_WORLD_V6`, `CIV_SCHEMA_VERSION = 2` / `ADIT_CIV_V2`); Phases 9–12 untouched per contract.
-- **Branch Strategy:** `phase-8/governors-arena` merged cleanly (`--no-ff`) into `main`; create a new feature branch for future work.
+- **Next Phase:** `Phase 9 (docs/PHASE_9_BULK_LOGISTICS_GAME_FEEL.md)` — **Not started** (planned)
+- **Completed Phases:** Phases 1–8 complete (`SIM_SCHEMA_VERSION = 6` / `ADIT_WORLD_V6`, `CIV_SCHEMA_VERSION = 2` / `ADIT_CIV_V2`); Phases 9–12 roadmap specs added (implementation not started) and post-Phase 12 horizons unnumbered in `docs/LONG_TERM_ROADMAP.md`.
+- **Branch Strategy:** `phase-8/governors-arena` merged cleanly (`--no-ff`) into `main`; create a new feature branch (e.g., `phase-9/bulk-logistics`) for Phase 9 work.
 
 ## Verified Baseline (`main` — Phase 8 Complete)
 
