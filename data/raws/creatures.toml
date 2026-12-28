@@ -1,0 +1,7 @@
+[[creature]]
+id = "DWARF"
+name = "Dwarf"
+glyph = "@"
+moveTicks = 3
+defaultLabors = ["MINING", "HAULING"]
+tags = ["CITIZEN", "DWARF"]

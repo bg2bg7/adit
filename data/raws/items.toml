@@ -1,0 +1,34 @@
+[[item]]
+id = "PICK"
+name = "Pick"
+stackable = false
+maxStack = 1
+tags = ["TOOL", "MINING_TOOL", "EQUIPPABLE"]
+
+[[item]]
+id = "BOULDER"
+name = "Boulder"
+stackable = true
+maxStack = 100
+tags = ["RAW", "STONE", "BULK"]
+
+[[item]]
+id = "LOG"
+name = "Log"
+stackable = true
+maxStack = 100
+tags = ["RAW", "WOOD", "BULK"]
+
+[[item]]
+id = "BAR"
+name = "Bar"
+stackable = true
+maxStack = 100
+tags = ["REFINED", "METAL", "BULK"]
+
+[[item]]
+id = "BLOCK"
+name = "Block"
+stackable = true
+maxStack = 100
+tags = ["REFINED", "CONSTRUCTION", "BULK"]

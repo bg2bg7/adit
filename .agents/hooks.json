@@ -1,0 +1,11 @@
+{
+  "adit-stop-verify": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./scripts/stop-verify.sh",
+        "timeout": 30
+      }
+    ]
+  }
+}
