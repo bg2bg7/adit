@@ -129,6 +129,7 @@ import {
   setTileGeometry,
   setTileLiquid,
   setTilePrioritySealAt,
+  setTileRevealedAt,
   TileFlag,
   TileMetaFlag,
   TileShape,
@@ -288,6 +289,7 @@ import {
 } from "./tables/reservation";
 import {
   createTacticalState,
+  deploySquadForBreach,
   findNearestSafeTileForUnit,
   findSiegeForUnit,
   registerLostScoutContact,
@@ -296,6 +298,7 @@ import {
   type SiegePhase,
   stepSiegeControllers,
   stepSquadBrains,
+  stepTacticalBreaches,
   stepTacticalRelations,
   type TacticalCallbacks,
   type TacticalState,
@@ -304,6 +307,7 @@ import {
   tryAssignRelationJob,
   unitHasRangedWeapon,
   unitHasReachWeapon,
+  yieldBreachGuardForMason,
 } from "./tactics";
 
 export const SIM_SCHEMA_VERSION = 6;
@@ -1073,6 +1077,10 @@ export type SimCommand =
       readonly grainPlants: number;
       readonly roughGems: number;
       readonly craftGoods: number;
+    }
+  | {
+      readonly kind: "SetCautiousExcavation";
+      readonly enabled: boolean;
     };
 
 export type SimEvent =
@@ -1318,6 +1326,21 @@ export type SimEvent =
       readonly y: number;
       readonly z: number;
       readonly tool: "DIG" | "RAM";
+    }
+  | {
+      readonly kind: "CavernBreached";
+      readonly tick: number;
+      readonly tile: TileIndex;
+      readonly layer: StratumLayer;
+      readonly exposedTiles: number;
+      readonly hostilesSpotted: number;
+    }
+  | {
+      readonly kind: "BreachSealed";
+      readonly tick: number;
+      readonly breachId: number;
+      readonly tile: TileIndex;
+      readonly layer: StratumLayer;
     };
 
 export function createWorld(options: {
@@ -3918,6 +3941,11 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
         expeditionId: cmd.expeditionId,
         targetNodeId: cmd.targetNodeId,
       });
+      break;
+    }
+
+    case "SetCautiousExcavation": {
+      world.tactical.cautiousExcavation = cmd.enabled;
       break;
     }
 
@@ -6582,16 +6610,187 @@ function dropStandingUnitsFromOpenSpace(
   }
 }
 
+function revealCavityOnBreach(
+  world: WorldState,
+  breachTile: TileIndex,
+  fortSeedTile: TileIndex | null,
+  fortRegionBefore: RegionId,
+  events: SimEvent[],
+): void {
+  const g = world.grid;
+  const bx = indexToX(g, breachTile);
+  const by = indexToY(g, breachTile);
+  const bz = indexToZ(g, breachTile);
+
+  setTileRevealedAt(g, breachTile, true);
+
+  // Fast check: only run BFS if at least one walkable neighbor of breachTile is unrevealed.
+  const queue: TileIndex[] = [];
+  const seen = new Set<TileIndex>();
+  const revealWallShell = (wx: number, wy: number, wz: number): void => {
+    for (let dz = -1; dz <= 1; dz++) {
+      const nz = wz + dz;
+      if (nz < 0 || nz >= g.depth) continue;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = wy + dy;
+        if (ny < 0 || ny >= g.height) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0 && dz === 0) continue;
+          const nx = wx + dx;
+          if (nx < 0 || nx >= g.width) continue;
+          const nIdx = coordsToIndex(g, nx, ny, nz);
+          if (!isTileWalkableAt(g, nIdx) && !isTileRevealedAt(g, nIdx)) {
+            setTileRevealedAt(g, nIdx, true);
+            if (getTileAquiferAt(g, nIdx) !== AquiferKind.NONE) {
+              wakeAdjacentAquifers(world, nx, ny, nz);
+            }
+          }
+        }
+      }
+    }
+  };
+
+  forEachWalkableNeighbor(g, breachTile, (nIdx) => {
+    if (!isTileRevealedAt(g, nIdx) && !seen.has(nIdx)) {
+      seen.add(nIdx);
+      queue.push(nIdx);
+    }
+  });
+  revealWallShell(bx, by, bz);
+
+  if (queue.length === 0) return;
+
+  // Deterministic BFS over connected unrevealed walkable tiles.
+  const newlyRevealed = new Set<TileIndex>();
+  let layer: StratumLayer = getTileStratumLayerAt(g, breachTile);
+  let farthestTile: TileIndex = queue[0] ?? breachTile;
+  let farthestDist = -1;
+
+  for (let head = 0; head < queue.length; head++) {
+    const cur = queue[head];
+    if (cur === undefined) break;
+    setTileRevealedAt(g, cur, true);
+    newlyRevealed.add(cur);
+
+    const cx = indexToX(g, cur);
+    const cy = indexToY(g, cur);
+    const cz = indexToZ(g, cur);
+
+    const curLayer = getTileStratumLayerAt(g, cur);
+    if (curLayer > layer) layer = curLayer;
+
+    const d = Math.abs(cx - bx) + Math.abs(cy - by) + Math.abs(cz - bz) * 2;
+    if (d > farthestDist || (d === farthestDist && cur < farthestTile)) {
+      farthestDist = d;
+      farthestTile = cur;
+    }
+
+    if (getTileLiquidAt(g, cur) > 0) {
+      wakeFluidAt(world, cx, cy, cz);
+      wakeTempAround(world, cx, cy, cz);
+    }
+    revealWallShell(cx, cy, cz);
+    wakeAdjacentAquifers(world, cx, cy, cz);
+
+    forEachWalkableNeighbor(g, cur, (nIdx) => {
+      if (!isTileRevealedAt(g, nIdx) && !seen.has(nIdx)) {
+        seen.add(nIdx);
+        queue.push(nIdx);
+      }
+    });
+  }
+
+  const exposedTiles = newlyRevealed.size;
+  if (exposedTiles === 0) return;
+
+  const uc = world.units.columns;
+  let hostilesSpotted = 0;
+  let wildSeedTile: TileIndex = farthestTile;
+  let pickedHostileSeed = false;
+
+  for (let rawId = 1; rawId < world.units.nextId; rawId++) {
+    const uId = asUnitId(rawId);
+    if (getU8(uc.alive, uId) === 0 || getU8(uc.faction, uId) !== UnitFaction.HOSTILE) continue;
+    const uTile = asTileIndex(getU32(uc.tileIndex, uId));
+    if (!newlyRevealed.has(uTile)) continue;
+    hostilesSpotted += 1;
+    if (!pickedHostileSeed) {
+      wildSeedTile = uTile;
+      pickedHostileSeed = true;
+    }
+  }
+
+  if (hostilesSpotted === 0 && layer === StratumLayer.SURFACE) return;
+
+  events.push({
+    kind: "CavernBreached",
+    tick: world.tick,
+    tile: breachTile,
+    layer,
+    exposedTiles,
+    hostilesSpotted,
+  });
+
+  // Safety interlock: auto-suspend adjacent mining designations on the breach Z level.
+  if (hostilesSpotted > 0 || world.tactical.cautiousExcavation) {
+    const toSuspend: TileIndex[] = [];
+    for (const dTile of world.designatedTiles) {
+      if (dTile === breachTile) continue;
+      const dz = indexToZ(g, dTile);
+      if (dz !== bz) continue;
+      const dx = Math.abs(indexToX(g, dTile) - bx);
+      const dy = Math.abs(indexToY(g, dTile) - by);
+      if (dx > 4 || dy > 4) continue;
+      const flag = getTileDesignationAt(g, dTile);
+      if (flag !== DesignationFlag.NONE && flag !== DesignationFlag.SMOOTH) {
+        toSuspend.push(dTile);
+      }
+    }
+    toSuspend.sort((a, b) => a - b);
+    for (const dTile of toSuspend) {
+      setTileDesignationAt(g, dTile, DesignationFlag.NONE);
+      world.designatedTiles.delete(dTile);
+      const rj = getReservingJob(world.reservations, ResourceKind.TILE, dTile);
+      if (rj !== NO_JOB && getU8(world.jobs.columns.kind, rj) === JobKind.MINE) {
+        cancelJob(world, rj, "DESIGNATION_CANCELLED", events);
+      }
+    }
+  }
+
+  const effectiveFortSeed =
+    fortSeedTile !== null && isTileWalkableAt(g, fortSeedTile) ? fortSeedTile : breachTile;
+  const fortRegionId =
+    fortRegionBefore !== NO_REGION
+      ? fortRegionBefore
+      : getTileRegion(world.regions, effectiveFortSeed);
+
+  const squadId = deploySquadForBreach(world, breachTile);
+  const breachId = world.tactical.nextBreachId++;
+  world.tactical.breachObjectives.set(breachId, {
+    id: breachId,
+    tile: breachTile,
+    layer,
+    fortRegionId,
+    fortSeedTile: effectiveFortSeed,
+    wildSeedTile,
+    squadId,
+    active: true,
+  });
+}
+
 function executeMiningCompletion(
   world: WorldState,
   targetTile: TileIndex,
   designation: DesignationFlag,
   events: SimEvent[],
+  fortSeedTile: TileIndex | null = null,
 ): ItemId {
   const tx = indexToX(world.grid, targetTile);
   const ty = indexToY(world.grid, targetTile);
   const tz = indexToZ(world.grid, targetTile);
   const oldMat = getTileMaterial(world.grid, tx, ty, tz);
+  const fortRegionBefore =
+    fortSeedTile !== null ? getTileRegion(world.regions, fortSeedTile) : NO_REGION;
 
   setTileDesignationAt(world.grid, targetTile, DesignationFlag.NONE);
   world.designatedTiles.delete(targetTile);
@@ -6653,6 +6852,7 @@ function executeMiningCompletion(
     world.activeAquiferTiles.delete(targetTile);
   }
   applyTileGeometryAndUpdateRegions(world, changes);
+  revealCavityOnBreach(world, targetTile, fortSeedTile, fortRegionBefore, events);
   wakeFluidAt(world, tx, ty, tz);
   wakeAdjacentAquifers(world, tx, ty, tz);
   if (tz > 0) {
@@ -7284,6 +7484,15 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           cancelJob(world, jobId, "NO_PATH", events);
           break;
         }
+        if (kind === JobKind.CONSTRUCT_TERRAIN) {
+          const plan = world.constructions.get(targetTile);
+          if (plan?.prioritySeal === true) {
+            const workTile = asTileIndex(getU32(jc.workTile, jobId));
+            yieldBreachGuardForMason(world, targetTile, workTile, unitId, (w, jId) =>
+              cancelJob(w, jId, "INVALID_TARGET", events),
+            );
+          }
+        }
         if (moveResult === "ARRIVED") {
           world.units.paths.delete(unitId);
           if (kind === JobKind.RETREAT_EDGE) {
@@ -7296,13 +7505,29 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
       }
 
       case JobStep.WORK: {
+        if (kind === JobKind.CONSTRUCT_TERRAIN) {
+          const plan = world.constructions.get(targetTile);
+          if (plan?.prioritySeal === true) {
+            const workTile = asTileIndex(getU32(jc.workTile, jobId));
+            yieldBreachGuardForMason(world, targetTile, workTile, unitId, (w, jId) =>
+              cancelJob(w, jId, "INVALID_TARGET", events),
+            );
+          }
+        }
         const remaining = getI32(jc.ticksRemaining, jobId) - 1;
         jc.ticksRemaining[jobId] = remaining;
         if (remaining > 0) break;
 
         if (kind === JobKind.MINE) {
           const designation = getTileDesignationAt(world.grid, targetTile);
-          const droppedItemId = executeMiningCompletion(world, targetTile, designation, events);
+          const actorTile = asTileIndex(getU32(uc.tileIndex, unitId));
+          const droppedItemId = executeMiningCompletion(
+            world,
+            targetTile,
+            designation,
+            events,
+            actorTile,
+          );
           completeJobCleanup(world, jobId, unitId);
           const tx = indexToX(world.grid, targetTile);
           const ty = indexToY(world.grid, targetTile);
@@ -7449,6 +7674,9 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
             materialId: matId,
             prioritySeal: plan.prioritySeal,
           });
+          stepTacticalBreaches(world, events, (w, jId) =>
+            cancelJob(w, jId, "DESIGNATION_CANCELLED", events),
+          );
           events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
         } else if (kind === JobKind.PULL_LEVER) {
           const bId = asBuildingId(getU32(jc.buildingId, jobId));
@@ -7825,6 +8053,8 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           const bx = indexToX(world.grid, targetTile);
           const by = indexToY(world.grid, targetTile);
           const bz = indexToZ(world.grid, targetTile);
+          const actorTile = asTileIndex(getU32(uc.tileIndex, unitId));
+          const actorRegionBefore = getTileRegion(world.regions, actorTile);
           if (isRam) {
             const bId = getBuildingAtTile(world.buildings, targetTile);
             if (bId !== NO_BUILDING && isBuildingAlive(world.buildings, bId)) {
@@ -7845,6 +8075,7 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
                     naturalFlag: false,
                   },
                 ]);
+                revealCavityOnBreach(world, targetTile, actorTile, actorRegionBefore, events);
                 wakeAdjacentAquifers(world, bx, by, bz);
               }
             }
@@ -7861,6 +8092,7 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
                 naturalFlag: false,
               },
             ]);
+            revealCavityOnBreach(world, targetTile, actorTile, actorRegionBefore, events);
             wakeAdjacentAquifers(world, bx, by, bz);
           }
           const siege = findSiegeForUnit(world, unitId);
@@ -7937,6 +8169,9 @@ export function stepWorld(world: WorldState, commands: readonly SimCommand[]): S
   stepSiegeControllers(world, events, tacCb);
   assignJobs(world);
   stepActiveUnits(world, events);
+  stepTacticalBreaches(world, events, (w, jId) =>
+    cancelJob(w, jId, "DESIGNATION_CANCELLED", events),
+  );
   world.tick++;
   return events;
 }

@@ -578,6 +578,7 @@ export function hashWorld(world: WorldState): string {
 
   // Breach objectives (Phase 7 V6)
   hashU32(h, world.tactical.nextBreachId);
+  hashU32(h, world.tactical.cautiousExcavation ? 1 : 0);
   const breachIds = [...world.tactical.breachObjectives.keys()].sort((a, b) => a - b);
   hashU32(h, breachIds.length);
   for (const bid of breachIds) {
@@ -587,6 +588,8 @@ export function hashWorld(world: WorldState): string {
     hashU32(h, b.tile);
     hashU32(h, b.layer);
     hashU32(h, b.fortRegionId);
+    hashU32(h, b.fortSeedTile !== undefined ? 1 : 0);
+    if (b.fortSeedTile !== undefined) hashU32(h, b.fortSeedTile);
     hashU32(h, b.wildSeedTile);
     hashU32(h, b.squadId !== null ? 1 : 0);
     if (b.squadId !== null) hashU32(h, b.squadId);
@@ -1217,6 +1220,7 @@ export function serializeWorld(world: WorldState): Uint8Array {
 
   writeTlvSection(w, SectionTag.BREACH_OBJECTIVES, (s) => {
     writeU32(s, world.tactical.nextBreachId);
+    writeU8(s, world.tactical.cautiousExcavation ? 1 : 0);
     const breachIds = [...world.tactical.breachObjectives.keys()].sort((a, b) => a - b);
     writeU32(s, breachIds.length);
     for (const bid of breachIds) {
@@ -1226,6 +1230,8 @@ export function serializeWorld(world: WorldState): Uint8Array {
       writeU32(s, b.tile);
       writeU8(s, b.layer);
       writeU32(s, b.fortRegionId);
+      writeU8(s, b.fortSeedTile !== undefined ? 1 : 0);
+      if (b.fortSeedTile !== undefined) writeU32(s, b.fortSeedTile);
       writeU32(s, b.wildSeedTile);
       writeU8(s, b.squadId !== null ? 1 : 0);
       if (b.squadId !== null) writeU32(s, b.squadId);
@@ -1978,12 +1984,15 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
   {
     const br = createReader(breachBytes);
     tactical.nextBreachId = readU32(br);
+    tactical.cautiousExcavation = readU8(br) === 1;
     const count = readU32(br);
     for (let i = 0; i < count; i++) {
       const id = readU32(br);
       const tile = asTileIndex(readU32(br));
       const layer = readU8(br) as StratumLayer;
       const fortRegionId = asRegionId(readU32(br));
+      const hasFortSeed = readU8(br) === 1;
+      const fortSeedTile = hasFortSeed ? asTileIndex(readU32(br)) : undefined;
       const wildSeedTile = asTileIndex(readU32(br));
       const hasSquad = readU8(br) === 1;
       const squadId = hasSquad ? asSquadId(readU32(br)) : null;
@@ -1993,6 +2002,7 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
         tile,
         layer,
         fortRegionId,
+        ...(fortSeedTile !== undefined ? { fortSeedTile } : {}),
         wildSeedTile,
         squadId,
         active,

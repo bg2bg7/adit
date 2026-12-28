@@ -45,6 +45,7 @@ import {
 import type {
   AlertAction,
   AquiferKind,
+  BreachObjective,
   BuildingStatus,
   ConstructionPlan,
   DebugEntityKind,
@@ -278,7 +279,10 @@ export interface ReadonlyWorldView {
   getTileFlags(x: number, y: number, z: number): number;
   getTileMeta(x: number, y: number, z: number): number;
   isTileRevealed(x: number, y: number, z: number): boolean;
+  isTilePrioritySeal(x: number, y: number, z: number): boolean;
+  isTileFortOwned(x: number, y: number, z: number): boolean;
   getTileAquifer(x: number, y: number, z: number): AquiferKind;
+  isTileAdjacentToActiveAquifer(x: number, y: number, z: number): boolean;
   getTileStratumLayer(x: number, y: number, z: number): StratumLayer;
   getTileLiquid(x: number, y: number, z: number): number;
   getTileLiquidKind(x: number, y: number, z: number): LiquidKind;
@@ -305,6 +309,7 @@ export interface ReadonlyWorldView {
   listSquads(): readonly SquadSnapshot[];
   listRelations(): readonly RelationSnapshot[];
   listSieges(): readonly SiegeSnapshot[];
+  listBreachObjectives(): readonly BreachObjective[];
   listLinks(): readonly {
     readonly triggerId: BuildingId;
     readonly targetIds: readonly BuildingId[];
@@ -1877,6 +1882,13 @@ export function validateCommand(raw: unknown): Command {
       vaultCoinCount,
     };
   }
+  if (kind === "SetCautiousExcavation") {
+    const { enabled } = raw;
+    if (typeof enabled !== "boolean") {
+      throw new Error("SetCautiousExcavation.enabled must be a boolean");
+    }
+    return { kind: "SetCautiousExcavation", enabled };
+  }
   throw new Error(`Unknown command kind: ${String(kind)}`);
 }
 
@@ -1994,9 +2006,35 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
       const { chunk, offset } = resolveTile(x, y, z);
       return ((chunk.tileMeta[offset] ?? 0) & 0x01) !== 0;
     },
+    isTilePrioritySeal(x: number, y: number, z: number): boolean {
+      const { chunk, offset } = resolveTile(x, y, z);
+      return ((chunk.tileMeta[offset] ?? 0) & 0x08) !== 0;
+    },
+    isTileFortOwned(x: number, y: number, z: number): boolean {
+      const { chunk, offset } = resolveTile(x, y, z);
+      return ((chunk.tileMeta[offset] ?? 0) & 0x80) !== 0;
+    },
     getTileAquifer(x: number, y: number, z: number): AquiferKind {
       const { chunk, offset } = resolveTile(x, y, z);
       return (((chunk.tileMeta[offset] ?? 0) >>> 1) & 0x03) as AquiferKind;
+    },
+    isTileAdjacentToActiveAquifer(x: number, y: number, z: number): boolean {
+      for (let dz = -1; dz <= 1; dz++) {
+        const nz = z + dz;
+        if (nz < 0 || nz >= depth) continue;
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = y + dy;
+          if (ny < 0 || ny >= height) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0 && dz === 0) continue;
+            if (dz !== 0 && (dx !== 0 || dy !== 0)) continue;
+            const nx = x + dx;
+            if (nx < 0 || nx >= width) continue;
+            if (world.activeAquiferTiles.has(toIdx(nx, ny, nz))) return true;
+          }
+        }
+      }
+      return false;
     },
     getTileStratumLayer(x: number, y: number, z: number): StratumLayer {
       const { chunk, offset } = resolveTile(x, y, z);
@@ -2253,6 +2291,27 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
       }
       return Object.freeze(out);
     },
+    listBreachObjectives(): readonly BreachObjective[] {
+      const out: BreachObjective[] = [];
+      const ids = [...world.tactical.breachObjectives.keys()].sort((a, b) => a - b);
+      for (const id of ids) {
+        const b = world.tactical.breachObjectives.get(id);
+        if (b === undefined) continue;
+        out.push(
+          Object.freeze({
+            id: b.id,
+            tile: b.tile,
+            layer: b.layer,
+            fortRegionId: b.fortRegionId,
+            ...(b.fortSeedTile !== undefined ? { fortSeedTile: b.fortSeedTile } : {}),
+            wildSeedTile: b.wildSeedTile,
+            squadId: b.squadId,
+            active: b.active,
+          }),
+        );
+      }
+      return Object.freeze(out);
+    },
     listLinks(): readonly {
       readonly triggerId: BuildingId;
       readonly targetIds: readonly BuildingId[];
@@ -2482,6 +2541,7 @@ export * from "./worker-bus";
 export type {
   AlertAction,
   AquiferKind,
+  BreachObjective,
   BuildingStatus,
   CivCommand,
   CivEvent,
@@ -2505,6 +2565,7 @@ export type {
   SquadSchedule,
   StockpilePresetCode,
   StratumLayer,
+  TerrainConstructKind,
   ThoughtKind,
   TileShape,
   UnitFaction,

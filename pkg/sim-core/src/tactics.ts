@@ -28,6 +28,7 @@ import { WoundFlag } from "./combat";
 import {
   coordsToIndex,
   getTileFlags,
+  getTileLiquidAt,
   getTileMaterial,
   getTileShape,
   inBounds,
@@ -36,6 +37,7 @@ import {
   indexToZ,
   isTileRevealedAt,
   isTileWalkable,
+  isTileWalkableAt,
   type StratumLayer,
   TileFlag,
   TileShape,
@@ -107,6 +109,7 @@ export interface BreachObjective {
   readonly tile: TileIndex;
   readonly layer: StratumLayer;
   readonly fortRegionId: RegionId;
+  readonly fortSeedTile?: TileIndex;
   readonly wildSeedTile: TileIndex;
   squadId: SquadId | null;
   active: boolean;
@@ -117,6 +120,7 @@ export interface TacticalState extends InfluenceGridState {
   readonly sieges: Map<number, SiegeGroup>;
   nextBreachId: number;
   readonly breachObjectives: Map<number, BreachObjective>;
+  cautiousExcavation: boolean;
   /** Transient alert cooldowns by relationId (not required for core parity, reset deterministically). */
 }
 
@@ -130,6 +134,7 @@ export function createTacticalState(): TacticalState {
     sieges: new Map<number, SiegeGroup>(),
     nextBreachId: 1,
     breachObjectives: new Map<number, BreachObjective>(),
+    cautiousExcavation: true,
   };
 }
 
@@ -1708,4 +1713,211 @@ function findSpottedHostileNearCitizen(
 
 export function isHostileValid(world: WorldState, uId: UnitId): boolean {
   return isHostileAlive(world, uId);
+}
+
+/**
+ * Selects the nearest available non-empty alive squad for a BREACH_GUARD HOLD_LINE objective.
+ * Prefers OFF_DUTY / TRAIN squads not already guarding another active breach.
+ */
+export function deploySquadForBreach(world: WorldState, breachTile: TileIndex): SquadId | null {
+  const uc = world.units.columns;
+  const assignedToActive = new Set<SquadId>();
+  for (const obj of world.tactical.breachObjectives.values()) {
+    if (obj.active && obj.squadId !== null) assignedToActive.add(obj.squadId);
+  }
+
+  let bestSquad: SquadEntry | null = null;
+  let bestTier = 99;
+  let bestDist = 0x7fffffff;
+
+  const sqIds = [...world.squads.entries.keys()].sort((a, b) => a - b);
+  for (const sqId of sqIds) {
+    const squad = world.squads.entries.get(sqId);
+    if (squad === undefined || !squad.alive) continue;
+    const aliveMembers = squad.memberIds.filter((m) => getU8(uc.alive, m) === 1);
+    if (aliveMembers.length === 0) continue;
+
+    let minDist = 0x7fffffff;
+    for (const mId of aliveMembers) {
+      const mTile = asTileIndex(getU32(uc.tileIndex, mId));
+      const d = manhattan3DLocal(world, mTile, breachTile);
+      if (d < minDist) minDist = d;
+    }
+
+    const busy = assignedToActive.has(squad.id);
+    const tier =
+      !busy && (squad.schedule === "OFF_DUTY" || squad.schedule === "TRAIN") ? 0 : !busy ? 1 : 2;
+
+    if (
+      tier < bestTier ||
+      (tier === bestTier && minDist < bestDist) ||
+      (tier === bestTier && minDist === bestDist && bestSquad !== null && squad.id < bestSquad.id)
+    ) {
+      bestTier = tier;
+      bestDist = minDist;
+      bestSquad = squad;
+    }
+  }
+
+  if (bestSquad === null) return null;
+  bestSquad.schedule = "KILL";
+  bestSquad.leash = "HOLD_LINE";
+  bestSquad.stationTile = breachTile;
+  bestSquad.alerted = true;
+  bestSquad.nextThinkTick = world.tick;
+  bestSquad.focusTargetId = NO_UNIT;
+  return bestSquad.id;
+}
+
+/**
+ * When a mason executing a PRIORITY_SEAL terrain construction arrives at or works near a
+ * BREACH_GUARD soldier occupying the workTile or targetTile, step the soldier 1 walkable tile
+ * back toward the fortress side so the mason can finish sealing without blocking or crushing.
+ */
+export function yieldBreachGuardForMason(
+  world: WorldState,
+  targetTile: TileIndex,
+  workTile: TileIndex,
+  masonId: UnitId,
+  cancelJobFn: (world: WorldState, jobId: ReturnType<typeof asJobId>) => void,
+): void {
+  const breachSquads = new Map<SquadId, TileIndex>();
+  for (const obj of world.tactical.breachObjectives.values()) {
+    if (!obj.active || obj.squadId === null) continue;
+    const anchor = obj.fortSeedTile ?? obj.tile;
+    if (!breachSquads.has(obj.squadId)) {
+      breachSquads.set(obj.squadId, anchor);
+    }
+  }
+  if (breachSquads.size === 0) return;
+
+  const uc = world.units.columns;
+  const g = world.grid;
+  const targetX = indexToX(g, targetTile);
+  const targetY = indexToY(g, targetTile);
+  const targetZ = indexToZ(g, targetTile);
+
+  for (let rawId = 1; rawId < world.units.nextId; rawId++) {
+    const sId = asUnitId(rawId);
+    if (sId === masonId || getU8(uc.alive, sId) === 0) continue;
+    if (getU8(uc.faction, sId) !== UnitFaction.CITIZEN) continue;
+    const sqId = getU16(uc.squadId, sId) as SquadId;
+    const fortAnchor = breachSquads.get(sqId);
+    if (fortAnchor === undefined) continue;
+
+    const sTile = asTileIndex(getU32(uc.tileIndex, sId));
+    if (sTile !== targetTile && sTile !== workTile) continue;
+
+    const sRegion = getTileRegion(world.regions, sTile);
+    const sx = indexToX(g, sTile);
+    const sy = indexToY(g, sTile);
+    const sz = indexToZ(g, sTile);
+
+    let bestTile: TileIndex | null = null;
+    let bestScore = -0x7fffffff;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = sx + dx;
+        const ny = sy + dy;
+        if (!inBounds(g, nx, ny, sz)) continue;
+        const nIdx = coordsToIndex(g, nx, ny, sz);
+        if (nIdx === targetTile || nIdx === workTile) continue;
+        if (!isTileWalkableAt(g, nIdx) || !isTileRevealedAt(g, nIdx)) continue;
+        if (getTileRegion(world.regions, nIdx) !== sRegion) continue;
+        if (getTileLiquidAt(g, nIdx) >= 4) continue;
+        const plan = world.constructions.get(nIdx);
+        if (plan?.prioritySeal === true) continue;
+        const distFromTarget =
+          Math.abs(nx - targetX) + Math.abs(ny - targetY) + Math.abs(sz - targetZ) * 2;
+        const distToFort = manhattan3DLocal(world, nIdx, fortAnchor);
+        const score = distFromTarget * 10 - distToFort * 4;
+        if (score > bestScore || (score === bestScore && (bestTile === null || nIdx < bestTile))) {
+          bestScore = score;
+          bestTile = nIdx;
+        }
+      }
+    }
+
+    if (bestTile !== null) {
+      uc.tileIndex[sId] = bestTile;
+      world.units.paths.delete(sId);
+      const squad = world.squads.entries.get(sqId);
+      if (squad !== undefined) {
+        squad.slotAssignments.set(sId, bestTile);
+      }
+      const sJob = asJobId(getU32(uc.activeJobId, sId));
+      if (sJob !== NO_JOB && getU8(world.jobs.columns.kind, sJob) === JobKind.SQUAD_STATION) {
+        cancelJobFn(world, sJob);
+      }
+    }
+  }
+}
+
+/**
+ * Checks all active BreachObjectives; once the fortress side and wildSeedTile no longer share
+ * a WalkableRegion (or wildSeedTile is walled off), emits BreachSealed and stands down the
+ * assigned squad if no other active breach relies on it.
+ */
+export function stepTacticalBreaches(
+  world: WorldState,
+  events: SimEvent[],
+  cancelJobFn?: (world: WorldState, jobId: ReturnType<typeof asJobId>) => void,
+): void {
+  const breachIds = [...world.tactical.breachObjectives.keys()].sort((a, b) => a - b);
+  const uc = world.units.columns;
+
+  for (const bid of breachIds) {
+    const obj = world.tactical.breachObjectives.get(bid);
+    if (obj === undefined || !obj.active) continue;
+
+    const wildRegion = getTileRegion(world.regions, obj.wildSeedTile);
+    const fortRegion =
+      obj.fortSeedTile !== undefined
+        ? getTileRegion(world.regions, obj.fortSeedTile)
+        : obj.fortRegionId;
+
+    const isSealed =
+      wildRegion === NO_REGION || (fortRegion !== NO_REGION && fortRegion !== wildRegion);
+    if (!isSealed) continue;
+
+    obj.active = false;
+    events.push({
+      kind: "BreachSealed",
+      tick: world.tick,
+      breachId: obj.id,
+      tile: obj.tile,
+      layer: obj.layer,
+    });
+
+    if (obj.squadId !== null) {
+      let stillNeeded = false;
+      for (const other of world.tactical.breachObjectives.values()) {
+        if (other.active && other.squadId === obj.squadId) {
+          stillNeeded = true;
+          break;
+        }
+      }
+      if (!stillNeeded) {
+        const squad = world.squads.entries.get(obj.squadId);
+        if (squad?.alive) {
+          squad.schedule = "OFF_DUTY";
+          squad.alerted = false;
+          squad.focusTargetId = NO_UNIT;
+          squad.slotAssignments.clear();
+          for (const mId of squad.memberIds) {
+            if (getU8(uc.alive, mId) === 0) continue;
+            const aj = asJobId(getU32(uc.activeJobId, mId));
+            if (
+              aj !== NO_JOB &&
+              getU8(world.jobs.columns.kind, aj) === JobKind.SQUAD_STATION &&
+              cancelJobFn !== undefined
+            ) {
+              cancelJobFn(world, aj);
+            }
+          }
+        }
+      }
+    }
+  }
 }

@@ -164,6 +164,15 @@ export interface ZWatchConfig {
   readonly z: number;
 }
 
+export interface SnapshotBreachEntry {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly layer: number;
+  readonly active: boolean;
+}
+
 export interface SnapshotMetadata {
   readonly tick: number;
   readonly camX: number;
@@ -244,6 +253,7 @@ export interface SnapshotMetadata {
     readonly stationZ: number | null;
     readonly alerted: boolean;
   }[];
+  readonly breaches?: readonly SnapshotBreachEntry[];
   readonly economy: EconomySnapshot;
   readonly artifactCount: number;
   readonly civ?: CivUiSnapshot;
@@ -552,6 +562,18 @@ export function publishSnapshot(
           alerted: s.alerted,
         };
       }),
+    breaches: view
+      .listBreachObjectives()
+      .filter((b) => b.active)
+      .slice(0, 16)
+      .map((b) => ({
+        id: b.id,
+        x: b.tile % view.width,
+        y: Math.floor(b.tile / view.width) % view.height,
+        z: Math.floor(b.tile / (view.width * view.height)),
+        layer: b.layer,
+        active: b.active,
+      })),
     economy: view.getEconomySummary(),
     artifactCount: view.listArtifacts().length,
     ...(options.civ !== undefined ? { civ: options.civ } : {}),

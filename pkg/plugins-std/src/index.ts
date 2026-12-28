@@ -5,6 +5,13 @@ export { type AutolaborConfig, createAutolaborPlugin } from "./autolabor";
 export { queryLiveLegends } from "./legends";
 export { type ProspectReport, prospectWorld } from "./prospect";
 export {
+  compileDeclarativeBlueprint,
+  createDeclarativeBlueprintPlugin,
+  type DeclarativeBlueprint,
+  type DeclarativeBlueprintCell,
+  type DeclarativeBlueprintPluginOptions,
+  type DeclarativeCellKind,
+  parseDeclarativeBlueprintCsv,
   parseQuickfortCsv,
   type QuickfortGhostTile,
   type QuickfortMode,

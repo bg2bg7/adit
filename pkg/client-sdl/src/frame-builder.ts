@@ -242,6 +242,14 @@ export function buildFrameGeometry(
       const wy = snapshot.meta.camY + row;
       const matDef = raws.materialsById[cell.materialId];
 
+      // --- Layer 1: Unrevealed shroud early-out (hides terrain, fluid, items, and units) ---
+      if ((cell.tileMeta & 0x01) === 0) {
+        pushSolidRect(mapBatch, px, py, tw, th, 8, 10, 14, 255);
+        pushQuad(mapBatch, px, py, tw, th, 0xb2, 22, 25, 34, 255);
+        layerCounts.terrain += 2;
+        continue;
+      }
+
       // --- Layer 1: Terrain base + smoothed motif + 15-z depth dimming + 1px cliff contour ---
       const wallMask = cell.shape === 1 ? computeWallBitmask(snapshot, col, row) : 0;
       const baseColor = dimColor(materialColor(tileset, matDef?.materialClass), cell.depthOffset);
@@ -270,7 +278,24 @@ export function buildFrameGeometry(
         }
       }
 
-      // --- Layer 2: Fractional N/7 vertical fluid fill + surface spatter tint ---
+      // --- Layer 2: Fractional N/7 vertical fluid fill + aquifer indicator + surface spatter tint ---
+      const aquiferKind = (cell.tileMeta >>> 1) & 0x03;
+      if (aquiferKind > 0) {
+        const aqColor = pal(tileset, aquiferKind === 2 ? 9 : 11);
+        pushQuad(
+          mapBatch,
+          px,
+          py,
+          tw,
+          th,
+          0xf7,
+          aqColor[0],
+          aqColor[1],
+          aqColor[2],
+          aquiferKind === 2 ? 220 : 145,
+        );
+        layerCounts.fluid += 1;
+      }
       if (cell.liquidDepth > 0) {
         const fillH = Math.max(2, Math.round((th * Math.min(7, cell.liquidDepth)) / 7));
         const isMagma = cell.liquidKind === 2;
@@ -409,6 +434,14 @@ export function buildFrameGeometry(
         layerCounts.overlays += 1;
       }
 
+      if ((cell.tileMeta & 0x08) !== 0) {
+        // PRIORITY_SEAL marker (red/magenta outline + hatch overlay).
+        pushQuad(mapBatch, px, py, tw, th, 0xb1, 228, 68, 148, 125);
+        pushSolidRect(mapBatch, px, py, tw, 1, 240, 80, 140, 235);
+        pushSolidRect(mapBatch, px, py + th - 1, tw, 1, 240, 80, 140, 235);
+        layerCounts.overlays += 3;
+      }
+
       const ghostToken = ghostByCoord.get(`${wx},${wy}`);
       if (ghostToken !== undefined) {
         const gc = pal(tileset, 11);
@@ -417,6 +450,22 @@ export function buildFrameGeometry(
         layerCounts.overlays += 2;
       }
     }
+  }
+
+  // Active cavern breach indicators (red/orange frame).
+  const activeBreaches = (snapshot.meta.breaches ?? []).filter((b) => b.active);
+  for (const b of activeBreaches) {
+    if (b.z !== snapshot.meta.camZ) continue;
+    const col = b.x - snapshot.meta.camX;
+    const row = b.y - snapshot.meta.camY;
+    if (col < 0 || col >= snapshot.viewCols || row < 0 || row >= snapshot.viewRows) continue;
+    const bx = col * tw;
+    const by = row * th;
+    pushSolidRect(mapBatch, bx, by, tw, 2, 255, 92, 42, 245);
+    pushSolidRect(mapBatch, bx, by + th - 2, tw, 2, 255, 92, 42, 245);
+    pushSolidRect(mapBatch, bx, by, 2, th, 255, 92, 42, 245);
+    pushSolidRect(mapBatch, bx + tw - 2, by, 2, th, 255, 92, 42, 245);
+    layerCounts.overlays += 4;
   }
 
   // 3D Box selection preview overlay.
@@ -810,6 +859,9 @@ export function buildFrameGeometry(
       dim,
     );
     line(`Mode: ${ui.mode}  Desig:${snapshot.meta.designatedCount}`, cyan);
+    if (activeBreaches.length > 0) {
+      line(`Breaches: ${activeBreaches.length} ACTIVE`, [255, 96, 64, 255]);
+    }
 
     const insp = inspectCursorTile(snapshot, ui.cursorX, ui.cursorY, raws);
     line(`Look: ${insp.summary}`, fg);

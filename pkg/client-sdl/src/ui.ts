@@ -232,6 +232,16 @@ export interface CursorInspection {
   readonly summary: string;
 }
 
+const STRATUM_LAYER_NAMES: readonly string[] = [
+  "SURFACE",
+  "AQUIFER",
+  "UPPER_CAVES",
+  "CAVERN_1",
+  "CAVERN_2",
+  "MAGMA_SEA",
+  "HELL",
+];
+
 export function inspectCursorTile(
   snapshot: SnapshotFrame,
   cursorX: number,
@@ -244,16 +254,29 @@ export function inspectCursorTile(
   const worldX = snapshot.meta.camX + cx;
   const worldY = snapshot.meta.camY + cy;
   const depthTag = cell.depthOffset > 0 ? `[Z-${cell.depthOffset}]` : "";
-  const matName = raws.materialsById[cell.materialId]?.name ?? "Air";
+  const revealed = (cell.tileMeta & 0x01) !== 0;
+  const aquiferKind = (cell.tileMeta >>> 1) & 0x03;
+  const prioritySeal = (cell.tileMeta & 0x08) !== 0;
+  const stratum = (cell.tileMeta >>> 4) & 0x07;
+  const stratumName = STRATUM_LAYER_NAMES[stratum] ?? "SURFACE";
+  const matName = revealed ? (raws.materialsById[cell.materialId]?.name ?? "Air") : "Unrevealed";
   const parts = [`(${worldX},${worldY},${cell.visibleZ})`];
   if (depthTag.length > 0) parts.push(depthTag);
-  parts.push(matName);
-  if (cell.liquidDepth > 0) parts.push(`L:${cell.liquidDepth}/7`);
-  if (cell.topItemCount > 0) {
-    const itName = raws.itemTypesById[cell.topItemTypeId]?.name ?? "Item";
-    parts.push(`${itName} x${cell.topItemCount}`);
+  if (!revealed) {
+    parts.push("UNREVEALED");
+  } else {
+    parts.push(matName);
+    if (cell.liquidDepth > 0) parts.push(`L:${cell.liquidDepth}/7`);
+    if (cell.topItemCount > 0) {
+      const itName = raws.itemTypesById[cell.topItemTypeId]?.name ?? "Item";
+      parts.push(`${itName} x${cell.topItemCount}`);
+    }
+    if (cell.topUnitId > 0) parts.push(`Unit #${cell.topUnitId}`);
   }
-  if (cell.topUnitId > 0) parts.push(`Unit #${cell.topUnitId}`);
+  if (aquiferKind === 1) parts.push("AQUIFER:LIGHT");
+  else if (aquiferKind === 2) parts.push("AQUIFER:HEAVY");
+  if (prioritySeal) parts.push("PRIORITY_SEAL");
+  parts.push(`STRATUM:${stratumName}`);
   return {
     worldX,
     worldY,

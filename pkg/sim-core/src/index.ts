@@ -293,9 +293,11 @@ export {
 export {
   type BreachObjective,
   createTacticalState,
+  deploySquadForBreach,
   type SiegeGroup,
   type SiegeObjectiveKind,
   type SiegePhase,
+  stepTacticalBreaches,
   type TacticalState,
   unitHasPickEquipped,
   unitHasRangedWeapon,
@@ -303,4 +305,5 @@ export {
   unitHasShield,
   unitHasTagEquipped,
   unitHasWarhorn,
+  yieldBreachGuardForMason,
 } from "./tactics";
