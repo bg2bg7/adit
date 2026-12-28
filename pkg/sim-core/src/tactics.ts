@@ -34,6 +34,7 @@ import {
   indexToX,
   indexToY,
   indexToZ,
+  isTileRevealedAt,
   isTileWalkable,
   type StratumLayer,
   TileFlag,
@@ -285,6 +286,7 @@ function assignFormationSlots(world: WorldState, squad: SquadEntry): void {
     const hId = asUnitId(rawU);
     if (getU8(uc.alive, hId) === 0 || getU8(uc.faction, hId) !== UnitFaction.HOSTILE) continue;
     const ht = asTileIndex(getU32(uc.tileIndex, hId));
+    if (!isTileRevealedAt(world.grid, ht)) continue;
     const d = manhattan3DLocal(world, anchor, ht);
     if (d < bestHDist) {
       bestHDist = d;
@@ -461,6 +463,7 @@ function selectSquadFocusTarget(world: WorldState, squad: SquadEntry): void {
     const hId = asUnitId(rawU);
     if (getU8(uc.alive, hId) === 0 || getU8(uc.faction, hId) !== UnitFaction.HOSTILE) continue;
     const hTile = asTileIndex(getU32(uc.tileIndex, hId));
+    if (!isTileRevealedAt(world.grid, hTile)) continue;
     if (getTileRegion(world.regions, hTile) !== anchorRegion) continue;
     const d = manhattan3DLocal(world, anchor, hTile);
     if (d > maxRange) continue;
@@ -823,6 +826,7 @@ function findSpottedHostileNear(world: WorldState, originTile: TileIndex, maxDis
     const hId = asUnitId(rawU);
     if (getU8(uc.alive, hId) === 0 || getU8(uc.faction, hId) !== UnitFaction.HOSTILE) continue;
     const hTile = asTileIndex(getU32(uc.tileIndex, hId));
+    if (!isTileRevealedAt(world.grid, hTile)) continue;
     const hx = indexToX(world.grid, hTile);
     const hy = indexToY(world.grid, hTile);
     const hz = indexToZ(world.grid, hTile);

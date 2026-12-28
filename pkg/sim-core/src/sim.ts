@@ -112,14 +112,17 @@ import {
   getTileShape,
   getTileShapeAt,
   getTileSpatterAt,
+  getTileStratumLayerAt,
   inBounds,
   indexToX,
   indexToY,
   indexToZ,
+  isTileRevealedAt,
   isTileWalkable,
   isTileWalkableAt,
   LiquidKind,
   SpatterFlag,
+  StratumLayer,
   setTileAquiferAt,
   setTileDesignationAt,
   setTileFlagsAt,
@@ -492,6 +495,12 @@ export interface ConstructionPlan {
   readonly prioritySeal: boolean;
 }
 
+export interface TickDiagnostics {
+  hellAiTicks: number;
+  hellFluidTicks: number;
+  hellTempTicks: number;
+}
+
 export interface WorldState {
   readonly schemaVersion: number;
   tick: number;
@@ -527,6 +536,8 @@ export interface WorldState {
   readonly constructions: Map<TileIndex, ConstructionPlan>;
   /** Transient reusable A* scratch buffer (not serialized or hashed). */
   readonly pathScratch: PathScratch;
+  /** Non-hashed, non-serialized observational counters reset at the start of every stepWorld(). */
+  tickDiagnostics?: TickDiagnostics | undefined;
   /** Convenience cached raw IDs. */
   readonly pickItemTypeId: ItemTypeId;
   readonly dwarfCreatureTypeId: CreatureTypeId;
@@ -1397,6 +1408,7 @@ export function createWorld(options: {
     designatedTiles: new Set<TileIndex>(),
     constructions: new Map<TileIndex, ConstructionPlan>(),
     pathScratch: createPathScratch(grid.tileCount),
+    tickDiagnostics: { hellAiTicks: 0, hellFluidTicks: 0, hellTempTicks: 0 },
     pickItemTypeId: requireItemTypeId(raws, "PICK"),
     dwarfCreatureTypeId: requireCreatureTypeId(raws, "DWARF"),
     raiderCreatureTypeId: requireCreatureTypeId(raws, "GOBLIN_RAIDER"),
@@ -5686,6 +5698,8 @@ function assignJobs(world: WorldState): void {
   for (let rawId = 1; rawId < world.units.nextId; rawId++) {
     const uId = asUnitId(rawId);
     if (getU8(uc.alive, uId) === 0) continue;
+    const uTile = asTileIndex(getU32(uc.tileIndex, uId));
+    if (!isTileRevealedAt(world.grid, uTile)) continue;
     const faction = getU8(uc.faction, uId);
     if (faction === UnitFaction.LIVESTOCK) continue;
     if (faction === UnitFaction.HOSTILE) {
@@ -5713,6 +5727,13 @@ function assignJobs(world: WorldState): void {
   const tacCb = makeTacticalCallbacks();
   for (const hId of hostiles) {
     if (getU8(uc.status, hId) !== UnitStatus.IDLE) continue;
+    const hTile = asTileIndex(getU32(uc.tileIndex, hId));
+    if (
+      getTileStratumLayerAt(world.grid, hTile) === StratumLayer.HELL &&
+      world.tickDiagnostics !== undefined
+    ) {
+      world.tickDiagnostics.hellAiTicks++;
+    }
     tryAssignHostileTacticalJob(world, hId, citizens, tacCb);
   }
 
@@ -6787,6 +6808,14 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
   for (let rawUnitId = 1; rawUnitId < world.units.nextId; rawUnitId++) {
     const unitId = asUnitId(rawUnitId);
     if (getU8(uc.alive, unitId) === 0) continue;
+    const unitTile = asTileIndex(getU32(uc.tileIndex, unitId));
+    if (!isTileRevealedAt(world.grid, unitTile)) continue;
+    if (
+      getTileStratumLayerAt(world.grid, unitTile) === StratumLayer.HELL &&
+      world.tickDiagnostics !== undefined
+    ) {
+      world.tickDiagnostics.hellAiTicks++;
+    }
     const acd = getU16(uc.attackCooldown, unitId);
     if (acd > 0) uc.attackCooldown[unitId] = acd - 1;
 
@@ -7861,6 +7890,14 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
 }
 
 export function stepWorld(world: WorldState, commands: readonly SimCommand[]): SimEvent[] {
+  const diag = world.tickDiagnostics;
+  if (diag !== undefined) {
+    diag.hellAiTicks = 0;
+    diag.hellFluidTicks = 0;
+    diag.hellTempTicks = 0;
+  } else {
+    world.tickDiagnostics = { hellAiTicks: 0, hellFluidTicks: 0, hellTempTicks: 0 };
+  }
   const events: SimEvent[] = [];
   for (const cmd of commands) {
     applyCommand(world, cmd, events);

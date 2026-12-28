@@ -26,6 +26,8 @@ import {
   getTileLiquidKindAt,
   getTileShape,
   getTileShapeAt,
+  getTileStratumLayer,
+  getTileStratumLayerAt,
   getTileTemperatureAt,
   inBounds,
   indexToX,
@@ -34,6 +36,7 @@ import {
   isTileRevealed,
   isTileRevealedAt,
   LiquidKind,
+  StratumLayer,
   setTileLiquid,
   setTileTemperatureAt,
   TEMP_AMBIENT,
@@ -153,8 +156,10 @@ function isAquiferWallEligible(world: WorldState, tileIdx: TileIndex): boolean {
   if (getTileShapeAt(grid, tileIdx) !== TileShape.SOLID_WALL) return false;
   const flags = getTileFlagsAt(grid, tileIdx);
   if ((flags & TileFlag.NATURAL) === 0) return false;
-  if ((flags & TileFlag.SMOOTHED) !== 0) return false;
-  return getTileAquiferAt(grid, tileIdx) !== AquiferKind.NONE;
+  const aquifer = getTileAquiferAt(grid, tileIdx);
+  if (aquifer === AquiferKind.NONE) return false;
+  if (aquifer === AquiferKind.LIGHT && (flags & TileFlag.SMOOTHED) !== 0) return false;
+  return true;
 }
 
 function collectAquiferReceivers(
@@ -618,10 +623,17 @@ export function stepFluids(world: WorldState, events: SimEvent[], callbacks: Flu
     for (let z = z0; z < z1; z++) {
       for (let y = y0; y < y1; y++) {
         for (let x = x0; x < x1; x++) {
+          if (!isTileRevealed(grid, x, y, z)) continue;
           let depth = getTileLiquid(grid, x, y, z);
           if (depth === 0) continue;
           const kind = getTileLiquidKind(grid, x, y, z);
           if (kind === LiquidKind.NONE) continue;
+          if (
+            getTileStratumLayer(grid, x, y, z) === StratumLayer.HELL &&
+            world.tickDiagnostics !== undefined
+          ) {
+            world.tickDiagnostics.hellFluidTicks++;
+          }
 
           // 1. Water/Magma contact -> obsidian wall casting.
           if (tryObsidianContact(world, x, y, z, kind, events, callbacks)) {
@@ -742,6 +754,13 @@ export function stepTemperatures(
   const tiles = [...world.activeTempTiles].sort((a, b) => a - b);
 
   for (const tileIdx of tiles) {
+    if (!isTileRevealedAt(grid, tileIdx)) continue;
+    if (
+      getTileStratumLayerAt(grid, tileIdx) === StratumLayer.HELL &&
+      world.tickDiagnostics !== undefined
+    ) {
+      world.tickDiagnostics.hellTempTicks++;
+    }
     const x = indexToX(grid, tileIdx);
     const y = indexToY(grid, tileIdx);
     const z = indexToZ(grid, tileIdx);
