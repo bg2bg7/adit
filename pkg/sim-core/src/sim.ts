@@ -4164,7 +4164,7 @@ function tryAssignShopLuxury(
         if (isResourceReserved(world.reservations, ResourceKind.ITEM, itemId)) continue;
         if (!isMarketGoodItem(world, itemId)) continue;
         const { totalPrice } = getMarketItemPriceBreakdown(world, itemId);
-        if (totalPrice > wallet) continue;
+        if (wallet - totalPrice < 10) continue;
         const d = manhattan3D(world.grid, unitTile, tileIdx);
         if (d < bestDist || (d === bestDist && itemId < bestItem)) {
           bestDist = d;

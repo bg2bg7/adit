@@ -306,7 +306,7 @@ export function stepWeeklyEconomyClearing(world: WorldState, events: SimEvent[])
 
   // 2. Collect rent on occupied private bedroom zones.
   const bedrooms: ZoneId[] = [];
-  const ownedByCitizen = new Set<UnitId>();
+  const ownedZoneByCitizen = new Map<UnitId, ZoneId>();
   let weekRentCollected = 0;
 
   for (let rawZ = 1; rawZ < world.zones.nextId; rawZ++) {
@@ -333,7 +333,7 @@ export function stepWeeklyEconomyClearing(world: WorldState, events: SimEvent[])
       world.economy.fortressTreasury += rent;
       world.economy.rentCollected += rent;
       weekRentCollected += rent;
-      ownedByCitizen.add(owner);
+      ownedZoneByCitizen.set(owner, zId);
       const isLux = computeBedroomBaseRent(world, zId) >= 25;
       recordThought(
         world,
@@ -366,7 +366,7 @@ export function stepWeeklyEconomyClearing(world: WorldState, events: SimEvent[])
   for (let rawId = 1; rawId < world.units.nextId; rawId++) {
     const uId = asUnitId(rawId);
     if (getU8(uc.alive, uId) === 0 || getU8(uc.faction, uId) !== 0) continue;
-    if (!ownedByCitizen.has(uId)) {
+    if (!ownedZoneByCitizen.has(uId)) {
       unhousedCitizens.push(uId);
     }
   }
@@ -378,37 +378,57 @@ export function stepWeeklyEconomyClearing(world: WorldState, events: SimEvent[])
     }
   }
 
-  // 4. Automatically lease vacant bedrooms to highest-wallet affordable citizens in same region.
+  // 4. Automatically lease vacant bedrooms (allowing upgrades from lower-base-rent rooms,
+  //    then filling any newly vacated modest rooms with unhoused citizens).
   vacantRooms.sort(
     (a, b) => computeBedroomBaseRent(world, b) - computeBedroomBaseRent(world, a) || a - b,
   );
-  unhousedCitizens.sort((a, b) => getI32(uc.wallet, b) - getI32(uc.wallet, a) || a - b);
+  const allCitizens: UnitId[] = [];
+  for (let rawId = 1; rawId < world.units.nextId; rawId++) {
+    const uId = asUnitId(rawId);
+    if (getU8(uc.alive, uId) === 0 || getU8(uc.faction, uId) !== 0) continue;
+    allCitizens.push(uId);
+  }
+  allCitizens.sort((a, b) => getI32(uc.wallet, b) - getI32(uc.wallet, a) || a - b);
 
-  const takenCitizens = new Set<UnitId>();
-  let occupiedCount = ownedByCitizen.size;
-  for (const zId of vacantRooms) {
+  const movedThisWeek = new Set<UnitId>();
+  const newlyVacated: ZoneId[] = [];
+
+  const tryLeaseRoom = (zId: ZoneId, allowUpgrade: boolean): void => {
+    if (asUnitId(getU32(zc.ownerUnitId, zId)) !== NO_UNIT) return;
     const tiles = world.zones.tilesByZone.get(zId);
-    if (tiles === undefined || tiles.size === 0) continue;
+    if (tiles === undefined || tiles.size === 0) return;
     const sampleTile = tiles.values().next().value;
-    if (sampleTile === undefined) continue;
+    if (sampleTile === undefined) return;
     const roomRegion = getTileRegion(world.regions, sampleTile);
     const rent = Math.max(MIN_BEDROOM_RENT, getI32(zc.rent, zId));
+    const targetBase = computeBedroomBaseRent(world, zId);
 
-    for (const uId of unhousedCitizens) {
-      if (takenCitizens.has(uId)) continue;
+    for (const uId of allCitizens) {
+      if (movedThisWeek.has(uId)) continue;
+      const curZone = ownedZoneByCitizen.get(uId);
+      if (curZone !== undefined) {
+        if (!allowUpgrade) continue;
+        if (computeBedroomBaseRent(world, curZone) >= targetBase) continue;
+      }
       const uTile = getU32(uc.tileIndex, uId);
       if (getTileRegion(world.regions, uTile as typeof sampleTile) !== roomRegion) continue;
       const bal = getI32(uc.wallet, uId);
       if (bal < rent) continue;
 
+      if (curZone !== undefined) {
+        zc.ownerUnitId[curZone] = NO_UNIT;
+        ownedZoneByCitizen.delete(uId);
+        newlyVacated.push(curZone);
+      }
       zc.ownerUnitId[zId] = uId;
+      ownedZoneByCitizen.set(uId, zId);
+      movedThisWeek.add(uId);
       uc.wallet[uId] = bal - rent;
       world.economy.fortressTreasury += rent;
       world.economy.rentCollected += rent;
       weekRentCollected += rent;
-      takenCitizens.add(uId);
-      occupiedCount++;
-      const isLux = computeBedroomBaseRent(world, zId) >= 25;
+      const isLux = targetBase >= 25;
       recordThought(
         world,
         uId,
@@ -418,7 +438,15 @@ export function stepWeeklyEconomyClearing(world: WorldState, events: SimEvent[])
       );
       break;
     }
+  };
+
+  for (const zId of vacantRooms) {
+    tryLeaseRoom(zId, true);
   }
+  for (const oldZ of newlyVacated) {
+    tryLeaseRoom(oldZ, false);
+  }
+  const occupiedCount = ownedZoneByCitizen.size;
 
   events.push({
     kind: "EconomyWeeklyCleared",
