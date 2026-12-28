@@ -1,4 +1,6 @@
 import { unlinkSync } from "node:fs";
+import type { ObservationKind, ObservationPayload } from "./governor";
+import { isObservationKind } from "./governor";
 import type { Command } from "./index";
 import { validateCommand } from "./index";
 
@@ -20,6 +22,10 @@ export interface IpcServerHandlers {
   onDispatch(commands: readonly Command[]): Promise<unknown> | unknown;
   onQuery(queryKind: string, params: unknown): Promise<unknown> | unknown;
   onSave(filePath: string): Promise<unknown> | unknown;
+  onGetObservation?(
+    kind: ObservationKind,
+    params: unknown,
+  ): Promise<ObservationPayload> | ObservationPayload;
 }
 
 export interface IpcServerHandle {
@@ -33,7 +39,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * Starts a local NDJSON Unix domain socket JSON-RPC 2.0 server.
- * Methods: "ping", "dispatch", "query", "save".
+ * Methods: "ping", "dispatch", "query", "save", "get_observation".
  */
 export function startIpcServer(options: {
   readonly socketPath: string;
@@ -57,7 +63,21 @@ export function startIpcServer(options: {
     if (trimmed.length === 0) return;
     let id = 0;
     try {
-      const parsed: unknown = JSON.parse(trimmed);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch (parseErr) {
+        const resp: JsonRpcResponse = {
+          jsonrpc: "2.0",
+          id: 0,
+          error: {
+            code: -32700,
+            message: parseErr instanceof Error ? parseErr.message : String(parseErr),
+          },
+        };
+        socket.write(`${JSON.stringify(resp)}\n`);
+        return;
+      }
       if (
         !isRecord(parsed) ||
         parsed["jsonrpc"] !== "2.0" ||
@@ -97,6 +117,21 @@ export function startIpcServer(options: {
           throw new Error("save requires a non-empty params.path");
         }
         result = await handlers.onSave(filePath);
+      } else if (method === "get_observation") {
+        if (handlers.onGetObservation === undefined) {
+          const resp: JsonRpcResponse = {
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32601, message: "Method not found: get_observation" },
+          };
+          socket.write(`${JSON.stringify(resp)}\n`);
+          return;
+        }
+        const rawKind = isRecord(params) && "kind" in params ? params["kind"] : "fortress";
+        if (!isObservationKind(rawKind)) {
+          throw new Error(`Invalid observation kind: ${String(rawKind)}`);
+        }
+        result = await handlers.onGetObservation(rawKind, params);
       } else {
         const resp: JsonRpcResponse = {
           jsonrpc: "2.0",

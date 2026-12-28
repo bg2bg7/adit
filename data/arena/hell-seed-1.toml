@@ -1,0 +1,9 @@
+engine_commit = "8559cf0"
+raws_hash = "de47bf5f119857d5"
+world_seed = "808"
+embark_size = [64, 64, 96]
+governor = "HELL_INVASION"
+stop_tick = 25200
+season_hashes = ["542594ac9b48a72c"]
+macro_interval = 200
+aquifer = true

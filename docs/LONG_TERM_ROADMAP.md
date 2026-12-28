@@ -7,16 +7,16 @@
 
 ## Phase Index
 
-| Phase   | Spec Document                     | Focus                                                                               | Status             |
-| :------ | :-------------------------------- | :---------------------------------------------------------------------------------- | :----------------- |
-| Phase 1 | `docs/PHASE_1_CORE.md`            | Deterministic voxel core, `Xoroshiro128**`, `WalkableRegion`, mining, raws          | Complete           |
-| Phase 2 | `docs/PHASE_2_FORT_AND_UI.md`     | Fortress loop, stockpiles/zones, `buildingplan`, SDL3 `18x18`/`9x18`, IPC           | Complete           |
-| Phase 3 | `docs/PHASE_3_ENGINEERING_WAR.md` | Sparse fluids/temp, `LinkTable`, 4-zone armored combat, squads, hospitals           | Complete           |
-| Phase 4 | `docs/PHASE_4_SOCIETY_ECONOMY.md` | Ledger economy, stress/thoughts, strange moods, social zones, livestock             | Complete           |
-| Phase 5 | `docs/PHASE_5_CIV_WORLD.md`       | 40–80 node `civ-core`, treaties, outposts, rumors, 4-worker IPC, SoundSense         | Complete           |
-| Phase 6 | `docs/PHASE_6_TACTICAL_AI.md`     | Squad Brain, `RelationTable`, sparse combat influence maps, fog-fair sieges         | **Planned (Next)** |
-| Phase 7 | `docs/PHASE_7_VERTICAL_STACK.md`  | 96-Z vertical stack, Light/Heavy aquifers, self-healing blueprints, breach-and-seal | Planned            |
-| Phase 8 | `docs/PHASE_8_GOVERNORS_ARENA.md` | `GovernorPlugin` harness, Hell-invasion bot, `farm.toml`, ASCII timelapse           | Planned            |
+| Phase   | Spec Document                     | Focus                                                                               | Status   |
+| :------ | :-------------------------------- | :---------------------------------------------------------------------------------- | :------- |
+| Phase 1 | `docs/PHASE_1_CORE.md`            | Deterministic voxel core, `Xoroshiro128**`, `WalkableRegion`, mining, raws          | Complete |
+| Phase 2 | `docs/PHASE_2_FORT_AND_UI.md`     | Fortress loop, stockpiles/zones, `buildingplan`, SDL3 `18x18`/`9x18`, IPC           | Complete |
+| Phase 3 | `docs/PHASE_3_ENGINEERING_WAR.md` | Sparse fluids/temp, `LinkTable`, 4-zone armored combat, squads, hospitals           | Complete |
+| Phase 4 | `docs/PHASE_4_SOCIETY_ECONOMY.md` | Ledger economy, stress/thoughts, strange moods, social zones, livestock             | Complete |
+| Phase 5 | `docs/PHASE_5_CIV_WORLD.md`       | 40–80 node `civ-core`, treaties, outposts, rumors, 4-worker IPC, SoundSense         | Complete |
+| Phase 6 | `docs/PHASE_6_TACTICAL_AI.md`     | Squad Brain, `RelationTable`, sparse combat influence maps, fog-fair sieges         | Complete |
+| Phase 7 | `docs/PHASE_7_VERTICAL_STACK.md`  | 96-Z vertical stack, Light/Heavy aquifers, self-healing blueprints, breach-and-seal | Complete |
+| Phase 8 | `docs/PHASE_8_GOVERNORS_ARENA.md` | `GovernorPlugin` harness, Hell-invasion bot, `farm.toml`, ASCII timelapse           | Complete |
 
 ---
 
