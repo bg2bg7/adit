@@ -88,6 +88,9 @@ export function buildStockpileFilterPreset(
       addItem("PLANT");
       addItem("MEAL");
       addItem("SEED");
+      addItem("MILK_BUCKET");
+      addItem("EGG");
+      addItem("ROAST");
       break;
     case "DRINK":
       addItem("DRINK");
@@ -98,6 +101,7 @@ export function buildStockpileFilterPreset(
       addItem("CHAIR");
       addItem("DOOR");
       addItem("BARREL");
+      addItem("STATUE");
       break;
     case "TOOLS":
       addItem("PICK");

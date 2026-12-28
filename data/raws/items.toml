@@ -242,3 +242,80 @@ name = "Chest"
 stackable = false
 maxStack = 1
 tags = ["CONTAINER", "FURNITURE", "CHEST"]
+
+[[item]]
+id = "COIN"
+name = "Coin Stack"
+stackable = true
+maxStack = 500
+tags = ["CURRENCY", "VAULT_RESERVE"]
+
+[[item]]
+id = "ROAST"
+name = "Lavish Roast"
+stackable = true
+maxStack = 100
+tags = ["CONSUMABLE", "FOOD", "EDIBLE", "LUXURY", "MARKET_GOOD"]
+
+[[item]]
+id = "FINE_TUNIC"
+name = "Fine Tunic"
+stackable = false
+maxStack = 1
+tags = ["CLOTHING", "LUXURY", "MARKET_GOOD", "EQUIPPABLE"]
+
+[[item]]
+id = "CRAFT_GOOD"
+name = "Craft Good"
+stackable = false
+maxStack = 1
+tags = ["CRAFT", "LUXURY", "MARKET_GOOD"]
+
+[[item]]
+id = "ROUGH_GEM"
+name = "Rough Gem"
+stackable = true
+maxStack = 100
+tags = ["RAW", "GEM"]
+
+[[item]]
+id = "CUT_GEM"
+name = "Cut Gem"
+stackable = true
+maxStack = 100
+tags = ["REFINED", "GEM", "LUXURY", "MARKET_GOOD"]
+
+[[item]]
+id = "ARTIFACT"
+name = "Artifact"
+stackable = false
+maxStack = 1
+tags = ["ARTIFACT", "LUXURY"]
+
+[[item]]
+id = "MILK_BUCKET"
+name = "Milk"
+stackable = true
+maxStack = 100
+tags = ["CONSUMABLE", "FOOD", "EDIBLE", "LIVESTOCK_PRODUCT"]
+
+[[item]]
+id = "WOOL_FLEECE"
+name = "Wool Fleece"
+stackable = true
+maxStack = 100
+tags = ["RAW", "CLOTH", "LIVESTOCK_PRODUCT"]
+
+[[item]]
+id = "EGG"
+name = "Egg"
+stackable = true
+maxStack = 100
+tags = ["CONSUMABLE", "FOOD", "EDIBLE", "LIVESTOCK_PRODUCT"]
+
+[[item]]
+id = "STATUE"
+name = "Statue"
+stackable = false
+maxStack = 1
+tags = ["FURNITURE", "STATUE"]

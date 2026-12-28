@@ -8,6 +8,7 @@ import {
   type UnitId,
 } from "@adit/raws";
 import { indexToX, indexToY, indexToZ, SpatterFlag, setTileSpatter } from "./grid";
+import { recordThought, ThoughtKind } from "./moods";
 import { nextInt } from "./prng";
 import type { SimEvent, WorldState } from "./sim";
 import { getU8, getU16, getU32 } from "./soa/access";
@@ -46,6 +47,7 @@ export const ItemQuality = {
   FINELY_CRAFTED: 2,
   EXCEPTIONAL: 3,
   MASTERWORK: 4,
+  ARTIFACT: 5,
 } as const;
 export type ItemQuality = (typeof ItemQuality)[keyof typeof ItemQuality];
 
@@ -249,6 +251,9 @@ export function resolveCombatStrike(
   }
 
   uc.hp[defenderId] = curHp - rawDamage;
+  if (getU8(uc.faction, defenderId) === 0 && rawDamage > 0) {
+    recordThought(world, defenderId, ThoughtKind.COMBAT_TRAUMA, -10, 1600);
+  }
   if (
     getU8(uc.faction, defenderId) === 0 &&
     (appliedWounds & (WoundFlag.BLEEDING | WoundFlag.FRACTURED | WoundFlag.INFECTION_RISK)) !== 0 &&

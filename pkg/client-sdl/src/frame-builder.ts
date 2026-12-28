@@ -144,6 +144,8 @@ function materialColor(pack: TilesetPack, matClass: string | undefined): RgbaCol
       return pal(pack, 13);
     case "FOOD":
       return pal(pack, 14);
+    case "GEM":
+      return pal(pack, 11);
     default:
       return pal(pack, 7);
   }
@@ -304,7 +306,19 @@ export function buildFrameGeometry(
                 ? [220, 220, 235, 65] // HOSPITAL
                 : cell.zoneRole === 5
                   ? [195, 75, 75, 55] // BARRACKS
-                  : [70, 190, 110, 50];
+                  : cell.zoneRole === 6
+                    ? [235, 195, 55, 65] // TREASURY
+                    : cell.zoneRole === 7
+                      ? [65, 195, 205, 55] // MARKET
+                      : cell.zoneRole === 8
+                        ? [215, 135, 55, 55] // TAVERN
+                        : cell.zoneRole === 9
+                          ? [165, 110, 225, 55] // TEMPLE
+                          : cell.zoneRole === 10
+                            ? [85, 185, 155, 55] // GUILDHALL
+                            : cell.zoneRole === 11
+                              ? [95, 205, 85, 50] // PASTURE
+                              : [70, 190, 110, 50];
         pushSolidRect(mapBatch, px, py, tw, th, zc[0], zc[1], zc[2], zc[3]);
         layerCounts.structures += 1;
       }
@@ -353,13 +367,25 @@ export function buildFrameGeometry(
 
       // --- Layer 5: Units + 1px status indicator + designations + quickfort ghosts ---
       if (cell.topUnitId > 0) {
-        const entityTag = cell.topUnitFaction === 1 ? "RAIDER" : "DWARF";
+        const creatureDef = raws.creatureTypesById[cell.topUnitCreatureTypeId];
+        const entityTag =
+          cell.topUnitFaction === 1
+            ? "RAIDER"
+            : cell.topUnitFaction === 2
+              ? (creatureDef?.code ?? "LIVESTOCK")
+              : "DWARF";
         const override = matchTilesetOverride(tileset, { entityTag });
-        const uGlyph = override?.glyphCode ?? (cell.topUnitFaction === 1 ? 0x67 : 0x01);
+        const uGlyph =
+          override?.glyphCode ??
+          (cell.topUnitFaction === 1
+            ? 0x67
+            : cell.topUnitFaction === 2
+              ? (creatureDef?.glyph.charCodeAt(0) ?? 0x73)
+              : 0x01);
         const uColor =
           override?.colorIndex !== undefined
             ? pal(tileset, override.colorIndex)
-            : pal(tileset, cell.topUnitFaction === 1 ? 10 : 14);
+            : pal(tileset, cell.topUnitFaction === 1 ? 10 : cell.topUnitFaction === 2 ? 15 : 14);
         pushQuad(mapBatch, px, py, tw, th, uGlyph, uColor[0], uColor[1], uColor[2], 255);
         // 1px status indicator bar along top edge (green working, yellow idle, red hostile/hurt).
         const sColor =
@@ -467,6 +493,52 @@ export function buildFrameGeometry(
         uh,
         r === ui.therapistRow ? hi : fg,
       );
+    }
+    drawText(uiBatch, formatKeybindHintBar(ui), uw, totalHeightPx - uh - 2, uw, uh, cyan);
+    layerCounts.ui = uiBatch.quadCount;
+  } else if (ui.mode === "TREASURY") {
+    pushSolidRect(uiBatch, 0, 0, totalWidthPx, totalHeightPx, bg[0], bg[1], bg[2], 245);
+    const econ = snapshot.meta.economy;
+    const tLine = (rowIdx: number, text: string, color: RgbaColor = fg): void => {
+      drawText(uiBatch, text, uw * 2, uh * rowIdx, uw, uh, color);
+    };
+    tLine(1, "ADIT FORTRESS TREASURY & ECONOMY LEDGER", hi);
+    tLine(
+      3,
+      `Treasury: ${econ.fortressTreasury} cr   Vault Coins: ${econ.vaultCoinCount}   Renown: ${econ.fortressRenown}   Artifacts: ${snapshot.meta.artifactCount}`,
+      cyan,
+    );
+    tLine(
+      4,
+      `Sales Tax Collected: ${econ.salesTaxCollected} cr   Rent Collected: ${econ.rentCollected} cr   Coin-Haul Jobs: ${econ.coinHaulJobsCount}`,
+      fg,
+    );
+    tLine(
+      5,
+      `Citizen Wealth: total=${econ.totalCitizenWealth} cr  min=${econ.minWallet}  median=${econ.medianWallet}  max=${econ.maxWallet}  zero-wallet=${econ.zeroWalletCount}`,
+      fg,
+    );
+    tLine(
+      6,
+      `Private Bedrooms: ${econ.occupiedBedrooms}/${econ.totalBedrooms} occupied (${econ.vacantBedrooms} vacant)   Avg Weekly Rent: ${econ.avgBedroomRent} cr`,
+      fg,
+    );
+    const policyRows: readonly string[] = [
+      `Economy Active:      [${econ.enabled ? "ENABLED" : "DISABLED"}]  (Auto >= ${econ.autoActivateMinPop} pop: ${econ.autoActivate ? "ON" : "OFF"})`,
+      `Basic Labor Wage:    ${econ.basicWage} cr / job`,
+      `Skilled Labor Wage:  ${econ.skilledWage} cr / job`,
+      `Expert Labor Wage:   ${econ.expertWage} cr / job`,
+      `Market Sales Tax:    ${(econ.salesTaxBps / 100).toFixed(1)}% (${econ.salesTaxBps} bps)`,
+      `Bedroom Rent Tax:    ${(econ.rentTaxBps / 100).toFixed(1)}% (${econ.rentTaxBps} bps)`,
+      `Noble Stipend:       ${econ.nobleStipend} cr / week`,
+      `Soldier Stipend:     ${econ.soldierStipend} cr / week`,
+    ];
+    tLine(8, "--- POLICY CONTROLS ---", hi);
+    for (let r = 0; r < policyRows.length; r++) {
+      const label = policyRows[r];
+      if (label === undefined) continue;
+      const selected = r === ui.treasuryCursor;
+      tLine(9 + r, `${selected ? ">" : " "} ${label}`, selected ? hi : fg);
     }
     drawText(uiBatch, formatKeybindHintBar(ui), uw, totalHeightPx - uh - 2, uw, uh, cyan);
     layerCounts.ui = uiBatch.quadCount;

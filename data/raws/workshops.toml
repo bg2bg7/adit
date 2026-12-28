@@ -445,3 +445,67 @@ requiresSmoothedFloor = false
 blocksMovement = false
 isDoor = false
 labor = "MECHANICS"
+
+[[workshop]]
+id = "CRAFTSDWARF"
+name = "Craftsdwarf's Workshop"
+kind = "WORKSHOP"
+width = 3
+height = 3
+glyph = "R"
+buildTicks = 12
+buildItemCodes = ["LOG", "BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "MASONRY"
+
+[[workshop]]
+id = "JEWELER"
+name = "Jeweler's Workshop"
+kind = "WORKSHOP"
+width = 3
+height = 3
+glyph = "J"
+buildTicks = 12
+buildItemCodes = ["LOG", "BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "METALCRAFT"
+
+[[workshop]]
+id = "CLOTHIER"
+name = "Clothier's Shop"
+kind = "WORKSHOP"
+width = 3
+height = 3
+glyph = "H"
+buildTicks = 12
+buildItemCodes = ["LOG", "BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CARPENTRY"
+
+[[workshop]]
+id = "STATUE_BUILDING"
+name = "Statue"
+kind = "FURNITURE"
+width = 1
+height = 1
+glyph = "8"
+buildTicks = 6
+buildItemCodes = ["STATUE"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CONSTRUCTION"

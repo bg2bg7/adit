@@ -1,4 +1,4 @@
-import type { Command, ReadonlyWorldView } from "./index";
+import type { Command, EconomySnapshot, ReadonlyWorldView } from "./index";
 import { validateCommand } from "./index";
 
 /**
@@ -191,6 +191,9 @@ export interface SnapshotMetadata {
     readonly thirst: number;
     readonly hunger: number;
     readonly fatigue: number;
+    readonly wallet: number;
+    readonly moodScore: number;
+    readonly stress: number;
     readonly skills: readonly number[];
   }[];
   readonly buildings: readonly {
@@ -212,6 +215,8 @@ export interface SnapshotMetadata {
     readonly reactionCode: string;
     readonly batchSize: number;
   }[];
+  readonly economy: EconomySnapshot;
+  readonly artifactCount: number;
 }
 
 export interface SnapshotFrame {
@@ -444,6 +449,9 @@ export function publishSnapshot(
       thirst: u.thirst,
       hunger: u.hunger,
       fatigue: u.fatigue,
+      wallet: u.wallet,
+      moodScore: u.moodScore,
+      stress: u.stress,
       skills: u.skills,
     })),
     buildings: buildings.slice(0, 48).map((b) => ({
@@ -465,6 +473,8 @@ export function publishSnapshot(
       reactionCode: w.reactionCode,
       batchSize: w.batchSize,
     })),
+    economy: view.getEconomySummary(),
+    artifactCount: view.listArtifacts().length,
   };
 
   const metaEncoded = textEncoder.encode(JSON.stringify(meta));
@@ -516,6 +526,34 @@ export function readSnapshot(buf: DoubleBufferedSnapshot): SnapshotFrame {
       units: [],
       buildings: [],
       workOrders: [],
+      economy: {
+        enabled: false,
+        autoActivate: true,
+        autoActivateMinPop: 25,
+        fortressTreasury: 0,
+        vaultCoinCount: 0,
+        fortressRenown: 0,
+        salesTaxCollected: 0,
+        rentCollected: 0,
+        coinHaulJobsCount: 0,
+        basicWage: 4,
+        skilledWage: 8,
+        expertWage: 14,
+        salesTaxBps: 1000,
+        rentTaxBps: 1500,
+        nobleStipend: 25,
+        soldierStipend: 18,
+        totalCitizenWealth: 0,
+        minWallet: 0,
+        medianWallet: 0,
+        maxWallet: 0,
+        zeroWalletCount: 0,
+        totalBedrooms: 0,
+        occupiedBedrooms: 0,
+        vacantBedrooms: 0,
+        avgBedroomRent: 0,
+      },
+      artifactCount: 0,
     };
   }
   return { generation, viewCols: buf.viewCols, viewRows: buf.viewRows, cells, zWatchCells, meta };

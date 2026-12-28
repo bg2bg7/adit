@@ -13,3 +13,27 @@ glyph = "g"
 moveTicks = 3
 defaultLabors = ["COMBAT"]
 tags = ["HOSTILE", "RAIDER"]
+
+[[creature]]
+id = "SHEEP"
+name = "Sheep"
+glyph = "s"
+moveTicks = 5
+defaultLabors = []
+tags = ["LIVESTOCK", "GRAZER", "PRODUCES_WOOL"]
+
+[[creature]]
+id = "COW"
+name = "Cow"
+glyph = "c"
+moveTicks = 5
+defaultLabors = []
+tags = ["LIVESTOCK", "GRAZER", "PRODUCES_MILK"]
+
+[[creature]]
+id = "POULTRY"
+name = "Poultry"
+glyph = "p"
+moveTicks = 4
+defaultLabors = []
+tags = ["LIVESTOCK", "PRODUCES_EGG"]

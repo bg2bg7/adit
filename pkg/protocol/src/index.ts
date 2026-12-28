@@ -43,9 +43,11 @@ import type {
   BuildingStatus,
   DebugEntityKind,
   DesignationFlag,
+  EconomyPolicy,
   HitZone,
   LiquidKind,
   MedicalState,
+  MoodState,
   PlateMode,
   ReadonlyWorldState,
   SimCommand,
@@ -53,8 +55,10 @@ import type {
   SpatterFlag,
   SquadSchedule,
   StockpilePresetCode,
+  ThoughtKind,
   TileShape,
   UnitFaction,
+  UnitNobleRole,
   UnitStatus,
   WorkOrderConditionOp,
   ZoneRole,
@@ -82,6 +86,11 @@ export interface UnitSnapshot {
   readonly woundFlags: number;
   readonly medicalState: MedicalState;
   readonly squadId: SquadId;
+  readonly wallet: number;
+  readonly moodScore: number;
+  readonly stress: number;
+  readonly moodState: MoodState;
+  readonly nobleRole: UnitNobleRole;
   readonly skills: readonly number[];
 }
 
@@ -95,6 +104,8 @@ export interface ItemSnapshot {
   readonly locationKind: number;
   readonly locationTarget: number;
   readonly reserved: boolean;
+  readonly stockFlags: number;
+  readonly artifactId: number;
 }
 
 export interface StockpileSnapshot {
@@ -109,6 +120,51 @@ export interface ZoneSnapshot {
   readonly role: ZoneRole;
   readonly ownerUnitId: UnitId;
   readonly tileCount: number;
+  readonly rent: number;
+}
+
+export interface EconomySnapshot {
+  readonly enabled: boolean;
+  readonly autoActivate: boolean;
+  readonly autoActivateMinPop: number;
+  readonly fortressTreasury: number;
+  readonly vaultCoinCount: number;
+  readonly fortressRenown: number;
+  readonly salesTaxCollected: number;
+  readonly rentCollected: number;
+  readonly coinHaulJobsCount: number;
+  readonly basicWage: number;
+  readonly skilledWage: number;
+  readonly expertWage: number;
+  readonly salesTaxBps: number;
+  readonly rentTaxBps: number;
+  readonly nobleStipend: number;
+  readonly soldierStipend: number;
+  readonly totalCitizenWealth: number;
+  readonly minWallet: number;
+  readonly medianWallet: number;
+  readonly maxWallet: number;
+  readonly zeroWalletCount: number;
+  readonly totalBedrooms: number;
+  readonly occupiedBedrooms: number;
+  readonly vacantBedrooms: number;
+  readonly avgBedroomRent: number;
+}
+
+export interface ArtifactSnapshot {
+  readonly id: number;
+  readonly name: string;
+  readonly itemId: ItemId;
+  readonly creatorUnitId: UnitId;
+  readonly materialId: MaterialId;
+  readonly createdTick: number;
+  readonly renownValue: number;
+}
+
+export interface ThoughtSnapshot {
+  readonly kind: ThoughtKind;
+  readonly delta: number;
+  readonly ticksRemaining: number;
 }
 
 export interface BuildingSnapshot {
@@ -201,6 +257,9 @@ export interface ReadonlyWorldView {
   getJobQueueSummary(): JobQueueSummary;
   getTileItemCount(x: number, y: number, z: number): number;
   getDesignatedCount(): number;
+  getEconomySummary(): EconomySnapshot;
+  listArtifacts(): readonly ArtifactSnapshot[];
+  getUnitThoughts(unitId: UnitId): readonly ThoughtSnapshot[];
 }
 
 export interface AditPlugin {
@@ -249,6 +308,20 @@ const VALID_DEBUG_ENTITY_KINDS: ReadonlySet<string> = new Set<DebugEntityKind>([
   "SPLINT",
   "TRACTION_BENCH",
   "CHEST",
+  "SHEEP",
+  "COW",
+  "POULTRY",
+  "COIN",
+  "ROAST",
+  "FINE_TUNIC",
+  "CRAFT_GOOD",
+  "ROUGH_GEM",
+  "CUT_GEM",
+  "ARTIFACT",
+  "MILK_BUCKET",
+  "WOOL_FLEECE",
+  "EGG",
+  "STATUE",
 ]);
 
 const VALID_PRESETS: ReadonlySet<string> = new Set<StockpilePresetCode>([
@@ -286,7 +359,7 @@ function isValidDesignation(value: unknown): value is Exclude<DesignationFlag, 0
 }
 
 function isValidZoneRole(value: unknown): value is Exclude<ZoneRole, 0> {
-  return isFiniteInt(value) && value >= 1 && value <= 5;
+  return isFiniteInt(value) && value >= 1 && value <= 11;
 }
 
 function isValidPreset(value: unknown): value is StockpilePresetCode {
@@ -461,7 +534,7 @@ export function validateCommand(raw: unknown): Command {
     return { kind: "DeleteStockpile", stockpileId: asStockpileId(stockpileId) };
   }
   if (kind === "CreateZone") {
-    const { role, x0, y0, z0, x1, y1, z1, ownerUnitId } = raw;
+    const { role, x0, y0, z0, x1, y1, z1, ownerUnitId, initialRent } = raw;
     if (
       !isValidZoneRole(role) ||
       !isFiniteInt(x0) ||
@@ -476,6 +549,9 @@ export function validateCommand(raw: unknown): Command {
     if (ownerUnitId !== undefined && (!isFiniteInt(ownerUnitId) || ownerUnitId < 0)) {
       throw new Error("CreateZone.ownerUnitId must be non-negative int");
     }
+    if (initialRent !== undefined && (!isFiniteInt(initialRent) || initialRent < 0)) {
+      throw new Error("CreateZone.initialRent must be non-negative int");
+    }
     return {
       kind: "CreateZone",
       role,
@@ -486,6 +562,7 @@ export function validateCommand(raw: unknown): Command {
       y1,
       z1,
       ...(ownerUnitId !== undefined ? { ownerUnitId: asUnitId(ownerUnitId) } : {}),
+      ...(initialRent !== undefined ? { initialRent } : {}),
     };
   }
   if (kind === "ResizeZone") {
@@ -516,7 +593,7 @@ export function validateCommand(raw: unknown): Command {
     };
   }
   if (kind === "FloodFillZone") {
-    const { role, x, y, z, maxTiles, ownerUnitId } = raw;
+    const { role, x, y, z, maxTiles, ownerUnitId, initialRent } = raw;
     if (!isValidZoneRole(role) || !isFiniteInt(x) || !isFiniteInt(y) || !isFiniteInt(z)) {
       throw new Error("Invalid FloodFillZone command payload");
     }
@@ -526,6 +603,9 @@ export function validateCommand(raw: unknown): Command {
     if (ownerUnitId !== undefined && (!isFiniteInt(ownerUnitId) || ownerUnitId < 0)) {
       throw new Error("FloodFillZone.ownerUnitId must be non-negative int");
     }
+    if (initialRent !== undefined && (!isFiniteInt(initialRent) || initialRent < 0)) {
+      throw new Error("FloodFillZone.initialRent must be non-negative int");
+    }
     return {
       kind: "FloodFillZone",
       role,
@@ -534,6 +614,7 @@ export function validateCommand(raw: unknown): Command {
       z,
       ...(maxTiles !== undefined ? { maxTiles } : {}),
       ...(ownerUnitId !== undefined ? { ownerUnitId: asUnitId(ownerUnitId) } : {}),
+      ...(initialRent !== undefined ? { initialRent } : {}),
     };
   }
   if (kind === "AssignZoneOwner") {
@@ -891,6 +972,128 @@ export function validateCommand(raw: unknown): Command {
     }
     return { kind: "SetSquadUniform", squadId: asSquadId(squadId), slots: parsedSlots };
   }
+  if (kind === "SetEconomyPolicy") {
+    const out: {
+      kind: "SetEconomyPolicy";
+      enabled?: boolean;
+      autoActivate?: boolean;
+      autoActivateMinPop?: number;
+      basicWage?: number;
+      skilledWage?: number;
+      expertWage?: number;
+      salesTaxBps?: number;
+      rentTaxBps?: number;
+      nobleStipend?: number;
+      soldierStipend?: number;
+    } = { kind: "SetEconomyPolicy" };
+    if (raw["enabled"] !== undefined) {
+      if (typeof raw["enabled"] !== "boolean") {
+        throw new Error("SetEconomyPolicy.enabled must be boolean");
+      }
+      out.enabled = raw["enabled"];
+    }
+    if (raw["autoActivate"] !== undefined) {
+      if (typeof raw["autoActivate"] !== "boolean") {
+        throw new Error("SetEconomyPolicy.autoActivate must be boolean");
+      }
+      out.autoActivate = raw["autoActivate"];
+    }
+    const intFields = [
+      "autoActivateMinPop",
+      "basicWage",
+      "skilledWage",
+      "expertWage",
+      "salesTaxBps",
+      "rentTaxBps",
+      "nobleStipend",
+      "soldierStipend",
+    ] as const;
+    for (const f of intFields) {
+      const v = raw[f];
+      if (v !== undefined) {
+        if (!isFiniteInt(v) || v < 0) {
+          throw new Error(`SetEconomyPolicy.${f} must be non-negative int`);
+        }
+        out[f] = v;
+      }
+    }
+    return out;
+  }
+  if (kind === "SetZoneRent") {
+    const { zoneId, rent } = raw;
+    if (!isFiniteInt(zoneId) || zoneId < 0 || !isFiniteInt(rent) || rent < 0) {
+      throw new Error("Invalid SetZoneRent command payload");
+    }
+    return { kind: "SetZoneRent", zoneId: asZoneId(zoneId), rent };
+  }
+  if (kind === "SetItemStockFlags") {
+    const { itemId, x0, y0, z0, x1, y1, z1, flags, mode } = raw;
+    if (
+      !isFiniteInt(flags) ||
+      flags < 0 ||
+      flags > 7 ||
+      (mode !== "SET" && mode !== "ADD" && mode !== "REMOVE")
+    ) {
+      throw new Error("Invalid SetItemStockFlags command payload");
+    }
+    if (itemId !== undefined && (!isFiniteInt(itemId) || itemId < 0)) {
+      throw new Error("SetItemStockFlags.itemId must be non-negative int");
+    }
+    const coords = [x0, y0, z0, x1, y1, z1];
+    for (const c of coords) {
+      if (c !== undefined && !isFiniteInt(c)) {
+        throw new Error("SetItemStockFlags box coordinates must be int");
+      }
+    }
+    return {
+      kind: "SetItemStockFlags",
+      ...(itemId !== undefined ? { itemId: asItemId(itemId) } : {}),
+      ...(x0 !== undefined ? { x0: x0 as number } : {}),
+      ...(y0 !== undefined ? { y0: y0 as number } : {}),
+      ...(z0 !== undefined ? { z0: z0 as number } : {}),
+      ...(x1 !== undefined ? { x1: x1 as number } : {}),
+      ...(y1 !== undefined ? { y1: y1 as number } : {}),
+      ...(z1 !== undefined ? { z1: z1 as number } : {}),
+      flags,
+      mode,
+    };
+  }
+  if (kind === "AssignNobleRole") {
+    const { unitId, nobleRole } = raw;
+    if (
+      !isFiniteInt(unitId) ||
+      unitId < 0 ||
+      !isFiniteInt(nobleRole) ||
+      nobleRole < 0 ||
+      nobleRole > 3
+    ) {
+      throw new Error("Invalid AssignNobleRole command payload");
+    }
+    return {
+      kind: "AssignNobleRole",
+      unitId: asUnitId(unitId),
+      nobleRole: nobleRole as UnitNobleRole,
+    };
+  }
+  if (kind === "TriggerStrangeMood") {
+    const { unitId, materialTags } = raw;
+    if (!isFiniteInt(unitId) || unitId < 0) {
+      throw new Error("Invalid TriggerStrangeMood command payload");
+    }
+    if (materialTags !== undefined) {
+      if (
+        !Array.isArray(materialTags) ||
+        !materialTags.every((t) => typeof t === "string" && t.length > 0)
+      ) {
+        throw new Error("TriggerStrangeMood.materialTags must be array of non-empty strings");
+      }
+    }
+    return {
+      kind: "TriggerStrangeMood",
+      unitId: asUnitId(unitId),
+      ...(materialTags !== undefined ? { materialTags: materialTags as string[] } : {}),
+    };
+  }
   if (kind === "AdvanceCivDay") {
     const dayIndex = raw["dayIndex"];
     if (!isFiniteInt(dayIndex) || dayIndex < 0) {
@@ -935,6 +1138,8 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
       locationKind: world.placement.locationKind[itemId] ?? 0,
       locationTarget: world.placement.locationTarget[itemId] ?? 0,
       reserved: world.reservations.jobByResource.has(`1:${itemId}`),
+      stockFlags: world.items.columns.stockFlags[itemId] ?? 0,
+      artifactId: world.items.columns.artifactId[itemId] ?? 0,
     });
   };
 
@@ -963,6 +1168,11 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
       woundFlags: uc.woundFlags[unitId] ?? 0,
       medicalState: (uc.medicalState[unitId] ?? 0) as MedicalState,
       squadId: asSquadId(uc.squadId[unitId] ?? 0),
+      wallet: uc.wallet[unitId] ?? 0,
+      moodScore: uc.moodScore[unitId] ?? 0,
+      stress: uc.stress[unitId] ?? 0,
+      moodState: (uc.moodState[unitId] ?? 0) as MoodState,
+      nobleRole: (uc.nobleRole[unitId] ?? 0) as UnitNobleRole,
       skills: Object.freeze([
         uc.skillMining[unitId] ?? 0,
         uc.skillHauling[unitId] ?? 0,
@@ -1133,6 +1343,7 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
             role: (world.zones.columns.role[zId] ?? 0) as ZoneRole,
             ownerUnitId: asUnitId(world.zones.columns.ownerUnitId[zId] ?? 0),
             tileCount: world.zones.tilesByZone.get(zId)?.size ?? 0,
+            rent: world.zones.columns.rent[zId] ?? 0,
           }),
         );
       }
@@ -1298,6 +1509,117 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
     getDesignatedCount(): number {
       return world.designatedTiles.size;
     },
+    getEconomySummary(): EconomySnapshot {
+      const p = world.economy.policy;
+      let vaultCoinCount = 0;
+      const coinTypeId = world.raws.itemTypeIdByCode["COIN"];
+      if (coinTypeId !== undefined) {
+        for (let id = 1; id < world.items.nextId; id++) {
+          if (world.items.columns.alive[id] !== 1) continue;
+          if (world.items.columns.itemTypeId[id] === coinTypeId) {
+            vaultCoinCount += world.items.columns.count[id] ?? 0;
+          }
+        }
+      }
+
+      const wallets: number[] = [];
+      let totalCitizenWealth = 0;
+      let zeroWalletCount = 0;
+      const uc = world.units.columns;
+      for (let id = 1; id < world.units.nextId; id++) {
+        if (uc.alive[id] !== 1 || uc.faction[id] !== 0) continue;
+        const w = uc.wallet[id] ?? 0;
+        wallets.push(w);
+        totalCitizenWealth += w;
+        if (w <= 0) zeroWalletCount += 1;
+      }
+      wallets.sort((a, b) => a - b);
+      const minWallet = wallets[0] ?? 0;
+      const maxWallet = wallets.length > 0 ? (wallets[wallets.length - 1] ?? 0) : 0;
+      const medianWallet =
+        wallets.length === 0
+          ? 0
+          : wallets.length % 2 === 1
+            ? (wallets[Math.floor(wallets.length / 2)] ?? 0)
+            : Math.round(
+                ((wallets[wallets.length / 2 - 1] ?? 0) + (wallets[wallets.length / 2] ?? 0)) / 2,
+              );
+
+      let totalBedrooms = 0;
+      let occupiedBedrooms = 0;
+      let vacantBedrooms = 0;
+      let sumRent = 0;
+      const zc = world.zones.columns;
+      for (let id = 1; id < world.zones.nextId; id++) {
+        if (zc.alive[id] !== 1 || zc.role[id] !== 1) continue;
+        totalBedrooms += 1;
+        sumRent += zc.rent[id] ?? 0;
+        if ((zc.ownerUnitId[id] ?? 0) !== 0) occupiedBedrooms += 1;
+        else vacantBedrooms += 1;
+      }
+
+      return Object.freeze({
+        enabled: p.enabled,
+        autoActivate: p.autoActivate,
+        autoActivateMinPop: p.autoActivateMinPop,
+        fortressTreasury: world.economy.fortressTreasury,
+        vaultCoinCount,
+        fortressRenown: world.fortressRenown,
+        salesTaxCollected: world.economy.salesTaxCollected,
+        rentCollected: world.economy.rentCollected,
+        coinHaulJobsCount: world.economy.coinHaulJobsCount,
+        basicWage: p.wageByLaborTier.BASIC,
+        skilledWage: p.wageByLaborTier.SKILLED,
+        expertWage: p.wageByLaborTier.EXPERT,
+        salesTaxBps: p.salesTaxBps,
+        rentTaxBps: p.rentTaxBps,
+        nobleStipend: p.nobleStipend,
+        soldierStipend: p.soldierStipend,
+        totalCitizenWealth,
+        minWallet,
+        medianWallet,
+        maxWallet,
+        zeroWalletCount,
+        totalBedrooms,
+        occupiedBedrooms,
+        vacantBedrooms,
+        avgBedroomRent: totalBedrooms > 0 ? Math.round(sumRent / totalBedrooms) : 0,
+      });
+    },
+    listArtifacts(): readonly ArtifactSnapshot[] {
+      return Object.freeze(
+        world.moods.artifacts.map((a) =>
+          Object.freeze({
+            id: a.id,
+            name: a.name,
+            itemId: a.itemId,
+            creatorUnitId: a.creatorUnitId,
+            materialId: a.materialId,
+            createdTick: a.createdTick,
+            renownValue: a.renownValue,
+          }),
+        ),
+      );
+    },
+    getUnitThoughts(unitId: UnitId): readonly ThoughtSnapshot[] {
+      if (unitId <= 0 || unitId >= world.units.nextId) return Object.freeze([]);
+      const ringCap = 8;
+      const base = unitId * ringCap;
+      const out: ThoughtSnapshot[] = [];
+      for (let slot = 0; slot < ringCap; slot++) {
+        const ticksRemaining = world.thoughts.ticksRemaining[base + slot] ?? 0;
+        const kind = (world.thoughts.kind[base + slot] ?? 0) as ThoughtKind;
+        if (kind === 0 || ticksRemaining === 0) continue;
+        out.push(
+          Object.freeze({
+            kind,
+            delta: world.thoughts.delta[base + slot] ?? 0,
+            ticksRemaining,
+          }),
+        );
+      }
+      return Object.freeze(out);
+    },
   });
 }
 
@@ -1310,17 +1632,21 @@ export type {
   CivEvent,
   DebugEntityKind,
   DesignationFlag,
+  EconomyPolicy,
   HitZone,
   LiquidKind,
   MedicalState,
+  MoodState,
   PlateMode,
   SimCommand,
   SimEvent,
   SpatterFlag,
   SquadSchedule,
   StockpilePresetCode,
+  ThoughtKind,
   TileShape,
   UnitFaction,
+  UnitNobleRole,
   UnitStatus,
   WorkOrderConditionOp,
   ZoneRole,

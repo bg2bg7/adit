@@ -120,6 +120,26 @@ describe("@adit/raws TOML loader and immutable registry", () => {
     const makeClearGlass = getReactionDef(raws, requireReactionId(raws, "MAKE_CLEAR_GLASS_WINDOW"));
     expect(makeClearGlass.outputMaterialCodes).toEqual(["CLEAR_GLASS"]);
 
+    const emerald = getMaterialDef(raws, requireMaterialId(raws, "EMERALD"));
+    const roughGemId = requireItemTypeId(raws, "ROUGH_GEM");
+    expect(emerald.materialClass).toBe("GEM");
+    expect(emerald.mineDropItemTypeId).toBe(roughGemId);
+
+    const coin = getItemTypeDef(raws, requireItemTypeId(raws, "COIN"));
+    expect(coin.maxStack).toBe(500);
+    expect(coin.stackable).toBe(true);
+
+    expect(raws.creatureTypesById[requireCreatureTypeId(raws, "SHEEP")]?.code).toBe("SHEEP");
+    expect(raws.creatureTypesById[requireCreatureTypeId(raws, "COW")]?.code).toBe("COW");
+    expect(raws.creatureTypesById[requireCreatureTypeId(raws, "POULTRY")]?.code).toBe("POULTRY");
+
+    const mintCoins = getReactionDef(raws, requireReactionId(raws, "MINT_COINS"));
+    expect(mintCoins.outputCounts).toEqual([50]);
+    const cookRoast = getReactionDef(raws, requireReactionId(raws, "COOK_LAVISH_ROAST"));
+    expect(cookRoast.outputMaterialCodes).toEqual(["ROAST_MEAT"]);
+    const cutGems = getReactionDef(raws, requireReactionId(raws, "CUT_GEMS"));
+    expect(cutGems.outputMaterialCodes).toEqual(["INHERIT"]);
+
     const carpReactions = getReactionsForWorkshop(raws, requireWorkshopTypeId(raws, "CARPENTER"));
     expect(carpReactions.length).toBeGreaterThanOrEqual(4);
   });

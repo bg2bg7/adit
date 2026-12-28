@@ -230,6 +230,62 @@ materialClass = "CLOTH"
 digTicks = 2
 hardness = 2
 mineDropItem = "NONE"
+
+[[material]]
+id = "SILVER"
+name = "Silver"
+materialClass = "METAL"
+digTicks = 13
+hardness = 5
+mineDropItem = "NONE"
+
+[[material]]
+id = "GOLD"
+name = "Gold"
+materialClass = "METAL"
+digTicks = 12
+hardness = 4
+mineDropItem = "NONE"
+
+[[material]]
+id = "EMERALD"
+name = "Emerald"
+materialClass = "GEM"
+digTicks = 12
+hardness = 8
+mineDropItem = "ROUGH_GEM"
+
+[[material]]
+id = "MILK"
+name = "Milk"
+materialClass = "FOOD"
+digTicks = 1
+hardness = 1
+mineDropItem = "NONE"
+
+[[material]]
+id = "WOOL"
+name = "Wool"
+materialClass = "CLOTH"
+digTicks = 1
+hardness = 1
+mineDropItem = "NONE"
+
+[[material]]
+id = "EGG_MAT"
+name = "Egg"
+materialClass = "FOOD"
+digTicks = 1
+hardness = 1
+mineDropItem = "NONE"
+
+[[material]]
+id = "ROAST_MEAT"
+name = "Roast Meat"
+materialClass = "FOOD"
+digTicks = 1
+hardness = 1
+mineDropItem = "NONE"
 `,
   items: `[[item]]
 id = "PICK"
@@ -475,6 +531,83 @@ name = "Chest"
 stackable = false
 maxStack = 1
 tags = ["CONTAINER", "FURNITURE", "CHEST"]
+
+[[item]]
+id = "COIN"
+name = "Coin Stack"
+stackable = true
+maxStack = 500
+tags = ["CURRENCY", "VAULT_RESERVE"]
+
+[[item]]
+id = "ROAST"
+name = "Lavish Roast"
+stackable = true
+maxStack = 100
+tags = ["CONSUMABLE", "FOOD", "EDIBLE", "LUXURY", "MARKET_GOOD"]
+
+[[item]]
+id = "FINE_TUNIC"
+name = "Fine Tunic"
+stackable = false
+maxStack = 1
+tags = ["CLOTHING", "LUXURY", "MARKET_GOOD", "EQUIPPABLE"]
+
+[[item]]
+id = "CRAFT_GOOD"
+name = "Craft Good"
+stackable = false
+maxStack = 1
+tags = ["CRAFT", "LUXURY", "MARKET_GOOD"]
+
+[[item]]
+id = "ROUGH_GEM"
+name = "Rough Gem"
+stackable = true
+maxStack = 100
+tags = ["RAW", "GEM"]
+
+[[item]]
+id = "CUT_GEM"
+name = "Cut Gem"
+stackable = true
+maxStack = 100
+tags = ["REFINED", "GEM", "LUXURY", "MARKET_GOOD"]
+
+[[item]]
+id = "ARTIFACT"
+name = "Artifact"
+stackable = false
+maxStack = 1
+tags = ["ARTIFACT", "LUXURY"]
+
+[[item]]
+id = "MILK_BUCKET"
+name = "Milk"
+stackable = true
+maxStack = 100
+tags = ["CONSUMABLE", "FOOD", "EDIBLE", "LIVESTOCK_PRODUCT"]
+
+[[item]]
+id = "WOOL_FLEECE"
+name = "Wool Fleece"
+stackable = true
+maxStack = 100
+tags = ["RAW", "CLOTH", "LIVESTOCK_PRODUCT"]
+
+[[item]]
+id = "EGG"
+name = "Egg"
+stackable = true
+maxStack = 100
+tags = ["CONSUMABLE", "FOOD", "EDIBLE", "LIVESTOCK_PRODUCT"]
+
+[[item]]
+id = "STATUE"
+name = "Statue"
+stackable = false
+maxStack = 1
+tags = ["FURNITURE", "STATUE"]
 `,
   creatures: `[[creature]]
 id = "DWARF"
@@ -491,6 +624,30 @@ glyph = "g"
 moveTicks = 3
 defaultLabors = ["COMBAT"]
 tags = ["HOSTILE", "RAIDER"]
+
+[[creature]]
+id = "SHEEP"
+name = "Sheep"
+glyph = "s"
+moveTicks = 5
+defaultLabors = []
+tags = ["LIVESTOCK", "GRAZER", "PRODUCES_WOOL"]
+
+[[creature]]
+id = "COW"
+name = "Cow"
+glyph = "c"
+moveTicks = 5
+defaultLabors = []
+tags = ["LIVESTOCK", "GRAZER", "PRODUCES_MILK"]
+
+[[creature]]
+id = "POULTRY"
+name = "Poultry"
+glyph = "p"
+moveTicks = 4
+defaultLabors = []
+tags = ["LIVESTOCK", "PRODUCES_EGG"]
 `,
   workshops: `[[workshop]]
 id = "CARPENTER"
@@ -939,6 +1096,70 @@ requiresSmoothedFloor = false
 blocksMovement = false
 isDoor = false
 labor = "MECHANICS"
+
+[[workshop]]
+id = "CRAFTSDWARF"
+name = "Craftsdwarf's Workshop"
+kind = "WORKSHOP"
+width = 3
+height = 3
+glyph = "R"
+buildTicks = 12
+buildItemCodes = ["LOG", "BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "MASONRY"
+
+[[workshop]]
+id = "JEWELER"
+name = "Jeweler's Workshop"
+kind = "WORKSHOP"
+width = 3
+height = 3
+glyph = "J"
+buildTicks = 12
+buildItemCodes = ["LOG", "BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "METALCRAFT"
+
+[[workshop]]
+id = "CLOTHIER"
+name = "Clothier's Shop"
+kind = "WORKSHOP"
+width = 3
+height = 3
+glyph = "H"
+buildTicks = 12
+buildItemCodes = ["LOG", "BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CARPENTRY"
+
+[[workshop]]
+id = "STATUE_BUILDING"
+name = "Statue"
+kind = "FURNITURE"
+width = 1
+height = 1
+glyph = "8"
+buildTicks = 6
+buildItemCodes = ["STATUE"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CONSTRUCTION"
 `,
   reactions: `[[reaction]]
 id = "MAKE_BED"
@@ -1388,6 +1609,98 @@ workTicks = 10
 inputItemCodes = ["LOG"]
 inputCounts = [1]
 outputItemCodes = ["CHEST"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MINT_COINS"
+name = "Mint Coins"
+workshopCode = "METALS_FORGE"
+labor = "METALCRAFT"
+workTicks = 12
+inputItemCodes = ["BAR", "FUEL"]
+inputCounts = [1, 1]
+inputMaterialFilters = ["METAL", "ANY"]
+outputItemCodes = ["COIN"]
+outputCounts = [50]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "COOK_LAVISH_ROAST"
+name = "Cook Lavish Roast"
+workshopCode = "KITCHEN"
+labor = "COOKING"
+workTicks = 12
+inputItemCodes = ["PLANT", "PLANT"]
+inputCounts = [1, 1]
+outputItemCodes = ["ROAST"]
+outputCounts = [2]
+outputMaterialCodes = ["ROAST_MEAT"]
+growTicks = 0
+
+[[reaction]]
+id = "SPIN_WOOL_CLOTH"
+name = "Spin Wool Cloth"
+workshopCode = "CLOTHIER"
+labor = "CARPENTRY"
+workTicks = 10
+inputItemCodes = ["WOOL_FLEECE"]
+inputCounts = [1]
+outputItemCodes = ["CLOTH"]
+outputCounts = [2]
+outputMaterialCodes = ["WOOL"]
+growTicks = 0
+
+[[reaction]]
+id = "SEW_FINE_TUNIC"
+name = "Sew Fine Tunic"
+workshopCode = "CLOTHIER"
+labor = "CARPENTRY"
+workTicks = 12
+inputItemCodes = ["CLOTH"]
+inputCounts = [1]
+outputItemCodes = ["FINE_TUNIC"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_STONE_CRAFT"
+name = "Make Stone Craft"
+workshopCode = "CRAFTSDWARF"
+labor = "MASONRY"
+workTicks = 10
+inputItemCodes = ["BOULDER"]
+inputCounts = [1]
+outputItemCodes = ["CRAFT_GOOD"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_STATUE"
+name = "Carve Stone Statue"
+workshopCode = "MASON"
+labor = "MASONRY"
+workTicks = 14
+inputItemCodes = ["BOULDER"]
+inputCounts = [1]
+outputItemCodes = ["STATUE"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "CUT_GEMS"
+name = "Cut Rough Gems"
+workshopCode = "JEWELER"
+labor = "METALCRAFT"
+workTicks = 10
+inputItemCodes = ["ROUGH_GEM"]
+inputCounts = [1]
+outputItemCodes = ["CUT_GEM"]
 outputCounts = [1]
 outputMaterialCodes = ["INHERIT"]
 growTicks = 0

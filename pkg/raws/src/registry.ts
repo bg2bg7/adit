@@ -31,7 +31,8 @@ export type MaterialClass =
   | "SAND"
   | "GLASS"
   | "CHEMICAL"
-  | "CLOTH";
+  | "CLOTH"
+  | "GEM";
 
 export type LaborTag =
   | "MINING"
@@ -128,6 +129,7 @@ const VALID_MATERIAL_CLASSES: ReadonlySet<string> = new Set<MaterialClass>([
   "GLASS",
   "CHEMICAL",
   "CLOTH",
+  "GEM",
 ]);
 
 const VALID_LABOR_TAGS: ReadonlySet<string> = new Set<LaborTag>(ALL_LABOR_TAGS);

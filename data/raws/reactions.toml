@@ -449,3 +449,95 @@ outputItemCodes = ["CHEST"]
 outputCounts = [1]
 outputMaterialCodes = ["INHERIT"]
 growTicks = 0
+
+[[reaction]]
+id = "MINT_COINS"
+name = "Mint Coins"
+workshopCode = "METALS_FORGE"
+labor = "METALCRAFT"
+workTicks = 12
+inputItemCodes = ["BAR", "FUEL"]
+inputCounts = [1, 1]
+inputMaterialFilters = ["METAL", "ANY"]
+outputItemCodes = ["COIN"]
+outputCounts = [50]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "COOK_LAVISH_ROAST"
+name = "Cook Lavish Roast"
+workshopCode = "KITCHEN"
+labor = "COOKING"
+workTicks = 12
+inputItemCodes = ["PLANT", "PLANT"]
+inputCounts = [1, 1]
+outputItemCodes = ["ROAST"]
+outputCounts = [2]
+outputMaterialCodes = ["ROAST_MEAT"]
+growTicks = 0
+
+[[reaction]]
+id = "SPIN_WOOL_CLOTH"
+name = "Spin Wool Cloth"
+workshopCode = "CLOTHIER"
+labor = "CARPENTRY"
+workTicks = 10
+inputItemCodes = ["WOOL_FLEECE"]
+inputCounts = [1]
+outputItemCodes = ["CLOTH"]
+outputCounts = [2]
+outputMaterialCodes = ["WOOL"]
+growTicks = 0
+
+[[reaction]]
+id = "SEW_FINE_TUNIC"
+name = "Sew Fine Tunic"
+workshopCode = "CLOTHIER"
+labor = "CARPENTRY"
+workTicks = 12
+inputItemCodes = ["CLOTH"]
+inputCounts = [1]
+outputItemCodes = ["FINE_TUNIC"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_STONE_CRAFT"
+name = "Make Stone Craft"
+workshopCode = "CRAFTSDWARF"
+labor = "MASONRY"
+workTicks = 10
+inputItemCodes = ["BOULDER"]
+inputCounts = [1]
+outputItemCodes = ["CRAFT_GOOD"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_STATUE"
+name = "Carve Stone Statue"
+workshopCode = "MASON"
+labor = "MASONRY"
+workTicks = 14
+inputItemCodes = ["BOULDER"]
+inputCounts = [1]
+outputItemCodes = ["STATUE"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "CUT_GEMS"
+name = "Cut Rough Gems"
+workshopCode = "JEWELER"
+labor = "METALCRAFT"
+workTicks = 10
+inputItemCodes = ["ROUGH_GEM"]
+inputCounts = [1]
+outputItemCodes = ["CUT_GEM"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0

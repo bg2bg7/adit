@@ -24,6 +24,7 @@ import {
   type TileIndex,
   type UnitId,
 } from "@adit/raws";
+import { createEconomyState } from "./economy";
 import type { FluidEndpoint } from "./fluids";
 import {
   CHUNK_COLUMN_SPECS,
@@ -34,6 +35,12 @@ import {
   type LiquidKind,
   setTileDesignationAt,
 } from "./grid";
+import {
+  type ArtifactEntry,
+  createMoodAndArtifactStore,
+  createThoughtStore,
+  THOUGHT_RING_CAPACITY,
+} from "./moods";
 import { createPathScratch } from "./pathfinding";
 import { clonePrngFromWords } from "./prng";
 import { createRegionIndex } from "./regions";
@@ -119,11 +126,13 @@ const SectionTag = {
   FLUIDS_AND_TEMP: 16,
   LINKS: 17,
   SQUADS: 18,
+  ECONOMY: 19,
+  THOUGHTS_AND_MOODS: 20,
 } as const;
 
 export function hashWorld(world: WorldState): string {
   const h = createHasher64();
-  hashString(h, "ADIT_WORLD_V3");
+  hashString(h, "ADIT_WORLD_V4");
   hashU32(h, world.schemaVersion);
   hashU32(h, world.tick);
   hashU32(h, world.grid.width);
@@ -350,6 +359,54 @@ export function hashWorld(world: WorldState): string {
       hashU32(h, u.materialId !== undefined ? 1 : 0);
       if (u.materialId !== undefined) hashU32(h, u.materialId);
     }
+  }
+
+  // Economy & renown
+  hashI32(h, world.fortressRenown);
+  hashI32(h, world.economy.fortressTreasury);
+  hashI32(h, world.economy.salesTaxCollected);
+  hashI32(h, world.economy.rentCollected);
+  hashU32(h, world.economy.coinHaulJobsCount);
+  hashU32(h, world.economy.policy.enabled ? 1 : 0);
+  hashU32(h, world.economy.policy.autoActivate ? 1 : 0);
+  hashU32(h, world.economy.policy.autoActivateMinPop);
+  hashI32(h, world.economy.policy.wageByLaborTier.BASIC);
+  hashI32(h, world.economy.policy.wageByLaborTier.SKILLED);
+  hashI32(h, world.economy.policy.wageByLaborTier.EXPERT);
+  hashI32(h, world.economy.policy.salesTaxBps);
+  hashI32(h, world.economy.policy.rentTaxBps);
+  hashI32(h, world.economy.policy.nobleStipend);
+  hashI32(h, world.economy.policy.soldierStipend);
+
+  // Thoughts & moods/artifacts
+  hashU32(h, world.units.nextId);
+  for (let u = 0; u < world.units.nextId; u++) {
+    hashU32(h, world.thoughts.writeCursor[u] ?? 0);
+    const base = u * THOUGHT_RING_CAPACITY;
+    for (let slot = 0; slot < THOUGHT_RING_CAPACITY; slot++) {
+      hashU32(h, world.thoughts.kind[base + slot] ?? 0);
+      hashI32(h, world.thoughts.delta[base + slot] ?? 0);
+      hashU32(h, world.thoughts.ticksRemaining[base + slot] ?? 0);
+    }
+  }
+  const reqUnitIds = [...world.moods.requestsByUnit.keys()].sort((a, b) => a - b);
+  hashU32(h, reqUnitIds.length);
+  for (const uid of reqUnitIds) {
+    const tags = world.moods.requestsByUnit.get(uid) ?? [];
+    hashU32(h, uid);
+    hashU32(h, tags.length);
+    for (const tag of tags) hashString(h, tag);
+  }
+  hashU32(h, world.moods.nextArtifactId);
+  hashU32(h, world.moods.artifacts.length);
+  for (const art of world.moods.artifacts) {
+    hashU32(h, art.id);
+    hashString(h, art.name);
+    hashU32(h, art.itemId);
+    hashU32(h, art.creatorUnitId);
+    hashU32(h, art.materialId);
+    hashU32(h, art.createdTick);
+    hashI32(h, art.renownValue);
   }
 
   return finalizeHasher64Hex(h);
@@ -775,6 +832,56 @@ export function serializeWorld(world: WorldState): Uint8Array {
         writeU8(s, u.materialId !== undefined ? 1 : 0);
         if (u.materialId !== undefined) writeU32(s, u.materialId);
       }
+    }
+  });
+
+  writeTlvSection(w, SectionTag.ECONOMY, (s) => {
+    writeI32(s, world.fortressRenown);
+    writeI32(s, world.economy.fortressTreasury);
+    writeI32(s, world.economy.salesTaxCollected);
+    writeI32(s, world.economy.rentCollected);
+    writeU32(s, world.economy.coinHaulJobsCount);
+    writeU8(s, world.economy.policy.enabled ? 1 : 0);
+    writeU8(s, world.economy.policy.autoActivate ? 1 : 0);
+    writeU32(s, world.economy.policy.autoActivateMinPop);
+    writeI32(s, world.economy.policy.wageByLaborTier.BASIC);
+    writeI32(s, world.economy.policy.wageByLaborTier.SKILLED);
+    writeI32(s, world.economy.policy.wageByLaborTier.EXPERT);
+    writeI32(s, world.economy.policy.salesTaxBps);
+    writeI32(s, world.economy.policy.rentTaxBps);
+    writeI32(s, world.economy.policy.nobleStipend);
+    writeI32(s, world.economy.policy.soldierStipend);
+  });
+
+  writeTlvSection(w, SectionTag.THOUGHTS_AND_MOODS, (s) => {
+    writeU32(s, world.units.nextId);
+    for (let u = 0; u < world.units.nextId; u++) {
+      writeU8(s, world.thoughts.writeCursor[u] ?? 0);
+      const base = u * THOUGHT_RING_CAPACITY;
+      for (let slot = 0; slot < THOUGHT_RING_CAPACITY; slot++) {
+        writeU8(s, world.thoughts.kind[base + slot] ?? 0);
+        writeI32(s, world.thoughts.delta[base + slot] ?? 0);
+        writeU32(s, world.thoughts.ticksRemaining[base + slot] ?? 0);
+      }
+    }
+    const reqUnitIds = [...world.moods.requestsByUnit.keys()].sort((a, b) => a - b);
+    writeU32(s, reqUnitIds.length);
+    for (const uid of reqUnitIds) {
+      const tags = world.moods.requestsByUnit.get(uid) ?? [];
+      writeU32(s, uid);
+      writeU32(s, tags.length);
+      for (const tag of tags) writeString(s, tag);
+    }
+    writeU32(s, world.moods.nextArtifactId);
+    writeU32(s, world.moods.artifacts.length);
+    for (const art of world.moods.artifacts) {
+      writeU32(s, art.id);
+      writeString(s, art.name);
+      writeU32(s, art.itemId);
+      writeU32(s, art.creatorUnitId);
+      writeU32(s, art.materialId);
+      writeU32(s, art.createdTick);
+      writeI32(s, art.renownValue);
     }
   });
 
@@ -1227,6 +1334,66 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     squads.entries.set(id, entry);
   }
 
+  // Economy & renown
+  const econBytes = sections.get(SectionTag.ECONOMY);
+  if (econBytes === undefined) throw new Error("Save missing ECONOMY section");
+  const er = createReader(econBytes);
+  const fortressRenown = readI32(er);
+  const economy = createEconomyState();
+  economy.fortressTreasury = readI32(er);
+  economy.salesTaxCollected = readI32(er);
+  economy.rentCollected = readI32(er);
+  economy.coinHaulJobsCount = readU32(er);
+  economy.policy.enabled = readU8(er) === 1;
+  economy.policy.autoActivate = readU8(er) === 1;
+  economy.policy.autoActivateMinPop = readU32(er);
+  economy.policy.wageByLaborTier.BASIC = readI32(er);
+  economy.policy.wageByLaborTier.SKILLED = readI32(er);
+  economy.policy.wageByLaborTier.EXPERT = readI32(er);
+  economy.policy.salesTaxBps = readI32(er);
+  economy.policy.rentTaxBps = readI32(er);
+  economy.policy.nobleStipend = readI32(er);
+  economy.policy.soldierStipend = readI32(er);
+
+  // Thoughts & moods/artifacts
+  const tmBytes = sections.get(SectionTag.THOUGHTS_AND_MOODS);
+  if (tmBytes === undefined) throw new Error("Save missing THOUGHTS_AND_MOODS section");
+  const tmr = createReader(tmBytes);
+  const thoughts = createThoughtStore(unitsData.capacity);
+  const savedUnitCount = readU32(tmr);
+  for (let u = 0; u < savedUnitCount; u++) {
+    thoughts.writeCursor[u] = readU8(tmr);
+    const base = u * THOUGHT_RING_CAPACITY;
+    for (let s = 0; s < THOUGHT_RING_CAPACITY; s++) {
+      thoughts.kind[base + s] = readU8(tmr);
+      thoughts.delta[base + s] = readI32(tmr);
+      thoughts.ticksRemaining[base + s] = readU32(tmr);
+    }
+  }
+  const moods = createMoodAndArtifactStore();
+  const reqCount = readU32(tmr);
+  for (let i = 0; i < reqCount; i++) {
+    const uid = asUnitId(readU32(tmr));
+    const tagLen = readU32(tmr);
+    const tags: string[] = [];
+    for (let j = 0; j < tagLen; j++) tags.push(readString(tmr));
+    moods.requestsByUnit.set(uid, tags);
+  }
+  moods.nextArtifactId = readU32(tmr);
+  const artCount = readU32(tmr);
+  for (let i = 0; i < artCount; i++) {
+    const entry: ArtifactEntry = {
+      id: readU32(tmr),
+      name: readString(tmr),
+      itemId: asItemId(readU32(tmr)),
+      creatorUnitId: asUnitId(readU32(tmr)),
+      materialId: asMaterialId(readU32(tmr)),
+      createdTick: readU32(tmr),
+      renownValue: readI32(tmr),
+    };
+    moods.artifacts.push(entry);
+  }
+
   const world: WorldState = {
     schemaVersion,
     tick,
@@ -1277,6 +1444,10 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     },
     links,
     squads,
+    economy,
+    thoughts,
+    moods,
+    fortressRenown,
     activeFluidChunks,
     activeTempTiles,
     fluidEndpoints,
@@ -1301,6 +1472,21 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     clothItemTypeId: requireItemTypeId(raws, "CLOTH"),
     splintItemTypeId: requireItemTypeId(raws, "SPLINT"),
     soapBarItemTypeId: requireItemTypeId(raws, "SOAP_BAR"),
+    coinItemTypeId: requireItemTypeId(raws, "COIN"),
+    roastItemTypeId: requireItemTypeId(raws, "ROAST"),
+    fineTunicItemTypeId: requireItemTypeId(raws, "FINE_TUNIC"),
+    craftGoodItemTypeId: requireItemTypeId(raws, "CRAFT_GOOD"),
+    cutGemItemTypeId: requireItemTypeId(raws, "CUT_GEM"),
+    glassGoodsItemTypeId: requireItemTypeId(raws, "GLASS_GOODS"),
+    artifactItemTypeId: requireItemTypeId(raws, "ARTIFACT"),
+    woolFleeceItemTypeId: requireItemTypeId(raws, "WOOL_FLEECE"),
+    milkBucketItemTypeId: requireItemTypeId(raws, "MILK_BUCKET"),
+    eggItemTypeId: requireItemTypeId(raws, "EGG"),
+    woolMaterialId: requireMaterialId(raws, "WOOL"),
+    milkMaterialId: requireMaterialId(raws, "MILK"),
+    eggMaterialId: requireMaterialId(raws, "EGG_MAT"),
+    silverMaterialId: requireMaterialId(raws, "SILVER"),
+    goldMaterialId: requireMaterialId(raws, "GOLD"),
   };
 
   const actualHashHex = hashWorld(world);

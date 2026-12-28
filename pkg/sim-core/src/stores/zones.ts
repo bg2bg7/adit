@@ -15,6 +15,12 @@ export const ZoneRole = {
   MEETING: 3,
   HOSPITAL: 4,
   BARRACKS: 5,
+  TREASURY: 6,
+  MARKET: 7,
+  TAVERN: 8,
+  TEMPLE: 9,
+  GUILDHALL: 10,
+  PASTURE: 11,
 } as const;
 export type ZoneRole = (typeof ZoneRole)[keyof typeof ZoneRole];
 
@@ -22,6 +28,7 @@ export const ZONE_COLUMN_SPECS = [
   { name: "alive", dtype: "u8" },
   { name: "role", dtype: "u8" },
   { name: "ownerUnitId", dtype: "u32" },
+  { name: "rent", dtype: "i32" },
 ] as const satisfies readonly ColumnSpec[];
 
 export interface ZoneStore {
@@ -156,12 +163,14 @@ export function createZone(
   store: ZoneStore,
   role: Exclude<ZoneRole, typeof ZoneRole.NONE>,
   ownerUnitId: UnitId = NO_UNIT,
+  initialRent = 0,
 ): ZoneId {
   const id = asZoneId(store.nextId++);
   ensureZoneCapacity(store, id + 1);
   store.columns.alive[id] = 1;
   store.columns.role[id] = role;
   store.columns.ownerUnitId[id] = ownerUnitId;
+  store.columns.rent[id] = Math.max(0, initialRent | 0);
   return id;
 }
 
@@ -176,6 +185,7 @@ export function deleteZone(store: ZoneStore, zoneId: ZoneId): void {
   store.columns.alive[zoneId] = 0;
   store.columns.role[zoneId] = ZoneRole.NONE;
   store.columns.ownerUnitId[zoneId] = NO_UNIT;
+  store.columns.rent[zoneId] = 0;
 }
 
 const CARDINAL_DIRS = [

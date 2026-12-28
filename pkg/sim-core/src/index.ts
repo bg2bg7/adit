@@ -5,6 +5,28 @@ export {
   WoundFlag,
 } from "./combat";
 export { type DioramaHarness, type DioramaSpec, loadDiorama } from "./diorama";
+export {
+  activateEconomy,
+  computeBedroomBaseRent,
+  countVaultCoins,
+  createEconomyState,
+  DAYS_PER_WEEK,
+  type EconomyPolicy,
+  type EconomyState,
+  getMarketItemBasePrice,
+  getMarketItemPriceBreakdown,
+  ItemStockFlag,
+  type LaborTier,
+  MAX_BEDROOM_RENT,
+  MIN_BEDROOM_RENT,
+  RESTRICTED_SHOP_MASK,
+  TAVERN_ROUND_PRICE,
+  TICKS_PER_DAY,
+  TICKS_PER_WEEK,
+  TICKS_PER_YEAR,
+  UnitNobleRole,
+  WEEKS_PER_YEAR,
+} from "./economy";
 export { type EmbarkOptions, generateEmbarkWorld } from "./embark";
 export {
   type FluidEndpoint,
@@ -63,6 +85,19 @@ export {
   type VoxelGrid,
 } from "./grid";
 export {
+  type ArtifactEntry,
+  createMoodAndArtifactStore,
+  createThoughtStore,
+  generateArtifactName,
+  itemMatchesMoodTag,
+  type MoodAndArtifactStore,
+  MoodState,
+  recordThought,
+  THOUGHT_RING_CAPACITY,
+  ThoughtKind,
+  type ThoughtStore,
+} from "./moods";
+export {
   createPathScratch,
   findMiningWorkTiles,
   findPath3D,
@@ -104,6 +139,7 @@ export {
   SIM_SCHEMA_VERSION,
   type SimCommand,
   type SimEvent,
+  SOCIAL_THRESHOLD,
   spawnOrMergeItemOnTile,
   spawnUnit,
   splitItemStack,
@@ -115,6 +151,7 @@ export {
   UnitStatus,
   type UnitStore,
   WORK_ORDER_EVAL_INTERVAL,
+  WORSHIP_THRESHOLD,
   type WorldState,
 } from "./sim";
 export { getI32, getU8, getU16, getU32 } from "./soa/access";

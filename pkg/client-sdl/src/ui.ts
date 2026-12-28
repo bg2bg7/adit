@@ -27,7 +27,8 @@ export type UiMode =
   | "JOBS"
   | "STOCKS"
   | "QUICKFORT"
-  | "THERAPIST";
+  | "THERAPIST"
+  | "TREASURY";
 
 export interface FilterableListState {
   readonly title: string;
@@ -86,7 +87,7 @@ export interface ClientUiState {
   selectedDesignation: 1 | 2 | 3 | 4 | 5 | 6 | 7 | "CANCEL";
   selectedWorkshopCode: string | null;
   selectedStockpilePreset: StockpilePresetCode;
-  selectedZoneRole: 1 | 2 | 3 | 4 | 5;
+  selectedZoneRole: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
   quickfortGhosts: readonly GhostOverlayTile[];
   quickfortCommands: readonly Command[];
   zWatches: ZWatchConfig[];
@@ -94,6 +95,7 @@ export interface ClientUiState {
   therapistCol: number;
   therapistSortBy: "ID" | "SKILL";
   therapistDrafts: Map<number, TherapistDraft>;
+  treasuryCursor: number;
   paneIndex: number;
   statusMessage: string;
 }
@@ -119,6 +121,7 @@ export function createClientUiState(cameraZ = 0): ClientUiState {
     therapistCol: 0,
     therapistSortBy: "ID",
     therapistDrafts: new Map(),
+    treasuryCursor: 0,
     paneIndex: 0,
     statusMessage: "Ready",
   };
@@ -238,7 +241,7 @@ export function loadQuickfortPreview(
 export function formatKeybindHintBar(ui: ClientUiState): string {
   switch (ui.mode) {
     case "NORMAL":
-      return "d:Dig b:Build p:Stock i:Zone q:Query k:Look u:Units j:Jobs z:Stocks W:ZWatch Tab:Therapist F5:Reload";
+      return "d:Dig b:Build p:Stock i:Zone q:Query k:Look u:Units e:Econ j:Jobs z:Stocks W:ZWatch Tab:Therapist";
     case "DESIGNATE":
       return "d:Mine h:Chan u:Up j:Dn i:UD r:Ramp s:Smooth x:Cancel Enter:Corner Esc:Back";
     case "BUILD":
@@ -253,6 +256,8 @@ export function formatKeybindHintBar(ui: ClientUiState): string {
       return "hjkl/Arrows:Move [Z-N] cross-z Esc:Back";
     case "THERAPIST":
       return "hjkl:Cell Space:Toggle l:Lock s:Sort Enter:Apply Esc:Back";
+    case "TREASURY":
+      return "j/k:Row Space/Enter:Toggle h/l/-/+:Adjust Esc:Back";
     case "QUICKFORT":
       return "Enter:ApplyBlueprint Esc:Cancel";
     case "UNITS":
@@ -321,6 +326,12 @@ function makeZoneList(): FilterableListState {
       { id: "3", label: "Meeting Area" },
       { id: "4", label: "Hospital" },
       { id: "5", label: "Barracks" },
+      { id: "6", label: "Treasury" },
+      { id: "7", label: "Market" },
+      { id: "8", label: "Tavern" },
+      { id: "9", label: "Temple" },
+      { id: "10", label: "Guildhall" },
+      { id: "11", label: "Pasture" },
     ],
     cursor: 0,
     filtering: false,
@@ -341,6 +352,82 @@ export function handleKeyInput(
   if (key === "F5") {
     actions.push({ kind: "RELOAD_TILESET" });
     ui.statusMessage = "Reloaded tileset";
+    return { commands, actions };
+  }
+
+  // Handle Treasury full-window economy ledger screen.
+  if (ui.mode === "TREASURY") {
+    const econ = snapshot.meta.economy;
+    if (key === "Escape") {
+      popMode(ui);
+      return { commands, actions };
+    }
+    if (key === "j" || key === "ArrowDown") {
+      ui.treasuryCursor = Math.min(7, ui.treasuryCursor + 1);
+      return { commands, actions };
+    }
+    if (key === "k" || key === "ArrowUp") {
+      ui.treasuryCursor = Math.max(0, ui.treasuryCursor - 1);
+      return { commands, actions };
+    }
+    if (ui.treasuryCursor === 0 && (key === " " || key === "Enter")) {
+      commands.push({ kind: "SetEconomyPolicy", enabled: !econ.enabled });
+      ui.statusMessage = `Economy ${!econ.enabled ? "enabled" : "disabled"}`;
+      return { commands, actions };
+    }
+    const dir =
+      key === "h" || key === "ArrowLeft" || key === "-"
+        ? -1
+        : key === "l" || key === "ArrowRight" || key === "+" || key === "="
+          ? 1
+          : 0;
+    if (dir !== 0 && ui.treasuryCursor >= 1 && ui.treasuryCursor <= 7) {
+      switch (ui.treasuryCursor) {
+        case 1:
+          commands.push({
+            kind: "SetEconomyPolicy",
+            basicWage: Math.max(1, econ.basicWage + dir),
+          });
+          break;
+        case 2:
+          commands.push({
+            kind: "SetEconomyPolicy",
+            skilledWage: Math.max(1, econ.skilledWage + dir),
+          });
+          break;
+        case 3:
+          commands.push({
+            kind: "SetEconomyPolicy",
+            expertWage: Math.max(1, econ.expertWage + dir),
+          });
+          break;
+        case 4:
+          commands.push({
+            kind: "SetEconomyPolicy",
+            salesTaxBps: Math.max(0, Math.min(5000, econ.salesTaxBps + dir * 100)),
+          });
+          break;
+        case 5:
+          commands.push({
+            kind: "SetEconomyPolicy",
+            rentTaxBps: Math.max(0, Math.min(5000, econ.rentTaxBps + dir * 100)),
+          });
+          break;
+        case 6:
+          commands.push({
+            kind: "SetEconomyPolicy",
+            nobleStipend: Math.max(0, Math.min(500, econ.nobleStipend + dir * 5)),
+          });
+          break;
+        case 7:
+          commands.push({
+            kind: "SetEconomyPolicy",
+            soldierStipend: Math.max(0, Math.min(500, econ.soldierStipend + dir * 5)),
+          });
+          break;
+      }
+      return { commands, actions };
+    }
     return { commands, actions };
   }
 
@@ -547,13 +634,16 @@ export function handleKeyInput(
         title: "Units",
         items: snapshot.meta.units.map((u) => ({
           id: String(u.id),
-          label: `#${u.id} ${u.faction === 1 ? "Raider" : "Dwarf"} HP:${u.hp}/${u.maxHp}`,
+          label: `#${u.id} ${u.faction === 1 ? "Raider" : u.faction === 2 ? "Livestock" : "Dwarf"} HP:${u.hp}/${u.maxHp}`,
         })),
         cursor: 0,
         filtering: false,
         filterQuery: "",
       };
       pushMode(ui, "UNITS");
+    } else if (key === "e") {
+      ui.treasuryCursor = 0;
+      pushMode(ui, "TREASURY");
     } else if (key === "j") {
       ui.activeList = {
         title: "Work Orders",
@@ -706,7 +796,18 @@ export function handleKeyInput(
       if (ui.activeList !== null) {
         const sel = getFilteredItems(ui.activeList)[ui.activeList.cursor];
         if (sel !== undefined) {
-          ui.selectedZoneRole = Number.parseInt(sel.id, 10) as 1 | 2 | 3 | 4 | 5;
+          ui.selectedZoneRole = Number.parseInt(sel.id, 10) as
+            | 1
+            | 2
+            | 3
+            | 4
+            | 5
+            | 6
+            | 7
+            | 8
+            | 9
+            | 10
+            | 11;
         }
       }
       commands.push({
@@ -723,7 +824,18 @@ export function handleKeyInput(
       if (ui.activeList !== null) {
         const sel = getFilteredItems(ui.activeList)[ui.activeList.cursor];
         if (sel !== undefined) {
-          ui.selectedZoneRole = Number.parseInt(sel.id, 10) as 1 | 2 | 3 | 4 | 5;
+          ui.selectedZoneRole = Number.parseInt(sel.id, 10) as
+            | 1
+            | 2
+            | 3
+            | 4
+            | 5
+            | 6
+            | 7
+            | 8
+            | 9
+            | 10
+            | 11;
         }
         ui.activeList = null;
       }

@@ -221,3 +221,59 @@ materialClass = "CLOTH"
 digTicks = 2
 hardness = 2
 mineDropItem = "NONE"
+
+[[material]]
+id = "SILVER"
+name = "Silver"
+materialClass = "METAL"
+digTicks = 13
+hardness = 5
+mineDropItem = "NONE"
+
+[[material]]
+id = "GOLD"
+name = "Gold"
+materialClass = "METAL"
+digTicks = 12
+hardness = 4
+mineDropItem = "NONE"
+
+[[material]]
+id = "EMERALD"
+name = "Emerald"
+materialClass = "GEM"
+digTicks = 12
+hardness = 8
+mineDropItem = "ROUGH_GEM"
+
+[[material]]
+id = "MILK"
+name = "Milk"
+materialClass = "FOOD"
+digTicks = 1
+hardness = 1
+mineDropItem = "NONE"
+
+[[material]]
+id = "WOOL"
+name = "Wool"
+materialClass = "CLOTH"
+digTicks = 1
+hardness = 1
+mineDropItem = "NONE"
+
+[[material]]
+id = "EGG_MAT"
+name = "Egg"
+materialClass = "FOOD"
+digTicks = 1
+hardness = 1
+mineDropItem = "NONE"
+
+[[material]]
+id = "ROAST_MEAT"
+name = "Roast Meat"
+materialClass = "FOOD"
+digTicks = 1
+hardness = 1
+mineDropItem = "NONE"

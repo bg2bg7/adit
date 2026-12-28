@@ -9,6 +9,7 @@ import {
   asTileIndex,
   asUnitId,
   asWorkshopTypeId,
+  asZoneId,
   type BuildingId,
   type CreatureTypeId,
   getCreatureTypeDef,
@@ -68,6 +69,20 @@ import {
   WoundFlag,
 } from "./combat";
 import {
+  activateEconomy,
+  checkEconomyAutoActivation,
+  computeBedroomBaseRent,
+  createEconomyState,
+  type EconomyState,
+  getMarketItemPriceBreakdown,
+  payJobWage,
+  RESTRICTED_SHOP_MASK,
+  stepWeeklyEconomyClearing,
+  TAVERN_ROUND_PRICE,
+  TICKS_PER_DAY,
+  type UnitNobleRole,
+} from "./economy";
+import {
   type FluidCallbacks,
   type FluidEndpoint,
   setWorldLiquid,
@@ -105,6 +120,21 @@ import {
   TileShape,
   type VoxelGrid,
 } from "./grid";
+import {
+  createMoodAndArtifactStore,
+  createThoughtStore,
+  ensureThoughtCapacity,
+  generateArtifactName,
+  itemMatchesMoodTag,
+  type MoodAndArtifactStore,
+  MoodState,
+  recordThought,
+  stepOrganicStrangeMoods,
+  stepThoughtsAndStress,
+  ThoughtKind,
+  type ThoughtStore,
+  triggerUnitStrangeMood,
+} from "./moods";
 import {
   createPathScratch,
   findMiningWorkTiles,
@@ -224,12 +254,14 @@ import {
   reserveResource,
 } from "./tables/reservation";
 
-export const SIM_SCHEMA_VERSION = 3;
+export const SIM_SCHEMA_VERSION = 4;
 export const HAUL_BATCH_SIZE = 10;
 export const WORK_ORDER_EVAL_INTERVAL = 20;
 export const THIRST_THRESHOLD = 400;
 export const HUNGER_THRESHOLD = 500;
 export const FATIGUE_THRESHOLD = 600;
+export const SOCIAL_THRESHOLD = 450;
+export const WORSHIP_THRESHOLD = 450;
 
 export const UnitStatus = {
   DEAD: 0,
@@ -241,6 +273,7 @@ export type UnitStatus = (typeof UnitStatus)[keyof typeof UnitStatus];
 export const UnitFaction = {
   CITIZEN: 0,
   HOSTILE: 1,
+  LIVESTOCK: 2,
 } as const;
 export type UnitFaction = (typeof UnitFaction)[keyof typeof UnitFaction];
 
@@ -267,6 +300,12 @@ export const JobKind = {
   MEDICAL_CARE_NEEDS: 19,
   SQUAD_TRAIN: 20,
   SQUAD_STATION: 21,
+  SHOP_LUXURY: 22,
+  SOCIALIZE_TAVERN: 23,
+  PRAY_TEMPLE: 24,
+  VISIT_GUILDHALL: 25,
+  STRANGE_MOOD: 26,
+  PASTURE_GRAZE: 27,
 } as const;
 export type JobKind = (typeof JobKind)[keyof typeof JobKind];
 
@@ -327,6 +366,17 @@ export const UNIT_COLUMN_SPECS = [
   { name: "recoveryTicks", dtype: "u16" },
   { name: "hospitalBedId", dtype: "u32" },
   { name: "squadId", dtype: "u16" },
+  { name: "wallet", dtype: "i32" },
+  { name: "moodScore", dtype: "i32" },
+  { name: "stress", dtype: "u16" },
+  { name: "moodState", dtype: "u8" },
+  { name: "hadMood", dtype: "u8" },
+  { name: "nobleRole", dtype: "u8" },
+  { name: "socialNeed", dtype: "u16" },
+  { name: "worshipNeed", dtype: "u16" },
+  { name: "shopCooldown", dtype: "u16" },
+  { name: "ownedLuxuries", dtype: "u8" },
+  { name: "pastureTimer", dtype: "u16" },
 ] as const satisfies readonly ColumnSpec[];
 
 export const ITEM_COLUMN_SPECS = [
@@ -335,6 +385,8 @@ export const ITEM_COLUMN_SPECS = [
   { name: "materialId", dtype: "u16" },
   { name: "count", dtype: "u32" },
   { name: "quality", dtype: "u8" },
+  { name: "stockFlags", dtype: "u8" },
+  { name: "artifactId", dtype: "u16" },
 ] as const satisfies readonly ColumnSpec[];
 
 export const JOB_COLUMN_SPECS = [
@@ -396,6 +448,10 @@ export interface WorldState {
   readonly workOrders: WorkOrderStore;
   readonly links: LinkTable;
   readonly squads: SquadStore;
+  readonly economy: EconomyState;
+  readonly thoughts: ThoughtStore;
+  readonly moods: MoodAndArtifactStore;
+  fortressRenown: number;
   readonly activeFluidChunks: Set<number>;
   readonly activeTempTiles: Set<TileIndex>;
   readonly fluidEndpoints: Map<TileIndex, FluidEndpoint>;
@@ -423,6 +479,21 @@ export interface WorldState {
   readonly clothItemTypeId: ItemTypeId;
   readonly splintItemTypeId: ItemTypeId;
   readonly soapBarItemTypeId: ItemTypeId;
+  readonly coinItemTypeId: ItemTypeId;
+  readonly roastItemTypeId: ItemTypeId;
+  readonly fineTunicItemTypeId: ItemTypeId;
+  readonly craftGoodItemTypeId: ItemTypeId;
+  readonly cutGemItemTypeId: ItemTypeId;
+  readonly glassGoodsItemTypeId: ItemTypeId;
+  readonly artifactItemTypeId: ItemTypeId;
+  readonly woolFleeceItemTypeId: ItemTypeId;
+  readonly milkBucketItemTypeId: ItemTypeId;
+  readonly eggItemTypeId: ItemTypeId;
+  readonly woolMaterialId: MaterialId;
+  readonly milkMaterialId: MaterialId;
+  readonly eggMaterialId: MaterialId;
+  readonly silverMaterialId: MaterialId;
+  readonly goldMaterialId: MaterialId;
 }
 
 export type ReadonlyWorldState = {
@@ -442,6 +513,10 @@ export type ReadonlyWorldState = {
   readonly workOrders: WorkOrderStore;
   readonly links: LinkTable;
   readonly squads: SquadStore;
+  readonly economy: EconomyState;
+  readonly thoughts: ThoughtStore;
+  readonly moods: MoodAndArtifactStore;
+  readonly fortressRenown: number;
   readonly activeFluidChunks: ReadonlySet<number>;
   readonly activeTempTiles: ReadonlySet<TileIndex>;
   readonly fluidEndpoints: ReadonlyMap<TileIndex, FluidEndpoint>;
@@ -485,7 +560,21 @@ export type DebugEntityKind =
   | "CLOTH"
   | "SPLINT"
   | "TRACTION_BENCH"
-  | "CHEST";
+  | "CHEST"
+  | "SHEEP"
+  | "COW"
+  | "POULTRY"
+  | "COIN"
+  | "ROAST"
+  | "FINE_TUNIC"
+  | "CRAFT_GOOD"
+  | "ROUGH_GEM"
+  | "CUT_GEM"
+  | "ARTIFACT"
+  | "MILK_BUCKET"
+  | "WOOL_FLEECE"
+  | "EGG"
+  | "STATUE";
 
 export type SimCommand =
   | {
@@ -566,6 +655,7 @@ export type SimCommand =
       readonly y1: number;
       readonly z1: number;
       readonly ownerUnitId?: UnitId;
+      readonly initialRent?: number;
     }
   | {
       readonly kind: "ResizeZone";
@@ -586,6 +676,7 @@ export type SimCommand =
       readonly z: number;
       readonly maxTiles?: number;
       readonly ownerUnitId?: UnitId;
+      readonly initialRent?: number;
     }
   | {
       readonly kind: "AssignZoneOwner";
@@ -722,6 +813,46 @@ export type SimCommand =
         readonly itemCode: string;
         readonly materialCode?: string;
       }[];
+    }
+  | {
+      readonly kind: "SetEconomyPolicy";
+      readonly enabled?: boolean;
+      readonly autoActivate?: boolean;
+      readonly autoActivateMinPop?: number;
+      readonly basicWage?: number;
+      readonly skilledWage?: number;
+      readonly expertWage?: number;
+      readonly salesTaxBps?: number;
+      readonly rentTaxBps?: number;
+      readonly nobleStipend?: number;
+      readonly soldierStipend?: number;
+    }
+  | {
+      readonly kind: "SetZoneRent";
+      readonly zoneId: ZoneId;
+      readonly rent: number;
+    }
+  | {
+      readonly kind: "SetItemStockFlags";
+      readonly itemId?: ItemId;
+      readonly x0?: number;
+      readonly y0?: number;
+      readonly z0?: number;
+      readonly x1?: number;
+      readonly y1?: number;
+      readonly z1?: number;
+      readonly flags: number;
+      readonly mode: "SET" | "ADD" | "REMOVE";
+    }
+  | {
+      readonly kind: "AssignNobleRole";
+      readonly unitId: UnitId;
+      readonly nobleRole: UnitNobleRole;
+    }
+  | {
+      readonly kind: "TriggerStrangeMood";
+      readonly unitId: UnitId;
+      readonly materialTags?: readonly string[];
     };
 
 export type SimEvent =
@@ -830,6 +961,31 @@ export type SimEvent =
       readonly tick: number;
       readonly unitId: UnitId;
       readonly bedBuildingId: BuildingId;
+    }
+  | {
+      readonly kind: "EconomyActivated";
+      readonly tick: number;
+      readonly citizenCount: number;
+      readonly treasury: number;
+    }
+  | {
+      readonly kind: "EconomyWeeklyCleared";
+      readonly tick: number;
+      readonly rentCollected: number;
+      readonly stipendsPaid: number;
+      readonly occupiedBedrooms: number;
+      readonly vacantBedrooms: number;
+      readonly treasury: number;
+    }
+  | {
+      readonly kind: "ArtifactCreated";
+      readonly tick: number;
+      readonly artifactId: number;
+      readonly itemId: ItemId;
+      readonly creatorUnitId: UnitId;
+      readonly name: string;
+      readonly renownValue: number;
+      readonly totalRenown: number;
     };
 
 export function createWorld(options: {
@@ -903,6 +1059,10 @@ export function createWorld(options: {
     workOrders: createWorkOrderStore(),
     links: createLinkTable(),
     squads: createSquadStore(),
+    economy: createEconomyState(),
+    thoughts: createThoughtStore(initialUnitCap),
+    moods: createMoodAndArtifactStore(),
+    fortressRenown: 0,
     activeFluidChunks: new Set<number>(),
     activeTempTiles: new Set<TileIndex>(),
     fluidEndpoints: new Map<TileIndex, FluidEndpoint>(),
@@ -927,6 +1087,21 @@ export function createWorld(options: {
     clothItemTypeId: requireItemTypeId(raws, "CLOTH"),
     splintItemTypeId: requireItemTypeId(raws, "SPLINT"),
     soapBarItemTypeId: requireItemTypeId(raws, "SOAP_BAR"),
+    coinItemTypeId: requireItemTypeId(raws, "COIN"),
+    roastItemTypeId: requireItemTypeId(raws, "ROAST"),
+    fineTunicItemTypeId: requireItemTypeId(raws, "FINE_TUNIC"),
+    craftGoodItemTypeId: requireItemTypeId(raws, "CRAFT_GOOD"),
+    cutGemItemTypeId: requireItemTypeId(raws, "CUT_GEM"),
+    glassGoodsItemTypeId: requireItemTypeId(raws, "GLASS_GOODS"),
+    artifactItemTypeId: requireItemTypeId(raws, "ARTIFACT"),
+    woolFleeceItemTypeId: requireItemTypeId(raws, "WOOL_FLEECE"),
+    milkBucketItemTypeId: requireItemTypeId(raws, "MILK_BUCKET"),
+    eggItemTypeId: requireItemTypeId(raws, "EGG"),
+    woolMaterialId: requireMaterialId(raws, "WOOL"),
+    milkMaterialId: requireMaterialId(raws, "MILK"),
+    eggMaterialId: requireMaterialId(raws, "EGG_MAT"),
+    silverMaterialId: requireMaterialId(raws, "SILVER"),
+    goldMaterialId: requireMaterialId(raws, "GOLD"),
   };
 }
 
@@ -936,6 +1111,7 @@ function ensureUnitCapacity(world: WorldState, minCap: number): void {
   while (nextCap < minCap) nextCap *= 2;
   world.units.columns = growColumnsFromSpecs(UNIT_COLUMN_SPECS, world.units.columns, nextCap);
   world.units.capacity = nextCap;
+  ensureThoughtCapacity(world.thoughts, nextCap);
 }
 
 function ensureItemCapacity(world: WorldState, minCap: number): void {
@@ -1017,7 +1193,11 @@ export function spawnUnit(
   const id = asUnitId(world.units.nextId++);
   ensureUnitCapacity(world, id + 1);
   const isHostile = def.tags.includes("HOSTILE");
-  const maxHp = options?.hp ?? (isHostile ? 40 : 100);
+  const isLivestock = def.tags.includes("LIVESTOCK");
+  const faction =
+    options?.faction ??
+    (isHostile ? UnitFaction.HOSTILE : isLivestock ? UnitFaction.LIVESTOCK : UnitFaction.CITIZEN);
+  const maxHp = options?.hp ?? (isHostile ? 40 : isLivestock ? 30 : 100);
   const c = world.units.columns;
   c.alive[id] = 1;
   c.creatureTypeId[id] = creatureTypeId;
@@ -1028,7 +1208,7 @@ export function spawnUnit(
   c.moveCooldown[id] = 0;
   c.moveTicks[id] = def.moveTicks;
   c.onlyAssignedLabors[id] = options?.onlyAssignedLabors ? 1 : 0;
-  c.faction[id] = options?.faction ?? (isHostile ? UnitFaction.HOSTILE : UnitFaction.CITIZEN);
+  c.faction[id] = faction;
   c.hp[id] = maxHp;
   c.maxHp[id] = maxHp;
   c.attackCooldown[id] = 0;
@@ -1057,6 +1237,17 @@ export function spawnUnit(
   c.recoveryTicks[id] = 0;
   c.hospitalBedId[id] = NO_BUILDING;
   c.squadId[id] = NO_SQUAD;
+  c.wallet[id] = 0;
+  c.moodScore[id] = 0;
+  c.stress[id] = faction === UnitFaction.CITIZEN ? 100 : 0;
+  c.moodState[id] = MoodState.NONE;
+  c.hadMood[id] = 0;
+  c.nobleRole[id] = 0;
+  c.socialNeed[id] = 0;
+  c.worshipNeed[id] = 0;
+  c.shopCooldown[id] = 0;
+  c.ownedLuxuries[id] = 0;
+  c.pastureTimer[id] = 0;
   return id;
 }
 
@@ -1088,6 +1279,7 @@ export function spawnOrMergeItemOnTile(
   y: number,
   z: number,
   quality: number = ItemQuality.STANDARD,
+  stockFlags = 0,
 ): ItemId {
   if (!Number.isInteger(count) || count <= 0) {
     throw new RangeError(`Item stack count must be a positive integer, got ${count}`);
@@ -1095,6 +1287,7 @@ export function spawnOrMergeItemOnTile(
   const typeDef = getItemTypeDef(world.raws, itemTypeId);
   const tileIdx = findLowestSupportingFloor(world, x, y, z);
   const tileRegion = getTileRegion(world.regions, tileIdx);
+  const cleanFlags = stockFlags & 0x07;
 
   if (typeDef.stackable) {
     const existingItems = getItemsOnTile(world.placement, tileIdx);
@@ -1102,6 +1295,8 @@ export function spawnOrMergeItemOnTile(
       if (getU8(world.items.columns.alive, existingId) === 0) continue;
       if (asItemTypeId(getU16(world.items.columns.itemTypeId, existingId)) !== itemTypeId) continue;
       if (asMaterialId(getU16(world.items.columns.materialId, existingId)) !== materialId) continue;
+      if (getU8(world.items.columns.stockFlags, existingId) !== cleanFlags) continue;
+      if (getU16(world.items.columns.artifactId, existingId) !== 0) continue;
       if (isResourceReserved(world.reservations, ResourceKind.ITEM, existingId)) continue;
       const curCount = getU32(world.items.columns.count, existingId);
       if (curCount + count <= typeDef.maxStack) {
@@ -1118,7 +1313,9 @@ export function spawnOrMergeItemOnTile(
   c.itemTypeId[itemId] = itemTypeId;
   c.materialId[itemId] = materialId;
   c.count[itemId] = Math.min(count, typeDef.maxStack);
-  c.quality[itemId] = typeDef.stackable ? 0 : Math.max(0, Math.min(4, quality | 0));
+  c.quality[itemId] = typeDef.stackable ? 0 : Math.max(0, Math.min(5, quality | 0));
+  c.stockFlags[itemId] = cleanFlags;
+  c.artifactId[itemId] = 0;
   placeItemOnTile(world.placement, itemId, itemTypeId, tileIdx, NO_REGION, tileRegion, false);
   return itemId;
 }
@@ -1148,6 +1345,8 @@ export function splitItemStack(world: WorldState, itemId: ItemId, takeCount: num
   c.materialId[newItemId] = materialId;
   c.count[newItemId] = takeCount;
   c.quality[newItemId] = getU8(c.quality, itemId);
+  c.stockFlags[newItemId] = getU8(c.stockFlags, itemId);
+  c.artifactId[newItemId] = getU16(c.artifactId, itemId);
   placeItemOnTile(world.placement, newItemId, itemTypeId, tileIdx, NO_REGION, regionId, false);
   return newItemId;
 }
@@ -1165,16 +1364,20 @@ export function mergeOrPlaceItemOnTile(
 ): ItemId {
   const itemTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, itemId));
   const materialId = asMaterialId(getU16(world.items.columns.materialId, itemId));
+  const stockFlags = getU8(world.items.columns.stockFlags, itemId);
+  const artifactId = getU16(world.items.columns.artifactId, itemId);
   let count = getU32(world.items.columns.count, itemId);
   const typeDef = getItemTypeDef(world.raws, itemTypeId);
   const newRegion = getTileRegion(world.regions, targetIdx);
 
-  if (!isReserved && typeDef.stackable) {
+  if (!isReserved && typeDef.stackable && artifactId === 0) {
     for (const otherId of getItemsOnTile(world.placement, targetIdx)) {
       if (otherId === itemId) continue;
       if (getU8(world.items.columns.alive, otherId) === 0) continue;
       if (asItemTypeId(getU16(world.items.columns.itemTypeId, otherId)) !== itemTypeId) continue;
       if (asMaterialId(getU16(world.items.columns.materialId, otherId)) !== materialId) continue;
+      if (getU8(world.items.columns.stockFlags, otherId) !== stockFlags) continue;
+      if (getU16(world.items.columns.artifactId, otherId) !== 0) continue;
       if (isResourceReserved(world.reservations, ResourceKind.ITEM, otherId)) continue;
       const otherCount = getU32(world.items.columns.count, otherId);
       const space = typeDef.maxStack - otherCount;
@@ -1349,6 +1552,16 @@ function cancelJob(
   jc.toolItemId[jobId] = NO_ITEM;
   jc.itemId[jobId] = NO_ITEM;
 
+  const jobKind = getU8(jc.kind, jobId) as JobKind;
+  if (
+    jobKind === JobKind.STRANGE_MOOD &&
+    unitId !== NO_UNIT &&
+    getU8(uc.alive, unitId) === 1 &&
+    getU8(uc.moodState, unitId) === MoodState.CRAFTING_ARTIFACT
+  ) {
+    uc.moodState[unitId] = MoodState.FELL_MOOD;
+  }
+
   if (unitId !== NO_UNIT && getU8(uc.alive, unitId) === 1) {
     if (asJobId(getU32(uc.activeJobId, unitId)) === jobId) {
       uc.activeJobId[unitId] = NO_JOB;
@@ -1392,6 +1605,16 @@ function killUnit(world: WorldState, unitId: UnitId, events: SimEvent[]): void {
   }
   uc.hospitalBedId[unitId] = NO_BUILDING;
   uc.medicalState[unitId] = MedicalState.NONE;
+  uc.moodState[unitId] = MoodState.NONE;
+  world.moods.requestsByUnit.delete(unitId);
+  for (let rawZ = 1; rawZ < world.zones.nextId; rawZ++) {
+    if (
+      getU8(world.zones.columns.alive, rawZ) === 1 &&
+      getU32(world.zones.columns.ownerUnitId, rawZ) === unitId
+    ) {
+      world.zones.columns.ownerUnitId[rawZ] = NO_UNIT;
+    }
+  }
 
   const unitTile = asTileIndex(getU32(uc.tileIndex, unitId));
   dropUnitHeldItems(world, unitId);
@@ -1407,6 +1630,18 @@ function killUnit(world: WorldState, unitId: UnitId, events: SimEvent[]): void {
   uc.activeJobId[unitId] = NO_JOB;
   uc.hp[unitId] = 0;
   world.units.paths.delete(unitId);
+
+  if (faction === UnitFaction.CITIZEN) {
+    let witnesses = 0;
+    for (let rawW = 1; rawW < world.units.nextId && witnesses < 3; rawW++) {
+      const wId = asUnitId(rawW);
+      if (wId === unitId || getU8(uc.alive, wId) === 0 || getU8(uc.faction, wId) !== 0) continue;
+      if (manhattan3D(world.grid, unitTile, asTileIndex(getU32(uc.tileIndex, wId))) <= 6) {
+        recordThought(world, wId, ThoughtKind.WITNESSED_DEATH, -12, 1600);
+        witnesses++;
+      }
+    }
+  }
 
   events.push({
     kind: "UnitDied",
@@ -1793,8 +2028,21 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
         spawnUnit(world, world.raiderCreatureTypeId, cmd.x, cmd.y, cmd.z, LABOR_BIT_COMBAT, {
           faction: UnitFaction.HOSTILE,
         });
+      } else if (
+        cmd.entityKind === "SHEEP" ||
+        cmd.entityKind === "COW" ||
+        cmd.entityKind === "POULTRY"
+      ) {
+        if (!isTileWalkable(world.grid, cmd.x, cmd.y, cmd.z)) return;
+        const cType = requireCreatureTypeId(world.raws, cmd.entityKind);
+        spawnUnit(world, cType, cmd.x, cmd.y, cmd.z, 0, {
+          faction: UnitFaction.LIVESTOCK,
+        });
       } else {
-        const defaultMat: Record<Exclude<DebugEntityKind, "DWARF" | "RAIDER">, string> = {
+        const defaultMat: Record<
+          Exclude<DebugEntityKind, "DWARF" | "RAIDER" | "SHEEP" | "COW" | "POULTRY">,
+          string
+        > = {
           PICK: "IRON",
           BOULDER: "GRANITE",
           LOG: "OAK_WOOD",
@@ -1829,6 +2077,17 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
           SPLINT: "OAK_WOOD",
           TRACTION_BENCH: "OAK_WOOD",
           CHEST: "OAK_WOOD",
+          COIN: "GOLD",
+          ROAST: "ROAST_MEAT",
+          FINE_TUNIC: "WOOL",
+          CRAFT_GOOD: "GRANITE",
+          ROUGH_GEM: "EMERALD",
+          CUT_GEM: "EMERALD",
+          ARTIFACT: "GOLD",
+          MILK_BUCKET: "MILK",
+          WOOL_FLEECE: "WOOL",
+          EGG: "EGG_MAT",
+          STATUE: "LIMESTONE",
         };
         const mat = requireMaterialId(world.raws, cmd.materialCode ?? defaultMat[cmd.entityKind]);
         const itemType = requireItemTypeId(world.raws, cmd.entityKind);
@@ -1914,8 +2173,20 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
     }
 
     case "CreateZone": {
-      const zoneId = createZone(world.zones, cmd.role, cmd.ownerUnitId ?? NO_UNIT);
+      const zoneId = createZone(
+        world.zones,
+        cmd.role,
+        cmd.ownerUnitId ?? NO_UNIT,
+        cmd.initialRent ?? 0,
+      );
       addBoxToZone(world.zones, world.grid, zoneId, cmd.x0, cmd.y0, cmd.z0, cmd.x1, cmd.y1, cmd.z1);
+      if (
+        cmd.role === ZoneRole.BEDROOM &&
+        cmd.initialRent === undefined &&
+        world.economy.policy.enabled
+      ) {
+        world.zones.columns.rent[zoneId] = computeBedroomBaseRent(world, zoneId);
+      }
       break;
     }
 
@@ -1958,8 +2229,20 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
         cmd.maxTiles ?? 256,
       );
       if (tiles.length > 0) {
-        const zoneId = createZone(world.zones, cmd.role, cmd.ownerUnitId ?? NO_UNIT);
+        const zoneId = createZone(
+          world.zones,
+          cmd.role,
+          cmd.ownerUnitId ?? NO_UNIT,
+          cmd.initialRent ?? 0,
+        );
         addTilesToZone(world.zones, zoneId, tiles);
+        if (
+          cmd.role === ZoneRole.BEDROOM &&
+          cmd.initialRent === undefined &&
+          world.economy.policy.enabled
+        ) {
+          world.zones.columns.rent[zoneId] = computeBedroomBaseRent(world, zoneId);
+        }
       }
       break;
     }
@@ -2248,6 +2531,112 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
       break;
     }
 
+    case "SetEconomyPolicy": {
+      const p = world.economy.policy;
+      const prevEnabled = p.enabled;
+      if (cmd.autoActivate !== undefined) p.autoActivate = cmd.autoActivate;
+      if (cmd.autoActivateMinPop !== undefined) {
+        p.autoActivateMinPop = Math.max(1, cmd.autoActivateMinPop | 0);
+      }
+      if (cmd.basicWage !== undefined) p.wageByLaborTier.BASIC = Math.max(1, cmd.basicWage | 0);
+      if (cmd.skilledWage !== undefined) {
+        p.wageByLaborTier.SKILLED = Math.max(1, cmd.skilledWage | 0);
+      }
+      if (cmd.expertWage !== undefined) p.wageByLaborTier.EXPERT = Math.max(1, cmd.expertWage | 0);
+      if (cmd.salesTaxBps !== undefined) {
+        p.salesTaxBps = Math.max(0, Math.min(5000, cmd.salesTaxBps | 0));
+      }
+      if (cmd.rentTaxBps !== undefined) {
+        p.rentTaxBps = Math.max(0, Math.min(5000, cmd.rentTaxBps | 0));
+      }
+      if (cmd.nobleStipend !== undefined) {
+        p.nobleStipend = Math.max(0, Math.min(500, cmd.nobleStipend | 0));
+      }
+      if (cmd.soldierStipend !== undefined) {
+        p.soldierStipend = Math.max(0, Math.min(500, cmd.soldierStipend | 0));
+      }
+      if (cmd.enabled === true && !prevEnabled) {
+        activateEconomy(world, events);
+      } else if (cmd.enabled === false) {
+        p.enabled = false;
+      }
+      break;
+    }
+
+    case "SetZoneRent": {
+      if (isZoneAlive(world.zones, cmd.zoneId)) {
+        world.zones.columns.rent[cmd.zoneId] = Math.max(0, cmd.rent | 0);
+      }
+      break;
+    }
+
+    case "SetItemStockFlags": {
+      const mask = cmd.flags & 0x07;
+      const applyToItem = (itemId: ItemId): void => {
+        if (itemId <= NO_ITEM || itemId >= world.items.nextId) return;
+        if (getU8(world.items.columns.alive, itemId) === 0) return;
+        const cur = getU8(world.items.columns.stockFlags, itemId);
+        const next = cmd.mode === "SET" ? mask : cmd.mode === "ADD" ? cur | mask : cur & ~mask;
+        world.items.columns.stockFlags[itemId] = next & 0x07;
+        if ((next & RESTRICTED_SHOP_MASK) !== 0) {
+          const rj = getReservingJob(world.reservations, ResourceKind.ITEM, itemId);
+          if (rj !== NO_JOB && getU8(world.jobs.columns.kind, rj) === JobKind.SHOP_LUXURY) {
+            cancelJob(world, rj, "INVALID_TARGET", events);
+          }
+        }
+      };
+
+      if (cmd.itemId !== undefined) {
+        applyToItem(cmd.itemId);
+      } else if (
+        cmd.x0 !== undefined &&
+        cmd.y0 !== undefined &&
+        cmd.z0 !== undefined &&
+        cmd.x1 !== undefined &&
+        cmd.y1 !== undefined &&
+        cmd.z1 !== undefined
+      ) {
+        const minX = Math.max(0, Math.min(cmd.x0, cmd.x1));
+        const maxX = Math.min(world.grid.width - 1, Math.max(cmd.x0, cmd.x1));
+        const minY = Math.max(0, Math.min(cmd.y0, cmd.y1));
+        const maxY = Math.min(world.grid.height - 1, Math.max(cmd.y0, cmd.y1));
+        const minZ = Math.max(0, Math.min(cmd.z0, cmd.z1));
+        const maxZ = Math.min(world.grid.depth - 1, Math.max(cmd.z0, cmd.z1));
+        for (let z = minZ; z <= maxZ; z++) {
+          for (let y = minY; y <= maxY; y++) {
+            for (let x = minX; x <= maxX; x++) {
+              const tileIdx = coordsToIndex(world.grid, x, y, z);
+              for (const itemId of [...getItemsOnTile(world.placement, tileIdx)]) {
+                applyToItem(itemId);
+              }
+            }
+          }
+        }
+      }
+      break;
+    }
+
+    case "AssignNobleRole": {
+      const uc = world.units.columns;
+      if (
+        cmd.unitId > NO_UNIT &&
+        cmd.unitId < world.units.nextId &&
+        getU8(uc.alive, cmd.unitId) === 1 &&
+        getU8(uc.faction, cmd.unitId) === UnitFaction.CITIZEN
+      ) {
+        uc.nobleRole[cmd.unitId] = cmd.nobleRole;
+      }
+      break;
+    }
+
+    case "TriggerStrangeMood": {
+      triggerUnitStrangeMood(world, cmd.unitId, cmd.materialTags, (uId) => {
+        const aj = asJobId(getU32(world.units.columns.activeJobId, uId));
+        if (aj !== NO_JOB) cancelJob(world, aj, "INVALID_TARGET", events);
+      });
+      break;
+    }
+
     default:
       assertNever(cmd);
   }
@@ -2526,6 +2915,16 @@ function stepPressurePlatesAndTraps(world: WorldState, events: SimEvent[]): void
           uc.squadId[victim] = NO_SQUAD;
         }
         uc.hospitalBedId[victim] = NO_BUILDING;
+        uc.moodState[victim] = MoodState.NONE;
+        world.moods.requestsByUnit.delete(victim);
+        for (let rawZ = 1; rawZ < world.zones.nextId; rawZ++) {
+          if (
+            getU8(world.zones.columns.alive, rawZ) === 1 &&
+            getU32(world.zones.columns.ownerUnitId, rawZ) === victim
+          ) {
+            world.zones.columns.ownerUnitId[rawZ] = NO_UNIT;
+          }
+        }
         dropUnitHeldItems(world, victim);
         uc.alive[victim] = 0;
         uc.status[victim] = UnitStatus.DEAD;
@@ -2837,6 +3236,43 @@ function findHospitalChestDestination(
   return bestTile;
 }
 
+function isMarketGoodItem(world: WorldState, itemId: ItemId): boolean {
+  if (getU8(world.items.columns.alive, itemId) === 0) return false;
+  if ((getU8(world.items.columns.stockFlags, itemId) & RESTRICTED_SHOP_MASK) !== 0) return false;
+  const itemTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, itemId));
+  if (itemTypeId === world.glassGoodsItemTypeId) return true;
+  return getItemTypeDef(world.raws, itemTypeId).tags.includes("MARKET_GOOD");
+}
+
+function findMarketDestination(
+  world: WorldState,
+  itemId: ItemId,
+  regionId: RegionId,
+  fromTile: TileIndex,
+): TileIndex | null {
+  if (!isMarketGoodItem(world, itemId)) return null;
+  const itemTile = asTileIndex(getItemLocationTarget(world.placement, itemId));
+  if (isTileInZoneRole(world, itemTile, ZoneRole.MARKET)) return null;
+
+  let bestTile: TileIndex | null = null;
+  let bestDist = 0x7fffffff;
+  for (const [zId, tiles] of world.zones.tilesByZone) {
+    if (!isZoneAlive(world.zones, zId)) continue;
+    if (getU8(world.zones.columns.role, zId) !== ZoneRole.MARKET) continue;
+    for (const tileIdx of tiles) {
+      if (getTileRegion(world.regions, tileIdx) !== regionId) continue;
+      if (isResourceReserved(world.reservations, ResourceKind.TILE, tileIdx)) continue;
+      if (getItemsOnTile(world.placement, tileIdx).length >= 4) continue;
+      const d = manhattan3D(world.grid, fromTile, tileIdx);
+      if (d < bestDist || (d === bestDist && (bestTile === null || tileIdx < bestTile))) {
+        bestDist = d;
+        bestTile = tileIdx;
+      }
+    }
+  }
+  return bestTile;
+}
+
 function findStockpileDestinationForItem(
   world: WorldState,
   itemId: ItemId,
@@ -2844,10 +3280,15 @@ function findStockpileDestinationForItem(
   fromTile: TileIndex,
 ): TileIndex | null {
   const itemTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, itemId));
+  // Ledger currency invariant: minted COIN Vault Reserve stacks are NEVER hauled.
+  if (itemTypeId === world.coinItemTypeId) {
+    return null;
+  }
   const matId = asMaterialId(getU16(world.items.columns.materialId, itemId));
   const matClass = getMaterialDef(world.raws, matId).materialClass;
   const typeDef = getItemTypeDef(world.raws, itemTypeId);
   const itemTile = asTileIndex(getItemLocationTarget(world.placement, itemId));
+  const stockFlags = getU8(world.items.columns.stockFlags, itemId);
 
   // Do not pull medical supplies out of a stocked hospital chest.
   if (isHospitalSupplyItemType(world, itemTypeId) && isTileHospitalChest(world, itemTile)) {
@@ -2857,6 +3298,13 @@ function findStockpileDestinationForItem(
   // Prefer stocking unstocked hospital chests before general stockpiles.
   const hospitalDest = findHospitalChestDestination(world, itemId, regionId, fromTile);
   if (hospitalDest !== null) return hospitalDest;
+
+  // Keep unrestricted market goods stocked inside Market zones when available.
+  if (isMarketGoodItem(world, itemId) && isTileInZoneRole(world, itemTile, ZoneRole.MARKET)) {
+    return null;
+  }
+  const marketDest = findMarketDestination(world, itemId, regionId, fromTile);
+  if (marketDest !== null) return marketDest;
 
   // If item is already resting in a matching stockpile, no haul needed.
   const curSp = getStockpileAtTile(world.stockpiles, itemTile);
@@ -2887,6 +3335,8 @@ function findStockpileDestinationForItem(
           if (
             asItemTypeId(getU16(world.items.columns.itemTypeId, oid)) === itemTypeId &&
             asMaterialId(getU16(world.items.columns.materialId, oid)) === matId &&
+            getU8(world.items.columns.stockFlags, oid) === stockFlags &&
+            getU16(world.items.columns.artifactId, oid) === 0 &&
             getU32(world.items.columns.count, oid) < typeDef.maxStack
           ) {
             canMerge = true;
@@ -2921,6 +3371,36 @@ function findStockpileDestinationForItem(
   return bestMergeTile ?? bestEmptyTile;
 }
 
+function findClosestZoneTileInRegion(
+  world: WorldState,
+  role: ZoneRole,
+  regionId: RegionId,
+  fromTile: TileIndex,
+  ownerFilter?: UnitId,
+): TileIndex | null {
+  let bestTile: TileIndex | null = null;
+  let bestDist = 0x7fffffff;
+  for (const [zId, tiles] of world.zones.tilesByZone) {
+    if (!isZoneAlive(world.zones, zId)) continue;
+    if (getU8(world.zones.columns.role, zId) !== role) continue;
+    if (
+      ownerFilter !== undefined &&
+      asUnitId(getU32(world.zones.columns.ownerUnitId, zId)) !== ownerFilter
+    ) {
+      continue;
+    }
+    for (const t of tiles) {
+      if (getTileRegion(world.regions, t) !== regionId) continue;
+      const d = manhattan3D(world.grid, fromTile, t);
+      if (d < bestDist || (d === bestDist && (bestTile === null || t < bestTile))) {
+        bestDist = d;
+        bestTile = t;
+      }
+    }
+  }
+  return bestTile;
+}
+
 function tryAssignNeedJob(
   world: WorldState,
   unitId: UnitId,
@@ -2931,6 +3411,9 @@ function tryAssignNeedJob(
   const thirst = getU16(uc.thirst, unitId);
   const hunger = getU16(uc.hunger, unitId);
   const fatigue = getU16(uc.fatigue, unitId);
+  const socialNeed = getU16(uc.socialNeed, unitId);
+  const worshipNeed = getU16(uc.worshipNeed, unitId);
+  const stress = getU16(uc.stress, unitId);
 
   if (thirst >= THIRST_THRESHOLD) {
     const drinkId = findClosestFreeItemOfTypeInRegion(
@@ -2966,7 +3449,16 @@ function tryAssignNeedJob(
   }
 
   if (hunger >= HUNGER_THRESHOLD) {
-    const foodTypes: ItemTypeId[] = [world.mealItemTypeId, world.plantItemTypeId];
+    // Communal floor staples are always free; lavish roasts are reserved for the market when economy is enabled.
+    const foodTypes: ItemTypeId[] = [
+      world.mealItemTypeId,
+      world.plantItemTypeId,
+      world.milkBucketItemTypeId,
+      world.eggItemTypeId,
+    ];
+    if (!world.economy.policy.enabled) {
+      foodTypes.push(world.roastItemTypeId);
+    }
     for (const ft of foodTypes) {
       const foodId = findClosestFreeItemOfTypeInRegion(world, ft, unitRegion, unitTile);
       if (foodId === NO_ITEM) continue;
@@ -2996,19 +3488,34 @@ function tryAssignNeedJob(
   }
 
   if (fatigue >= FATIGUE_THRESHOLD) {
-    // Prefer a completed bed or bedroom zone tile; otherwise sleep on current tile.
+    // 1. Owned private bedroom zone, 2. Communal barracks (or unowned bedroom if economy off), 3. Current floor.
     let sleepTile: TileIndex = unitTile;
-    let bestDist = 0x7fffffff;
-    for (const [zId, tiles] of world.zones.tilesByZone) {
-      if (!isZoneAlive(world.zones, zId)) continue;
-      if (getU8(world.zones.columns.role, zId) !== ZoneRole.BEDROOM) continue;
-      for (const t of tiles) {
-        if (getTileRegion(world.regions, t) !== unitRegion) continue;
-        const d = manhattan3D(world.grid, unitTile, t);
-        if (d < bestDist) {
-          bestDist = d;
-          sleepTile = t;
-        }
+    const ownTile = findClosestZoneTileInRegion(
+      world,
+      ZoneRole.BEDROOM,
+      unitRegion,
+      unitTile,
+      unitId,
+    );
+    if (ownTile !== null) {
+      sleepTile = ownTile;
+    } else {
+      const barracksTile = findClosestZoneTileInRegion(
+        world,
+        ZoneRole.BARRACKS,
+        unitRegion,
+        unitTile,
+      );
+      if (barracksTile !== null) {
+        sleepTile = barracksTile;
+      } else if (!world.economy.policy.enabled) {
+        const freeBedTile = findClosestZoneTileInRegion(
+          world,
+          ZoneRole.BEDROOM,
+          unitRegion,
+          unitTile,
+        );
+        if (freeBedTile !== null) sleepTile = freeBedTile;
       }
     }
     const path = findPath3D(world.grid, world.regions, unitTile, sleepTile, world.pathScratch);
@@ -3025,6 +3532,80 @@ function tryAssignNeedJob(
       uc.activeJobId[unitId] = jobId;
       world.units.paths.set(unitId, path);
       return true;
+    }
+  }
+
+  if (worshipNeed >= WORSHIP_THRESHOLD || stress >= 500) {
+    const templeTile = findClosestZoneTileInRegion(world, ZoneRole.TEMPLE, unitRegion, unitTile);
+    if (templeTile !== null) {
+      const path = findPath3D(world.grid, world.regions, unitTile, templeTile, world.pathScratch);
+      if (path !== null) {
+        const jobId = allocateJob(world);
+        const jc = world.jobs.columns;
+        jc.kind[jobId] = JobKind.PRAY_TEMPLE;
+        jc.step[jobId] = path.length === 0 ? JobStep.WORK : JobStep.MOVE_TO_WORK;
+        jc.unitId[jobId] = unitId;
+        jc.targetTile[jobId] = templeTile;
+        jc.workTile[jobId] = templeTile;
+        jc.ticksRemaining[jobId] = 6;
+        uc.status[unitId] = UnitStatus.WORKING;
+        uc.activeJobId[unitId] = jobId;
+        world.units.paths.set(unitId, path);
+        return true;
+      }
+    }
+  }
+
+  if (socialNeed >= SOCIAL_THRESHOLD) {
+    const tavernTile = findClosestZoneTileInRegion(world, ZoneRole.TAVERN, unitRegion, unitTile);
+    if (tavernTile !== null) {
+      const drinkId = findClosestFreeItemOfTypeInRegion(
+        world,
+        world.drinkItemTypeId,
+        unitRegion,
+        tavernTile,
+      );
+      if (drinkId !== NO_ITEM) {
+        const drinkTile = asTileIndex(getItemLocationTarget(world.placement, drinkId));
+        const path = findPath3D(world.grid, world.regions, unitTile, drinkTile, world.pathScratch);
+        if (path !== null) {
+          const splitId = splitItemStack(world, drinkId, 1);
+          const jobId = allocateJob(world);
+          if (reserveResource(world.reservations, jobId, ResourceKind.ITEM, splitId)) {
+            removeFreeItemFromIndex(world.placement, splitId, world.drinkItemTypeId, unitRegion);
+            const jc = world.jobs.columns;
+            jc.kind[jobId] = JobKind.SOCIALIZE_TAVERN;
+            jc.step[jobId] = JobStep.FETCH_ITEM;
+            jc.unitId[jobId] = unitId;
+            jc.itemId[jobId] = splitId;
+            jc.itemCount[jobId] = 1;
+            jc.targetTile[jobId] = tavernTile;
+            jc.workTile[jobId] = tavernTile;
+            jc.ticksRemaining[jobId] = 6;
+            uc.status[unitId] = UnitStatus.WORKING;
+            uc.activeJobId[unitId] = jobId;
+            world.units.paths.set(unitId, path);
+            return true;
+          }
+          world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
+        }
+      } else {
+        const path = findPath3D(world.grid, world.regions, unitTile, tavernTile, world.pathScratch);
+        if (path !== null) {
+          const jobId = allocateJob(world);
+          const jc = world.jobs.columns;
+          jc.kind[jobId] = JobKind.SOCIALIZE_TAVERN;
+          jc.step[jobId] = path.length === 0 ? JobStep.WORK : JobStep.MOVE_TO_WORK;
+          jc.unitId[jobId] = unitId;
+          jc.targetTile[jobId] = tavernTile;
+          jc.workTile[jobId] = tavernTile;
+          jc.ticksRemaining[jobId] = 6;
+          uc.status[unitId] = UnitStatus.WORKING;
+          uc.activeJobId[unitId] = jobId;
+          world.units.paths.set(unitId, path);
+          return true;
+        }
+      }
     }
   }
 
@@ -3446,6 +4027,314 @@ function tryAssignSquadDuty(
   return false;
 }
 
+function tryAssignStrangeMood(
+  world: WorldState,
+  unitId: UnitId,
+  unitTile: TileIndex,
+  unitRegion: RegionId,
+): boolean {
+  const uc = world.units.columns;
+  if ((getU8(uc.moodState, unitId) as MoodState) !== MoodState.FELL_MOOD) return false;
+  const tags = world.moods.requestsByUnit.get(unitId);
+  if (tags === undefined || tags.length === 0) return false;
+
+  // Find an unreserved completed WORKSHOP in unitRegion.
+  const bc = world.buildings.columns;
+  let targetWs: BuildingId = NO_BUILDING;
+  let wsCenter: TileIndex | null = null;
+  let bestDist = 0x7fffffff;
+  for (let rawB = 1; rawB < world.buildings.nextId; rawB++) {
+    const bId = asBuildingId(rawB);
+    if (getU8(bc.alive, bId) === 0 || getU8(bc.status, bId) !== BuildingStatus.COMPLETE) {
+      continue;
+    }
+    if (isResourceReserved(world.reservations, ResourceKind.BUILDING, bId)) continue;
+    const wsId = asWorkshopTypeId(getU16(bc.workshopTypeId, bId));
+    if (getWorkshopTypeDef(world.raws, wsId).kind !== "WORKSHOP") continue;
+    const center = getBuildingCenterTile(world.buildings, world.grid, bId);
+    if (getTileRegion(world.regions, center) !== unitRegion) continue;
+    const d = manhattan3D(world.grid, unitTile, center);
+    if (d < bestDist) {
+      bestDist = d;
+      targetWs = bId;
+      wsCenter = center;
+    }
+  }
+  if (targetWs === NO_BUILDING || wsCenter === null) return false;
+
+  // Match all requested tags to distinct unreserved ON_TILE items in unitRegion.
+  const matched: ItemId[] = [];
+  const used = new Set<ItemId>();
+  for (const tag of tags) {
+    let found: ItemId = NO_ITEM;
+    let foundDist = 0x7fffffff;
+    for (let rawItem = 1; rawItem < world.items.nextId; rawItem++) {
+      const itId = asItemId(rawItem);
+      if (used.has(itId)) continue;
+      if (getU8(world.items.columns.alive, itId) === 0) continue;
+      if (isResourceReserved(world.reservations, ResourceKind.ITEM, itId)) continue;
+      if (getItemLocationKind(world.placement, itId) !== LocationKind.ON_TILE) continue;
+      const itTile = asTileIndex(getItemLocationTarget(world.placement, itId));
+      if (getTileRegion(world.regions, itTile) !== unitRegion) continue;
+      if (!itemMatchesMoodTag(world, itId, tag)) continue;
+      const d = manhattan3D(world.grid, wsCenter, itTile);
+      if (d < foundDist || (d === foundDist && itId < found)) {
+        foundDist = d;
+        found = itId;
+      }
+    }
+    if (found === NO_ITEM) return false;
+    used.add(found);
+    matched.push(found);
+  }
+
+  const firstItem = matched[0];
+  if (firstItem === undefined) return false;
+  const firstTile = asTileIndex(getItemLocationTarget(world.placement, firstItem));
+  const path = findPath3D(world.grid, world.regions, unitTile, firstTile, world.pathScratch);
+  if (path === null) return false;
+
+  const jobId = allocateJob(world);
+  if (!reserveResource(world.reservations, jobId, ResourceKind.BUILDING, targetWs)) {
+    world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
+    return false;
+  }
+
+  const reservedIds: ItemId[] = [];
+  for (const mId of matched) {
+    const splitId = splitItemStack(world, mId, 1);
+    const itType = asItemTypeId(getU16(world.items.columns.itemTypeId, splitId));
+    if (!reserveResource(world.reservations, jobId, ResourceKind.ITEM, splitId)) {
+      releaseJobAndReindexItems(world, jobId);
+      world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
+      return false;
+    }
+    removeFreeItemFromIndex(world.placement, splitId, itType, unitRegion);
+    reservedIds.push(splitId);
+  }
+
+  const primaryId = reservedIds[0] ?? NO_ITEM;
+  if (reservedIds.length > 1) {
+    world.jobs.extraInputs.set(jobId, reservedIds.slice(1));
+  }
+  const wsTypeId = asWorkshopTypeId(getU16(bc.workshopTypeId, targetWs));
+  const wsDef = getWorkshopTypeDef(world.raws, wsTypeId);
+
+  const jc = world.jobs.columns;
+  jc.kind[jobId] = JobKind.STRANGE_MOOD;
+  jc.step[jobId] = JobStep.FETCH_ITEM;
+  jc.unitId[jobId] = unitId;
+  jc.buildingId[jobId] = targetWs;
+  jc.itemId[jobId] = primaryId;
+  jc.itemCount[jobId] = 1;
+  jc.targetTile[jobId] = wsCenter;
+  jc.workTile[jobId] = wsCenter;
+  jc.laborBit[jobId] = wsDef.laborBit;
+  jc.ticksRemaining[jobId] = 16;
+  uc.status[unitId] = UnitStatus.WORKING;
+  uc.activeJobId[unitId] = jobId;
+  uc.moodState[unitId] = MoodState.CRAFTING_ARTIFACT;
+  world.units.paths.set(unitId, path);
+  return true;
+}
+
+function tryAssignShopLuxury(
+  world: WorldState,
+  unitId: UnitId,
+  unitTile: TileIndex,
+  unitRegion: RegionId,
+): boolean {
+  if (!world.economy.policy.enabled) return false;
+  const uc = world.units.columns;
+  if (getU16(uc.shopCooldown, unitId) > 0) return false;
+  const wallet = getI32(uc.wallet, unitId);
+  if (wallet <= 0) return false;
+
+  let bestItem: ItemId = NO_ITEM;
+  let bestTile: TileIndex | null = null;
+  let bestDist = 0x7fffffff;
+
+  for (const [zId, tiles] of world.zones.tilesByZone) {
+    if (!isZoneAlive(world.zones, zId)) continue;
+    if (getU8(world.zones.columns.role, zId) !== ZoneRole.MARKET) continue;
+    for (const tileIdx of tiles) {
+      if (getTileRegion(world.regions, tileIdx) !== unitRegion) continue;
+      for (const itemId of getItemsOnTile(world.placement, tileIdx)) {
+        if (getU8(world.items.columns.alive, itemId) === 0) continue;
+        if (isResourceReserved(world.reservations, ResourceKind.ITEM, itemId)) continue;
+        if (!isMarketGoodItem(world, itemId)) continue;
+        const { totalPrice } = getMarketItemPriceBreakdown(world, itemId);
+        if (totalPrice > wallet) continue;
+        const d = manhattan3D(world.grid, unitTile, tileIdx);
+        if (d < bestDist || (d === bestDist && itemId < bestItem)) {
+          bestDist = d;
+          bestItem = itemId;
+          bestTile = tileIdx;
+        }
+      }
+    }
+  }
+
+  if (bestItem === NO_ITEM || bestTile === null) return false;
+  const path = findPath3D(world.grid, world.regions, unitTile, bestTile, world.pathScratch);
+  if (path === null) return false;
+
+  const splitId = splitItemStack(world, bestItem, 1);
+  const itType = asItemTypeId(getU16(world.items.columns.itemTypeId, splitId));
+  const jobId = allocateJob(world);
+  if (!reserveResource(world.reservations, jobId, ResourceKind.ITEM, splitId)) {
+    world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
+    return false;
+  }
+  removeFreeItemFromIndex(world.placement, splitId, itType, unitRegion);
+
+  const jc = world.jobs.columns;
+  jc.kind[jobId] = JobKind.SHOP_LUXURY;
+  jc.step[jobId] = path.length === 0 ? JobStep.WORK : JobStep.MOVE_TO_WORK;
+  jc.unitId[jobId] = unitId;
+  jc.itemId[jobId] = splitId;
+  jc.itemCount[jobId] = 1;
+  jc.targetTile[jobId] = bestTile;
+  jc.workTile[jobId] = bestTile;
+  jc.ticksRemaining[jobId] = 4;
+  uc.status[unitId] = UnitStatus.WORKING;
+  uc.activeJobId[unitId] = jobId;
+  world.units.paths.set(unitId, path);
+  return true;
+}
+
+function tryAssignGuildhallVisit(
+  world: WorldState,
+  unitId: UnitId,
+  unitTile: TileIndex,
+  unitRegion: RegionId,
+): boolean {
+  if (isTileInZoneRole(world, unitTile, ZoneRole.GUILDHALL)) return false;
+  const dest = findClosestZoneTileInRegion(world, ZoneRole.GUILDHALL, unitRegion, unitTile);
+  if (dest === null) return false;
+  const path = findPath3D(world.grid, world.regions, unitTile, dest, world.pathScratch);
+  if (path === null) return false;
+
+  const jobId = allocateJob(world);
+  const jc = world.jobs.columns;
+  jc.kind[jobId] = JobKind.VISIT_GUILDHALL;
+  jc.step[jobId] = path.length === 0 ? JobStep.WORK : JobStep.MOVE_TO_WORK;
+  jc.unitId[jobId] = unitId;
+  jc.targetTile[jobId] = dest;
+  jc.workTile[jobId] = dest;
+  jc.ticksRemaining[jobId] = 12;
+  world.units.columns.status[unitId] = UnitStatus.WORKING;
+  world.units.columns.activeJobId[unitId] = jobId;
+  world.units.paths.set(unitId, path);
+  return true;
+}
+
+const GUILDHALL_CRAFT_LABORS = [
+  LABOR_BIT_MINING,
+  LABOR_BIT_CARPENTRY,
+  LABOR_BIT_MASONRY,
+  LABOR_BIT_BREWING,
+  LABOR_BIT_FARMING,
+  LABOR_BIT_COOKING,
+  LABOR_BIT_CONSTRUCTION,
+  LABOR_BIT_MECHANICS,
+  LABOR_BIT_MEDICAL,
+  LABOR_BIT_METALCRAFT,
+] as const;
+
+function stepGuildhallAuras(world: WorldState): void {
+  if (world.tick <= 0 || world.tick % 100 !== 0) return;
+  const uc = world.units.columns;
+  for (const [zId, tiles] of world.zones.tilesByZone) {
+    if (!isZoneAlive(world.zones, zId)) continue;
+    if (getU8(world.zones.columns.role, zId) !== ZoneRole.GUILDHALL) continue;
+    const present: UnitId[] = [];
+    for (let rawId = 1; rawId < world.units.nextId; rawId++) {
+      const uId = asUnitId(rawId);
+      if (getU8(uc.alive, uId) === 0 || getU8(uc.faction, uId) !== UnitFaction.CITIZEN) continue;
+      const t = asTileIndex(getU32(uc.tileIndex, uId));
+      if (tiles.has(t)) present.push(uId);
+    }
+    if (present.length < 2) continue;
+
+    for (const bit of GUILDHALL_CRAFT_LABORS) {
+      const members = present.filter((uId) => (getU32(uc.laborMask, uId) & bit) !== 0);
+      if (members.length < 2) continue;
+      for (const uId of members) {
+        incrementUnitSkill(world, uId, bit);
+        recordThought(world, uId, ThoughtKind.GUILD_FELLOWSHIP, 8, 1200);
+      }
+    }
+  }
+}
+
+function stepPastureLivestock(world: WorldState): void {
+  const uc = world.units.columns;
+  for (let rawId = 1; rawId < world.units.nextId; rawId++) {
+    const uId = asUnitId(rawId);
+    if (getU8(uc.alive, uId) === 0) continue;
+    if (getU8(uc.faction, uId) !== UnitFaction.LIVESTOCK) continue;
+    const uTile = asTileIndex(getU32(uc.tileIndex, uId));
+
+    if (isTileInZoneRole(world, uTile, ZoneRole.PASTURE)) {
+      const next = getU16(uc.pastureTimer, uId) + 1;
+      if (next >= TICKS_PER_DAY) {
+        uc.pastureTimer[uId] = 0;
+        const cType = getU16(uc.creatureTypeId, uId);
+        const def = world.raws.creatureTypesById[cType];
+        if (def !== undefined) {
+          const x = indexToX(world.grid, uTile);
+          const y = indexToY(world.grid, uTile);
+          const z = indexToZ(world.grid, uTile);
+          if (def.tags.includes("PRODUCES_WOOL")) {
+            spawnOrMergeItemOnTile(
+              world,
+              world.woolFleeceItemTypeId,
+              world.woolMaterialId,
+              1,
+              x,
+              y,
+              z,
+            );
+          } else if (def.tags.includes("PRODUCES_MILK")) {
+            spawnOrMergeItemOnTile(
+              world,
+              world.milkBucketItemTypeId,
+              world.milkMaterialId,
+              1,
+              x,
+              y,
+              z,
+            );
+          } else if (def.tags.includes("PRODUCES_EGG")) {
+            spawnOrMergeItemOnTile(world, world.eggItemTypeId, world.eggMaterialId, 2, x, y, z);
+          }
+        }
+      } else {
+        uc.pastureTimer[uId] = next;
+      }
+    } else if (world.tick % 200 === 0 && getU8(uc.status, uId) === UnitStatus.IDLE) {
+      const uReg = getTileRegion(world.regions, uTile);
+      if (uReg === NO_REGION) continue;
+      const pastureTile = findClosestZoneTileInRegion(world, ZoneRole.PASTURE, uReg, uTile);
+      if (pastureTile === null) continue;
+      const path = findPath3D(world.grid, world.regions, uTile, pastureTile, world.pathScratch);
+      if (path === null) continue;
+      const jobId = allocateJob(world);
+      const jc = world.jobs.columns;
+      jc.kind[jobId] = JobKind.PASTURE_GRAZE;
+      jc.step[jobId] = path.length === 0 ? JobStep.WORK : JobStep.MOVE_TO_WORK;
+      jc.unitId[jobId] = uId;
+      jc.targetTile[jobId] = pastureTile;
+      jc.workTile[jobId] = pastureTile;
+      jc.ticksRemaining[jobId] = 2;
+      uc.status[uId] = UnitStatus.WORKING;
+      uc.activeJobId[uId] = jobId;
+      world.units.paths.set(uId, path);
+    }
+  }
+}
+
 function assignJobs(world: WorldState): void {
   const uc = world.units.columns;
   const citizens: UnitId[] = [];
@@ -3457,7 +4346,9 @@ function assignJobs(world: WorldState): void {
   for (let rawId = 1; rawId < world.units.nextId; rawId++) {
     const uId = asUnitId(rawId);
     if (getU8(uc.alive, uId) === 0) continue;
-    if (getU8(uc.faction, uId) === UnitFaction.HOSTILE) {
+    const faction = getU8(uc.faction, uId);
+    if (faction === UnitFaction.LIVESTOCK) continue;
+    if (faction === UnitFaction.HOSTILE) {
       hostiles.push(uId);
     } else {
       citizens.push(uId);
@@ -3570,13 +4461,27 @@ function assignJobs(world: WorldState): void {
     }
   }
 
-  const hasStockpiles = world.stockpiles.tilesByStockpile.size > 0 || hasHospitalChests;
+  let hasMarketZones = false;
+  for (const zId of world.zones.tilesByZone.keys()) {
+    if (isZoneAlive(world.zones, zId) && getU8(world.zones.columns.role, zId) === ZoneRole.MARKET) {
+      hasMarketZones = true;
+      break;
+    }
+  }
+
+  const hasStockpiles =
+    world.stockpiles.tilesByStockpile.size > 0 || hasHospitalChests || hasMarketZones;
   const haulCandidates: ItemId[] = [];
   if (hasStockpiles) {
     for (const byRegion of world.placement.freeItemsByTypeAndRegion.values()) {
       for (const bucket of byRegion.values()) {
         for (const itemId of bucket) {
           if (getU8(world.items.columns.alive, itemId) === 1) {
+            if (
+              asItemTypeId(getU16(world.items.columns.itemTypeId, itemId)) === world.coinItemTypeId
+            ) {
+              continue;
+            }
             haulCandidates.push(itemId);
           }
         }
@@ -3590,8 +4495,11 @@ function assignJobs(world: WorldState): void {
     const unitRegion = getTileRegion(world.regions, unitTile);
     if (unitRegion === NO_REGION) continue;
 
-    // 1. Needs preemption
+    // 1. Needs preemption (drink, communal eat, bedroom/barracks sleep, temple, tavern)
     if (tryAssignNeedJob(world, unitId, unitTile, unitRegion)) continue;
+
+    // 1b. Strange mood claim & artifact crafting
+    if (tryAssignStrangeMood(world, unitId, unitTile, unitRegion)) continue;
 
     // 2. Squad uniform equipping (non-deadlocking single finished item reservation)
     if (tryAssignEquipUniform(world, unitId, unitTile, unitRegion)) continue;
@@ -3601,6 +4509,9 @@ function assignJobs(world: WorldState): void {
 
     // 3b. Squad station/train schedule
     if (tryAssignSquadDuty(world, unitId, unitTile, unitRegion)) continue;
+
+    // 3c. Domestic luxury shopping at Market zones (strictly excludes restricted stock tags)
+    if (tryAssignShopLuxury(world, unitId, unitTile, unitRegion)) continue;
 
     // 4. Score available work categories via hybrid labor matching
     const candidates: {
@@ -3683,6 +4594,10 @@ function assignJobs(world: WorldState): void {
       } else if (cand.category === "HAUL") {
         assigned = tryAssignHaul(world, unitId, unitTile, unitRegion, haulCandidates);
       }
+    }
+
+    if (!assigned) {
+      tryAssignGuildhallVisit(world, unitId, unitTile, unitRegion);
     }
   }
 }
@@ -4079,6 +4994,9 @@ function tryAssignHaul(
   for (const itemId of haulCandidates) {
     if (checked >= 8) break;
     if (getU8(world.items.columns.alive, itemId) === 0) continue;
+    if (asItemTypeId(getU16(world.items.columns.itemTypeId, itemId)) === world.coinItemTypeId) {
+      continue;
+    }
     if (isResourceReserved(world.reservations, ResourceKind.ITEM, itemId)) continue;
     if (getItemLocationKind(world.placement, itemId) !== LocationKind.ON_TILE) continue;
     const itemTile = asTileIndex(getItemLocationTarget(world.placement, itemId));
@@ -4304,6 +5222,29 @@ function completeReactionOutputs(
           ? inputMaterialId
           : requireMaterialId(world.raws, "GRANITE")
         : requireMaterialId(world.raws, outMatCode);
+    if (outTypeId === world.coinItemTypeId) {
+      const credit =
+        outMatId === world.goldMaterialId ? 400 : outMatId === world.silverMaterialId ? 200 : 100;
+      world.economy.fortressTreasury += credit;
+      const wsTile = coordsToIndex(world.grid, tx, ty, tz);
+      const wsRegion = getTileRegion(world.regions, wsTile);
+      const vaultTile = findClosestZoneTileInRegion(world, ZoneRole.TREASURY, wsRegion, wsTile);
+      if (vaultTile !== null) {
+        spawnOrMergeItemOnTile(
+          world,
+          outTypeId,
+          outMatId,
+          outCount,
+          indexToX(world.grid, vaultTile),
+          indexToY(world.grid, vaultTile),
+          indexToZ(world.grid, vaultTile),
+          0,
+        );
+      } else {
+        spawnOrMergeItemOnTile(world, outTypeId, outMatId, outCount, tx, ty, tz, 0);
+      }
+      continue;
+    }
     const outDef = getItemTypeDef(world.raws, outTypeId);
     if (outDef.stackable) {
       spawnOrMergeItemOnTile(world, outTypeId, outMatId, outCount, tx, ty, tz, 0);
@@ -4321,7 +5262,11 @@ function completeJobCleanup(world: WorldState, jobId: JobId, unitId: UnitId): vo
   const uc = world.units.columns;
   const laborBit = getU32(jc.laborBit, jobId);
   if (laborBit !== 0) {
+    const skill = getUnitSkillForLabor(world, unitId, laborBit);
     incrementUnitSkill(world, unitId, laborBit);
+    if (laborBit !== LABOR_BIT_COMBAT) {
+      payJobWage(world, unitId, laborBit, skill);
+    }
   }
   world.jobs.extraInputs.delete(jobId);
   releaseJobAndReindexItems(world, jobId);
@@ -4334,15 +5279,40 @@ function completeJobCleanup(world: WorldState, jobId: JobId, unitId: UnitId): vo
 }
 
 function stepNeeds(world: WorldState): void {
-  if (world.tick % 4 !== 0) return;
+  const tick4 = world.tick % 4 === 0;
+  const tick8 = world.tick % 8 === 0;
+  const tick12 = world.tick % 12 === 0;
+  const tick200 = world.tick % 200 === 0;
+  if (!tick4 && !tick8 && !tick12 && !tick200) return;
   const uc = world.units.columns;
   for (let rawId = 1; rawId < world.units.nextId; rawId++) {
     const uId = asUnitId(rawId);
     if (getU8(uc.alive, uId) === 0) continue;
-    if (getU8(uc.faction, uId) === UnitFaction.HOSTILE) continue;
-    uc.thirst[uId] = Math.min(1000, getU16(uc.thirst, uId) + 1);
-    uc.hunger[uId] = Math.min(1000, getU16(uc.hunger, uId) + 1);
-    uc.fatigue[uId] = Math.min(1000, getU16(uc.fatigue, uId) + 1);
+    if (getU8(uc.faction, uId) !== UnitFaction.CITIZEN) continue;
+    if (tick4) {
+      uc.thirst[uId] = Math.min(1000, getU16(uc.thirst, uId) + 1);
+      uc.hunger[uId] = Math.min(1000, getU16(uc.hunger, uId) + 1);
+      uc.fatigue[uId] = Math.min(1000, getU16(uc.fatigue, uId) + 1);
+      const sc = getU16(uc.shopCooldown, uId);
+      if (sc > 0) uc.shopCooldown[uId] = Math.max(0, sc - 4);
+    }
+    if (tick8) {
+      uc.socialNeed[uId] = Math.min(1000, getU16(uc.socialNeed, uId) + 1);
+    }
+    if (tick12) {
+      uc.worshipNeed[uId] = Math.min(1000, getU16(uc.worshipNeed, uId) + 1);
+    }
+    if (tick200) {
+      if (getU16(uc.thirst, uId) >= 850) {
+        recordThought(world, uId, ThoughtKind.UNMET_THIRST, -12, 1200);
+      }
+      if (getU16(uc.hunger, uId) >= 850) {
+        recordThought(world, uId, ThoughtKind.UNMET_HUNGER, -12, 1200);
+      }
+      if (getU16(uc.fatigue, uId) >= 850) {
+        recordThought(world, uId, ThoughtKind.UNMET_FATIGUE, -12, 1200);
+      }
+    }
   }
 }
 
@@ -4428,7 +5398,8 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
         kind === JobKind.FARM_PLANT ||
         kind === JobKind.FARM_HARVEST ||
         kind === JobKind.PULL_LEVER ||
-        kind === JobKind.RESCUE_PATIENT) &&
+        kind === JobKind.RESCUE_PATIENT ||
+        kind === JobKind.STRANGE_MOOD) &&
       !isBuildingAlive(world.buildings, asBuildingId(getU32(jc.buildingId, jobId)))
     ) {
       cancelJob(world, jobId, "INVALID_TARGET", events);
@@ -4905,11 +5876,187 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           const itemId = asItemId(getU32(jc.itemId, jobId));
           consumeItem(world, itemId, 1);
           uc.hunger[unitId] = 0;
+          if (
+            isTileInZoneRole(world, targetTile, ZoneRole.DINING) ||
+            isTileInZoneRole(world, asTileIndex(getU32(uc.tileIndex, unitId)), ZoneRole.DINING)
+          ) {
+            recordThought(world, unitId, ThoughtKind.ATE_DINING_HALL, 6, 1200);
+          }
           completeJobCleanup(world, jobId, unitId);
           events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
         } else if (kind === JobKind.SLEEP) {
           uc.fatigue[unitId] = 0;
+          let sleepThought: ThoughtKind = ThoughtKind.SLEPT_ON_FLOOR;
+          let sleepDelta = -4;
+          let sleepDuration = 1200;
+          const zSet = world.zones.zonesByTile.get(targetTile);
+          if (zSet !== undefined) {
+            for (const zId of zSet) {
+              if (!isZoneAlive(world.zones, zId)) continue;
+              if (
+                getU8(world.zones.columns.role, zId) === ZoneRole.BEDROOM &&
+                asUnitId(getU32(world.zones.columns.ownerUnitId, zId)) === unitId
+              ) {
+                if (computeBedroomBaseRent(world, zId) >= 25) {
+                  sleepThought = ThoughtKind.SLEPT_LUXURY_BEDROOM;
+                  sleepDelta = 16;
+                } else {
+                  sleepThought = ThoughtKind.SLEPT_OWN_BEDROOM;
+                  sleepDelta = 10;
+                }
+                sleepDuration = 1600;
+                break;
+              }
+            }
+          }
+          if (
+            sleepThought === ThoughtKind.SLEPT_ON_FLOOR &&
+            (isTileInZoneRole(world, targetTile, ZoneRole.BARRACKS) ||
+              isTileInZoneRole(world, targetTile, ZoneRole.BEDROOM))
+          ) {
+            sleepThought = ThoughtKind.SLEPT_COMMUNAL;
+            sleepDelta = 3;
+            sleepDuration = 1200;
+          }
+          recordThought(world, unitId, sleepThought, sleepDelta, sleepDuration);
           completeJobCleanup(world, jobId, unitId);
+          events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
+        } else if (kind === JobKind.PRAY_TEMPLE) {
+          uc.worshipNeed[unitId] = 0;
+          uc.stress[unitId] = Math.max(0, getU16(uc.stress, unitId) - 80);
+          recordThought(world, unitId, ThoughtKind.TEMPLE_PRAYER, 10, 1600);
+          completeJobCleanup(world, jobId, unitId);
+          events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
+        } else if (kind === JobKind.SOCIALIZE_TAVERN) {
+          const itemId = asItemId(getU32(jc.itemId, jobId));
+          if (itemId !== NO_ITEM && getU8(world.items.columns.alive, itemId) === 1) {
+            consumeItem(world, itemId, 1);
+            uc.thirst[unitId] = 0;
+          }
+          uc.socialNeed[unitId] = 0;
+          if (world.economy.policy.enabled && getI32(uc.wallet, unitId) >= TAVERN_ROUND_PRICE) {
+            uc.wallet[unitId] = getI32(uc.wallet, unitId) - TAVERN_ROUND_PRICE;
+            world.economy.fortressTreasury += TAVERN_ROUND_PRICE;
+            recordThought(world, unitId, ThoughtKind.TAVERN_ROUND, 14, 1600);
+          } else {
+            recordThought(world, unitId, ThoughtKind.TAVERN_ROUND, 6, 1200);
+          }
+          completeJobCleanup(world, jobId, unitId);
+          events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
+        } else if (kind === JobKind.VISIT_GUILDHALL || kind === JobKind.PASTURE_GRAZE) {
+          completeJobCleanup(world, jobId, unitId);
+          events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
+        } else if (kind === JobKind.SHOP_LUXURY) {
+          const itemId = asItemId(getU32(jc.itemId, jobId));
+          if (
+            itemId === NO_ITEM ||
+            getU8(world.items.columns.alive, itemId) === 0 ||
+            (getU8(world.items.columns.stockFlags, itemId) & RESTRICTED_SHOP_MASK) !== 0
+          ) {
+            cancelJob(world, jobId, "INVALID_TARGET", events);
+            break;
+          }
+          const { totalPrice, tax } = getMarketItemPriceBreakdown(world, itemId);
+          const wallet = getI32(uc.wallet, unitId);
+          if (wallet < totalPrice) {
+            cancelJob(world, jobId, "INVALID_TARGET", events);
+            break;
+          }
+          uc.wallet[unitId] = wallet - totalPrice;
+          world.economy.fortressTreasury += totalPrice;
+          world.economy.salesTaxCollected += tax;
+          uc.shopCooldown[unitId] = 600;
+          recordThought(world, unitId, ThoughtKind.BOUGHT_LUXURY, 18, 2000);
+          const itTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, itemId));
+          if (itTypeId === world.fineTunicItemTypeId) {
+            const unitTile = asTileIndex(getU32(uc.tileIndex, unitId));
+            const regionId = getTileRegion(world.regions, unitTile);
+            const slotTag = getEquipmentSlotTag(getItemTypeDef(world.raws, itTypeId).tags);
+            if (slotTag !== null) {
+              const curEq = [...(world.placement.itemsEquippedByUnit.get(unitId) ?? [])];
+              for (const oid of curEq) {
+                if (oid === itemId || getU8(world.items.columns.alive, oid) === 0) continue;
+                const oType = asItemTypeId(getU16(world.items.columns.itemTypeId, oid));
+                if (getEquipmentSlotTag(getItemTypeDef(world.raws, oType).tags) === slotTag) {
+                  mergeOrPlaceItemOnTile(world, oid, unitTile, NO_REGION, false);
+                }
+              }
+            }
+            releaseResource(world.reservations, jobId, ResourceKind.ITEM, itemId);
+            jc.itemId[jobId] = NO_ITEM;
+            placeItemEquippedByUnit(world.placement, itemId, itTypeId, unitId, regionId);
+          } else if (itTypeId === world.roastItemTypeId) {
+            consumeItem(world, itemId, 1);
+            uc.hunger[unitId] = 0;
+            recordThought(world, unitId, ThoughtKind.ATE_LAVISH_ROAST, 12, 1600);
+          } else {
+            consumeItem(world, itemId, 1);
+            uc.ownedLuxuries[unitId] = Math.min(255, getU8(uc.ownedLuxuries, unitId) + 1);
+          }
+          completeJobCleanup(world, jobId, unitId);
+          events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
+        } else if (kind === JobKind.STRANGE_MOOD) {
+          const itemId = asItemId(getU32(jc.itemId, jobId));
+          let inputMat: MaterialId = MAT_AIR;
+          if (itemId !== NO_ITEM && getU8(world.items.columns.alive, itemId) === 1) {
+            inputMat = asMaterialId(getU16(world.items.columns.materialId, itemId));
+            consumeItem(world, itemId, 1);
+          }
+          const extras = world.jobs.extraInputs.get(jobId);
+          if (extras !== undefined) {
+            for (const eid of extras) {
+              if (getU8(world.items.columns.alive, eid) === 1) {
+                consumeItem(world, eid, getU32(world.items.columns.count, eid));
+              }
+            }
+            world.jobs.extraInputs.delete(jobId);
+          }
+          const artMat = inputMat !== MAT_AIR ? inputMat : world.goldMaterialId;
+          const name = generateArtifactName(world.prng);
+          const artItemId = spawnOrMergeItemOnTile(
+            world,
+            world.artifactItemTypeId,
+            artMat,
+            1,
+            indexToX(world.grid, targetTile),
+            indexToY(world.grid, targetTile),
+            indexToZ(world.grid, targetTile),
+            ItemQuality.ARTIFACT,
+          );
+          const artId = world.moods.nextArtifactId++;
+          world.items.columns.artifactId[artItemId] = artId;
+          const renownValue = 50;
+          world.moods.artifacts.push({
+            id: artId,
+            name,
+            itemId: artItemId,
+            creatorUnitId: unitId,
+            materialId: artMat,
+            createdTick: world.tick,
+            renownValue,
+          });
+          world.fortressRenown += renownValue;
+          uc.moodState[unitId] = MoodState.NONE;
+          uc.hadMood[unitId] = 1;
+          world.moods.requestsByUnit.delete(unitId);
+          const laborBit = getU32(jc.laborBit, jobId);
+          if (laborBit !== 0) {
+            for (let k = 0; k < 5; k++) {
+              incrementUnitSkill(world, unitId, laborBit);
+            }
+          }
+          recordThought(world, unitId, ThoughtKind.CRAFTED_ARTIFACT, 35, 3200);
+          completeJobCleanup(world, jobId, unitId);
+          events.push({
+            kind: "ArtifactCreated",
+            tick: world.tick,
+            artifactId: artId,
+            itemId: artItemId,
+            creatorUnitId: unitId,
+            name,
+            renownValue,
+            totalRenown: world.fortressRenown,
+          });
           events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
         } else if (kind === JobKind.SQUAD_TRAIN || kind === JobKind.SQUAD_STATION) {
           completeJobCleanup(world, jobId, unitId);
@@ -4943,7 +6090,18 @@ export function stepWorld(world: WorldState, commands: readonly SimCommand[]): S
   if (world.tick % WORK_ORDER_EVAL_INTERVAL === 0) {
     evaluateWorkOrders(world);
   }
+  checkEconomyAutoActivation(world, events);
+  stepWeeklyEconomyClearing(world, events);
   stepNeeds(world);
+  stepThoughtsAndStress(world);
+  stepOrganicStrangeMoods(world, (uId) => {
+    const aj = asJobId(getU32(world.units.columns.activeJobId, uId));
+    if (aj !== NO_JOB) {
+      cancelJob(world, aj, "INVALID_TARGET", events);
+    }
+  });
+  stepGuildhallAuras(world);
+  stepPastureLivestock(world);
   stepHospitalRecovery(world, events);
   assignJobs(world);
   stepActiveUnits(world, events);
@@ -5370,6 +6528,105 @@ export function auditWorldInvariants(world: WorldState): void {
         getU32(world.buildings.columns.ownerUnitId, bedId) !== uId
       ) {
         throw new Error(`Invariant failed: unit ${uId} hospitalBed ${bedId} owner mismatch`);
+      }
+    }
+  }
+
+  // 10. Economy bounds & bedroom ownership invariants.
+  if (world.economy.fortressTreasury < 0) {
+    throw new Error(
+      `Invariant failed: negative fortressTreasury=${world.economy.fortressTreasury}`,
+    );
+  }
+  for (let rawUnitId = 1; rawUnitId < units.nextId; rawUnitId++) {
+    const uId = asUnitId(rawUnitId);
+    if (getU8(units.columns.alive, uId) === 0) continue;
+    const wallet = getI32(units.columns.wallet, uId);
+    if (wallet < 0) {
+      throw new Error(`Invariant failed: alive unit ${uId} has negative wallet=${wallet}`);
+    }
+  }
+  const bedroomsByOwner = new Map<UnitId, ZoneId>();
+  for (let rawZ = 1; rawZ < world.zones.nextId; rawZ++) {
+    const zId = asZoneId(rawZ);
+    if (getU8(world.zones.columns.alive, zId) === 0) continue;
+    const rent = getI32(world.zones.columns.rent, zId);
+    if (rent < 0) {
+      throw new Error(`Invariant failed: zone ${zId} has negative rent=${rent}`);
+    }
+    const owner = asUnitId(getU32(world.zones.columns.ownerUnitId, zId));
+    if (owner !== NO_UNIT) {
+      if (
+        owner <= NO_UNIT ||
+        owner >= units.nextId ||
+        getU8(units.columns.alive, owner) === 0 ||
+        getU8(units.columns.faction, owner) !== UnitFaction.CITIZEN
+      ) {
+        throw new Error(`Invariant failed: zone ${zId} ownerUnitId=${owner} is not alive citizen`);
+      }
+      if (getU8(world.zones.columns.role, zId) === ZoneRole.BEDROOM) {
+        const prev = bedroomsByOwner.get(owner);
+        if (prev !== undefined) {
+          throw new Error(
+            `Invariant failed: citizen ${owner} owns multiple bedrooms (${prev} and ${zId})`,
+          );
+        }
+        bedroomsByOwner.set(owner, zId);
+      }
+    }
+  }
+
+  // 11. Zero coin hauling & zero restricted-item shopping invariants.
+  if (world.economy.coinHaulJobsCount !== 0) {
+    throw new Error(`Invariant failed: coinHaulJobsCount=${world.economy.coinHaulJobsCount} !== 0`);
+  }
+  for (let rawJob = 1; rawJob < jobs.nextId; rawJob++) {
+    const jId = asJobId(rawJob);
+    if (getU8(jobs.columns.status, jId) !== JobStatus.ACTIVE) continue;
+    const kind = getU8(jobs.columns.kind, jId) as JobKind;
+    const itemId = asItemId(getU32(jobs.columns.itemId, jId));
+    if (itemId === NO_ITEM || itemId >= items.nextId) continue;
+    if (kind === JobKind.HAUL) {
+      if (asItemTypeId(getU16(items.columns.itemTypeId, itemId)) === world.coinItemTypeId) {
+        throw new Error(`Invariant failed: active HAUL job ${jId} targets COIN item ${itemId}`);
+      }
+    } else if (kind === JobKind.SHOP_LUXURY) {
+      const flags = getU8(items.columns.stockFlags, itemId);
+      if ((flags & RESTRICTED_SHOP_MASK) !== 0) {
+        throw new Error(
+          `Invariant failed: active SHOP_LUXURY job ${jId} targets restricted item ${itemId} (flags=${flags})`,
+        );
+      }
+    }
+  }
+
+  // 12. Artifact registry & strange mood invariants.
+  for (const art of world.moods.artifacts) {
+    if (art.itemId <= NO_ITEM || art.itemId >= items.nextId) {
+      throw new Error(`Invariant failed: artifact ${art.id} itemId ${art.itemId} out of bounds`);
+    }
+    if (getU8(items.columns.alive, art.itemId) === 0) {
+      throw new Error(`Invariant failed: artifact ${art.id} item ${art.itemId} is not alive`);
+    }
+    if (getU16(items.columns.artifactId, art.itemId) !== art.id) {
+      throw new Error(
+        `Invariant failed: artifact ${art.id} item ${art.itemId} artifactId mismatch`,
+      );
+    }
+    if (getU8(items.columns.quality, art.itemId) !== ItemQuality.ARTIFACT) {
+      throw new Error(
+        `Invariant failed: artifact ${art.id} item ${art.itemId} does not have ARTIFACT quality`,
+      );
+    }
+  }
+  for (let rawUnitId = 1; rawUnitId < units.nextId; rawUnitId++) {
+    const uId = asUnitId(rawUnitId);
+    if (getU8(units.columns.alive, uId) === 0) {
+      if ((getU8(units.columns.moodState, uId) as MoodState) !== MoodState.NONE) {
+        throw new Error(`Invariant failed: dead unit ${uId} still has active moodState`);
+      }
+      if (world.moods.requestsByUnit.has(uId)) {
+        throw new Error(`Invariant failed: dead unit ${uId} still in moods.requestsByUnit`);
       }
     }
   }
