@@ -290,5 +290,11 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
 }
 
 if (import.meta.main) {
-  await runClientLauncher(process.argv.slice(2));
+  const cliArgs = process.argv.slice(2);
+  if (cliArgs[0] === "arena") {
+    const { runArenaCli } = await import("./arena");
+    await runArenaCli(cliArgs.slice(1));
+  } else {
+    await runClientLauncher(cliArgs);
+  }
 }

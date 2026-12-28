@@ -2,6 +2,13 @@ import type { AditPlugin, Command, ReadonlyWorldView, TickEvent } from "@adit/pr
 import { createAutolaborPlugin } from "./autolabor";
 
 export { type AutolaborConfig, createAutolaborPlugin } from "./autolabor";
+export {
+  createGovernorByArchetype,
+  createLuxuryTradeHubGovernor,
+  createParanoidBunkerGovernor,
+  createStripMiningBoomtownGovernor,
+  type GovernorOptions,
+} from "./governors";
 export { queryLiveLegends } from "./legends";
 export { type ProspectReport, prospectWorld } from "./prospect";
 export {
