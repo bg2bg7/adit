@@ -405,4 +405,74 @@ describe("Phase 7 Slice 7.0: tileMeta, subterranean raws, computeRawsHash, and V
     new DataView(v5Bytes.buffer, v5Bytes.byteOffset, v5Bytes.byteLength).setUint32(4, 5, true);
     expect(() => deserializeWorld(v5Bytes, raws)).toThrow(/schemaVersion 5/i);
   });
+
+  test("TLV 23/24/25 decoders enforce section-local bounds and reject trailing bytes", () => {
+    const raws = createStarterRawRegistry();
+    const world = createWorld({
+      width: 8,
+      height: 8,
+      depth: 2,
+      seed: 6009,
+      raws,
+      fillShape: TileShape.FLOOR,
+      fillMaterialCode: "GRANITE",
+    });
+    const t1 = coordsToIndex(world.grid, 1, 1, 0);
+    world.constructions.set(t1, { kind: "WALL", prioritySeal: true });
+    world.activeAquiferTiles.add(t1);
+    world.tactical.nextBreachId = 2;
+    world.tactical.breachObjectives.set(1, {
+      id: 1,
+      tile: t1,
+      layer: StratumLayer.UPPER_CAVES,
+      fortRegionId: asRegionId(1),
+      wildSeedTile: t1,
+      squadId: null,
+      active: true,
+    });
+    const baseBytes = serializeWorld(world);
+
+    // Helper: append a trailing byte to the payload of a given TLV tag and update section length.
+    const appendTrailingByteToTag = (src: Uint8Array, targetTag: number): Uint8Array => {
+      const dv = new DataView(src.buffer, src.byteOffset, src.byteLength);
+      let off = 24;
+      while (off + 5 <= src.byteLength) {
+        const tag = src[off] ?? 0;
+        const len = dv.getUint32(off + 1, true);
+        if (tag === targetTag) {
+          const out = new Uint8Array(src.byteLength + 1);
+          out.set(src.subarray(0, off + 5 + len), 0);
+          out[off + 5 + len] = 0;
+          out.set(src.subarray(off + 5 + len), off + 5 + len + 1);
+          new DataView(out.buffer).setUint32(off + 1, len + 1, true);
+          return out;
+        }
+        off += 5 + len;
+      }
+      throw new Error(`Tag ${targetTag} not found`);
+    };
+
+    for (const tag of [23, 24, 25]) {
+      const corrupted = appendTrailingByteToTag(baseBytes, tag);
+      expect(() => deserializeWorld(corrupted, raws)).toThrow(/trailing bytes/i);
+    }
+
+    // Mutate tileIndex inside TLV 24 (AQUIFERS) to be out of bounds.
+    const mutateAquiferOob = (src: Uint8Array): Uint8Array => {
+      const out = new Uint8Array(src);
+      const dv = new DataView(out.buffer, out.byteOffset, out.byteLength);
+      let off = 24;
+      while (off + 5 <= out.byteLength) {
+        const tag = out[off] ?? 0;
+        const len = dv.getUint32(off + 1, true);
+        if (tag === 24) {
+          dv.setUint32(off + 5 + 4, world.grid.tileCount + 10, true);
+          return out;
+        }
+        off += 5 + len;
+      }
+      throw new Error("Tag 24 not found");
+    };
+    expect(() => deserializeWorld(mutateAquiferOob(baseBytes), raws)).toThrow(/out of bounds/i);
+  });
 });

@@ -501,7 +501,8 @@ export function buildFrameGeometry(
   const lookTetherSummaries: string[] = [];
   if (ui.mode === "LOOK") {
     const cursorInsp = inspectCursorTile(snapshot, ui.cursorX, ui.cursorY, raws);
-    const focusUnitId = cursorInsp.cell.topUnitId;
+    const cursorRevealed = (cursorInsp.cell.tileMeta & 0x01) !== 0;
+    const focusUnitId = cursorRevealed ? cursorInsp.cell.topUnitId : 0;
     if (focusUnitId > 0) {
       const unitById = new Map<number, (typeof snapshot.meta.units)[number]>();
       for (const u of snapshot.meta.units) unitById.set(u.id, u);
@@ -897,6 +898,12 @@ export function buildFrameGeometry(
         for (let rx = 0; rx < ZWATCH_SIZE; rx++) {
           const w0 = zCells[(ry * ZWATCH_SIZE + rx) * 2] ?? 0;
           const w1 = zCells[(ry * ZWATCH_SIZE + rx) * 2 + 1] ?? 0;
+          const zRevealed = (w0 & 0x20000) !== 0;
+          if (!zRevealed) {
+            pushQuad(uiBatch, pipX + rx * 6, zWatchStartRow + ry * 8, 6, 8, 0xb2, 22, 25, 34, 255);
+            layerCounts.zWatch += 1;
+            continue;
+          }
           const shape = w0 & 0xff;
           const liquid = (w0 >>> 8) & 0x0f;
           const liquidKind = (w0 >>> 12) & 0x0f;

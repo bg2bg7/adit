@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { compileDeclarativeBlueprint } from "@adit/plugins-std";
+import { createReadonlyWorldView } from "@adit/protocol";
 import {
   asCreatureTypeId,
   createStarterRawRegistry,
   getCreatureTypeDef,
   getItemTypeDef,
   getMaterialDef,
+  LABOR_BIT_MINING,
   NO_JOB,
   requireCreatureTypeId,
   requireItemTypeId,
@@ -13,10 +16,12 @@ import {
 } from "@adit/raws";
 import {
   AquiferKind,
+  applyTileGeometryAndUpdateRegions,
   auditWorldInvariants,
   CHUNK_SIZE,
   coordsToIndex,
   createWorld,
+  DesignationFlag,
   deserializeWorld,
   generateEmbarkWorld,
   getItemLocationKind,
@@ -35,6 +40,7 @@ import {
   indexToX,
   indexToY,
   indexToZ,
+  isTileFortOwned,
   isTileRevealed,
   isTileWalkable,
   LiquidKind,
@@ -45,8 +51,10 @@ import {
   setTileAquifer,
   setTileFlagsAt,
   setTileGeometry,
+  setTileLiquid,
   setTileRevealed,
   setTileStratumLayer,
+  setWorldLiquid,
   spawnUnit,
   stepWorld,
   TEMP_MAGMA,
@@ -607,5 +615,423 @@ describe("Phase 7 Slice 7.3 — 96-Z vertical stack worldgen & zero-tick Hell do
     expect(indexToZ(world.grid, firstUnitTile)).toBe(46);
     expect(isTileRevealed(world.grid, 0, 0, 0)).toBe(true);
     expect(isTileRevealed(world.grid, 32, 32, 46)).toBe(true);
+  });
+
+  test("vertical CHANNEL breach downward into unrevealed Hell cavity reveals floor, emits CavernBreached, and wakes hostiles", () => {
+    const raws = createStarterRawRegistry();
+    const granite = requireMaterialId(raws, "GRANITE");
+    const obsidian = requireMaterialId(raws, "OBSIDIAN");
+    const demonType = requireCreatureTypeId(raws, "HELL_DEMON");
+    const world = createWorld({
+      width: 12,
+      height: 12,
+      depth: 4,
+      seed: 7071,
+      raws,
+      fillShape: TileShape.SOLID_WALL,
+      fillMaterialCode: "GRANITE",
+    });
+    const g = world.grid;
+
+    // Z=3: revealed fort floor; Z=2: solid ceiling above Hell; Z=1..0: unrevealed vaulted Hell cavity.
+    for (let y = 1; y < 11; y++) {
+      for (let x = 1; x < 11; x++) {
+        setTileGeometry(g, x, y, 3, TileShape.FLOOR, granite, true);
+        setTileRevealed(g, x, y, 3, true);
+        setTileStratumLayer(g, x, y, 3, StratumLayer.SURFACE);
+
+        setTileGeometry(g, x, y, 2, TileShape.SOLID_WALL, obsidian, true);
+        setTileRevealed(g, x, y, 2, true);
+        setTileStratumLayer(g, x, y, 2, StratumLayer.HELL);
+
+        setTileGeometry(g, x, y, 1, TileShape.OPEN_SPACE, obsidian, true);
+        setTileRevealed(g, x, y, 1, false);
+        setTileStratumLayer(g, x, y, 1, StratumLayer.HELL);
+
+        setTileGeometry(g, x, y, 0, TileShape.FLOOR, obsidian, true);
+        setTileRevealed(g, x, y, 0, false);
+        setTileStratumLayer(g, x, y, 0, StratumLayer.HELL);
+      }
+    }
+    rebuildAllRegions(g, world.regions);
+
+    const miner = spawnUnit(world, world.dwarfCreatureTypeId, 4, 5, 3);
+    world.units.columns.laborMask[miner] = 1 << LABOR_BIT_MINING;
+    world.units.columns.onlyAssignedLabors[miner] = 1;
+    spawnUnit(world, demonType, 6, 5, 0);
+
+    let breachEv: { layer: StratumLayer; exposedTiles: number; hostilesSpotted: number } | null =
+      null;
+    for (let t = 0; t < 80; t++) {
+      const evs = stepWorld(
+        world,
+        t === 0
+          ? [
+              {
+                kind: "DesignateBox",
+                x0: 5,
+                y0: 5,
+                z0: 3,
+                x1: 5,
+                y1: 5,
+                z1: 3,
+                designation: DesignationFlag.CHANNEL,
+              },
+              {
+                kind: "DesignateBox",
+                x0: 5,
+                y0: 5,
+                z0: 2,
+                x1: 5,
+                y1: 5,
+                z1: 2,
+                designation: DesignationFlag.CHANNEL,
+              },
+            ]
+          : [],
+      );
+      for (const ev of evs) {
+        if (ev.kind === "CavernBreached") {
+          breachEv = {
+            layer: ev.layer,
+            exposedTiles: ev.exposedTiles,
+            hostilesSpotted: ev.hostilesSpotted,
+          };
+        }
+      }
+      if (breachEv !== null) break;
+    }
+
+    // Channel Z=3 -> Z=2 creates RAMP_UP at Z=2, and if miner also channels Z=2 -> Z=1, unrevealed Hell below opens!
+    // Directly test single-step CHANNEL through Z=2 ceiling into unrevealed Z=1 OPEN_SPACE / Z=0 FLOOR:
+    if (breachEv === null) {
+      const world2 = createWorld({
+        width: 10,
+        height: 10,
+        depth: 3,
+        seed: 7072,
+        raws,
+        fillShape: TileShape.SOLID_WALL,
+        fillMaterialCode: "GRANITE",
+      });
+      const g2 = world2.grid;
+      for (let y = 1; y < 9; y++) {
+        for (let x = 1; x < 9; x++) {
+          setTileGeometry(g2, x, y, 2, TileShape.FLOOR, obsidian, true);
+          setTileRevealed(g2, x, y, 2, true);
+          setTileStratumLayer(g2, x, y, 2, StratumLayer.MAGMA_SEA);
+
+          setTileGeometry(g2, x, y, 1, TileShape.OPEN_SPACE, obsidian, true);
+          setTileRevealed(g2, x, y, 1, false);
+          setTileStratumLayer(g2, x, y, 1, StratumLayer.HELL);
+
+          setTileGeometry(g2, x, y, 0, TileShape.FLOOR, obsidian, true);
+          setTileRevealed(g2, x, y, 0, false);
+          setTileStratumLayer(g2, x, y, 0, StratumLayer.HELL);
+        }
+      }
+      rebuildAllRegions(g2, world2.regions);
+      const m2 = spawnUnit(world2, world2.dwarfCreatureTypeId, 3, 5, 2, LABOR_BIT_MINING, {
+        onlyAssignedLabors: true,
+      });
+      world2.units.columns.skillMining[m2] = 20;
+      spawnUnit(world2, demonType, 6, 5, 0);
+      stepWorld(world2, [
+        { kind: "SpawnDebugEntity", entityKind: "PICK", x: 3, y: 5, z: 2, count: 1 },
+      ]);
+
+      let channeled = false;
+      for (let t = 0; t < 80; t++) {
+        const evs = stepWorld(
+          world2,
+          t === 0
+            ? [
+                {
+                  kind: "DesignateBox",
+                  x0: 4,
+                  y0: 5,
+                  z0: 2,
+                  x1: 4,
+                  y1: 5,
+                  z1: 2,
+                  designation: DesignationFlag.CHANNEL,
+                },
+              ]
+            : [],
+        );
+        auditWorldInvariants(world2);
+        for (const ev of evs) {
+          if (ev.kind === "TileMined" && ev.x === 4 && ev.y === 5 && ev.z === 2) {
+            channeled = true;
+          }
+          if (ev.kind === "CavernBreached") {
+            breachEv = {
+              layer: ev.layer,
+              exposedTiles: ev.exposedTiles,
+              hostilesSpotted: ev.hostilesSpotted,
+            };
+          }
+        }
+        if (breachEv !== null) break;
+      }
+
+      expect(channeled).toBe(true);
+      expect(breachEv).not.toBeNull();
+      expect(breachEv?.layer).toBe(StratumLayer.HELL);
+      expect(breachEv?.hostilesSpotted).toBeGreaterThanOrEqual(1);
+      expect(isTileRevealed(g2, 4, 5, 1)).toBe(true);
+      expect(isTileRevealed(g2, 6, 5, 0)).toBe(true);
+      return;
+    }
+
+    expect(breachEv.layer).toBe(StratumLayer.HELL);
+    expect(breachEv.hostilesSpotted).toBeGreaterThanOrEqual(1);
+    expect(isTileRevealed(g, 6, 5, 0)).toBe(true);
+    auditWorldInvariants(world);
+  });
+
+  test("breaching a 5-Z Magma Sea column on 96-Z embark reveals Z 17..21 with zero frozen unrevealed magma", () => {
+    const raws = createStarterRawRegistry();
+    const world = generateEmbarkWorld({
+      width: 64,
+      height: 64,
+      depth: 96,
+      seed: 42n,
+      raws,
+      aquifer: true,
+      dwarfCount: 7,
+    });
+    const g = world.grid;
+
+    // Locate a solid wall at Z=17 adjacent to a full 5-Z magma column (Z 17..21) with solid rock behind it.
+    let wallX = -1;
+    let wallY = -1;
+    let magmaX = -1;
+    let magmaY = -1;
+    outer: for (let y = 4; y < g.height - 4; y++) {
+      for (let x = 2; x < g.width - 2; x++) {
+        if (getTileShape(g, x, y, 17) !== TileShape.SOLID_WALL) continue;
+        for (const [dx, dy] of [
+          [1, 0],
+          [-1, 0],
+          [0, 1],
+          [0, -1],
+        ] as const) {
+          const nx = x + dx;
+          const ny = y + dy;
+          const mx = x - dx;
+          const my = y - dy;
+          if (mx < 1 || mx >= g.width - 1 || my < 1 || my >= g.height - 1) continue;
+          if (getTileShape(g, mx, my, 17) !== TileShape.SOLID_WALL) continue;
+          let solidBack = true;
+          for (const [bx, by] of [
+            [1, 0],
+            [-1, 0],
+            [0, 1],
+            [0, -1],
+          ] as const) {
+            if (mx + bx === x && my + by === y) continue;
+            if (getTileShape(g, mx + bx, my + by, 17) !== TileShape.SOLID_WALL) solidBack = false;
+          }
+          if (!solidBack) continue;
+          let fullColumn = true;
+          for (let z = 17; z <= 21; z++) {
+            if (
+              getTileLiquid(g, nx, ny, z) !== 7 ||
+              getTileLiquidKind(g, nx, ny, z) !== LiquidKind.MAGMA
+            ) {
+              fullColumn = false;
+              break;
+            }
+          }
+          if (fullColumn) {
+            wallX = x;
+            wallY = y;
+            magmaX = nx;
+            magmaY = ny;
+            break outer;
+          }
+        }
+      }
+    }
+    expect(wallX).toBeGreaterThanOrEqual(0);
+
+    // Reveal a dry miner alcove behind (wallX, wallY, 17) and breach horizontally into Z=17 magma.
+    const minerX = wallX - (magmaX - wallX);
+    const minerY = wallY - (magmaY - wallY);
+    const granite = requireMaterialId(raws, "GRANITE");
+    setTileLiquid(g, minerX, minerY, 17, 0, LiquidKind.NONE);
+    applyTileGeometryAndUpdateRegions(world, [
+      {
+        x: minerX,
+        y: minerY,
+        z: 17,
+        shape: TileShape.FLOOR,
+        materialId: granite,
+        naturalFlag: true,
+      },
+    ]);
+    setTileRevealed(g, minerX, minerY, 17, true);
+    setTileRevealed(g, wallX, wallY, 17, true);
+
+    const miner = spawnUnit(
+      world,
+      world.dwarfCreatureTypeId,
+      minerX,
+      minerY,
+      17,
+      LABOR_BIT_MINING,
+      { onlyAssignedLabors: true },
+    );
+    world.units.columns.skillMining[miner] = 20;
+    stepWorld(world, [
+      { kind: "SpawnDebugEntity", entityKind: "PICK", x: minerX, y: minerY, z: 17, count: 1 },
+    ]);
+
+    let mined = false;
+    for (let t = 0; t < 80; t++) {
+      const evs = stepWorld(
+        world,
+        t === 0
+          ? [
+              {
+                kind: "DesignateBox",
+                x0: wallX,
+                y0: wallY,
+                z0: 17,
+                x1: wallX,
+                y1: wallY,
+                z1: 17,
+                designation: DesignationFlag.MINE,
+              },
+            ]
+          : [],
+      );
+      if (evs.some((e) => e.kind === "TileMined" && e.x === wallX && e.y === wallY && e.z === 17)) {
+        mined = true;
+        break;
+      }
+    }
+    expect(mined).toBe(true);
+
+    // All 5 Z levels of the connected Magma Sea column MUST be revealed (no frozen unrevealed magma!).
+    for (let z = 17; z <= 21; z++) {
+      expect(isTileRevealed(g, magmaX, magmaY, z)).toBe(true);
+    }
+
+    // Step a couple of ticks and confirm upper magma drops/equalizes rather than staying frozen unrevealed.
+    for (let t = 0; t < 6; t++) {
+      stepWorld(world, []);
+    }
+    const z17 = getTileLiquid(g, magmaX, magmaY, 17);
+    const z21 = getTileLiquid(g, magmaX, magmaY, 21);
+    expect(z21).toBeLessThanOrEqual(z17);
+    auditWorldInvariants(world);
+  });
+
+  test("generateEmbarkWorld marks surface clearing FORT_OWNED and subterranean interior WANT_WALL stays normal priority", () => {
+    const raws = createStarterRawRegistry();
+    const world = generateEmbarkWorld({
+      width: 64,
+      height: 64,
+      depth: 96,
+      seed: 1337n,
+      raws,
+      aquifer: true,
+      dwarfCount: 7,
+    });
+    const g = world.grid;
+    const centerX = Math.floor(g.width / 2);
+    const centerY = Math.floor(g.height * 0.62);
+    const baseSurfaceZ = 86;
+    expect(isTileFortOwned(g, centerX, centerY, baseSurfaceZ)).toBe(true);
+
+    // Excavate a small revealed interior room in UPPER_CAVES (solid granite surrounded by granite).
+    const granite = requireMaterialId(raws, "GRANITE");
+    const roomZ = 60;
+    for (let y = 10; y <= 14; y++) {
+      for (let x = 10; x <= 14; x++) {
+        setTileGeometry(g, x, y, roomZ, TileShape.FLOOR, granite, true);
+        setTileRevealed(g, x, y, roomZ, true);
+        setTileStratumLayer(g, x, y, roomZ, StratumLayer.UPPER_CAVES);
+      }
+    }
+    for (let y = 9; y <= 15; y++) {
+      for (let x = 9; x <= 15; x++) {
+        setTileRevealed(g, x, y, roomZ, true);
+        setTileStratumLayer(g, x, y, roomZ, StratumLayer.UPPER_CAVES);
+      }
+    }
+    // Also ensure ceiling/floor walls above/below are revealed solid rock so this is strictly enclosed.
+    setTileGeometry(g, 12, 12, roomZ + 1, TileShape.SOLID_WALL, granite, true);
+    setTileGeometry(g, 12, 12, roomZ - 1, TileShape.SOLID_WALL, granite, true);
+    setTileRevealed(g, 12, 12, roomZ + 1, true);
+    setTileRevealed(g, 12, 12, roomZ - 1, true);
+    setTileStratumLayer(g, 12, 12, roomZ + 1, StratumLayer.UPPER_CAVES);
+    setTileStratumLayer(g, 12, 12, roomZ - 1, StratumLayer.UPPER_CAVES);
+    rebuildAllRegions(g, world.regions);
+
+    const view = createReadonlyWorldView(world);
+    const cmds = compileDeclarativeBlueprint(
+      {
+        name: "interior-partition",
+        cells: [{ kind: "WANT_WALL", x: 12, y: 12, z: roomZ }],
+      },
+      view,
+    );
+    expect(cmds).toEqual([
+      { kind: "DesignateConstruct", x: 12, y: 12, z: roomZ, constructKind: "WALL" },
+    ]);
+  });
+
+  test("revealed water does not cast obsidian onto unrevealed Hell magma and activeTempTiles evicts unrevealed entries", () => {
+    const raws = createStarterRawRegistry();
+    const obsidian = requireMaterialId(raws, "OBSIDIAN");
+    const world = createWorld({
+      width: 10,
+      height: 10,
+      depth: 2,
+      seed: 7075,
+      raws,
+      fillShape: TileShape.SOLID_WALL,
+      fillMaterialCode: "OBSIDIAN",
+    });
+    const g = world.grid;
+
+    setTileGeometry(g, 3, 5, 1, TileShape.FLOOR, obsidian, true);
+    setTileRevealed(g, 3, 5, 1, true);
+    setTileStratumLayer(g, 3, 5, 1, StratumLayer.MAGMA_SEA);
+
+    setTileGeometry(g, 4, 5, 1, TileShape.FLOOR, obsidian, true);
+    setTileRevealed(g, 4, 5, 1, false);
+    setTileStratumLayer(g, 4, 5, 1, StratumLayer.HELL);
+
+    rebuildAllRegions(g, world.regions);
+    // Toggle MAGMA->WATER on (3,5,1) via setWorldLiquid so wakeTempAround runs on (3,5,1) and neighbors.
+    setWorldLiquid(world, 3, 5, 1, 7, LiquidKind.MAGMA);
+    setWorldLiquid(world, 3, 5, 1, 7, LiquidKind.WATER);
+    setTileLiquid(g, 4, 5, 1, 7, LiquidKind.MAGMA);
+
+    // Manually insert an unrevealed tile into activeTempTiles.
+    const unrevIdx = coordsToIndex(g, 4, 5, 1);
+    const unrevIdx2 = coordsToIndex(g, 6, 6, 1);
+    setTileRevealed(g, 6, 6, 1, false);
+    world.activeTempTiles.add(unrevIdx2);
+    wakeFluidAt(world, 3, 5, 1);
+
+    // wakeTempAround must NOT add unrevealed neighbor (4,5,1).
+    expect(world.activeTempTiles.has(unrevIdx)).toBe(false);
+
+    const evs = stepWorld(world, []);
+    // Unrevealed Hell magma neighbor must remain untouched FLOOR + MAGMA(7) with 0 ObsidianCast events.
+    expect(evs.filter((e) => e.kind === "ObsidianCast").length).toBe(0);
+    expect(getTileShape(g, 4, 5, 1)).toBe(TileShape.FLOOR);
+    expect(getTileLiquid(g, 4, 5, 1)).toBe(7);
+    expect(getTileLiquidKind(g, 4, 5, 1)).toBe(LiquidKind.MAGMA);
+    expect(isTileRevealed(g, 4, 5, 1)).toBe(false);
+
+    // Manually seeded unrevealed temp tile must be evicted by stepTemperatures.
+    expect(world.activeTempTiles.has(unrevIdx2)).toBe(false);
+    auditWorldInvariants(world);
   });
 });

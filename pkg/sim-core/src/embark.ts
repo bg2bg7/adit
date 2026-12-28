@@ -13,6 +13,7 @@ import {
   SpatterFlag,
   StratumLayer,
   setTileAquifer,
+  setTileFortOwned,
   setTileGeometry,
   setTileLiquid,
   setTileRevealed,
@@ -516,6 +517,9 @@ function generateVerticalStackWorld(options: EmbarkOptions): WorldState {
         setTileGeometry(grid, x, y, z, shape, mat, true);
         setTileStratumLayer(grid, x, y, z, layer);
         setTileRevealed(grid, x, y, z, revealed);
+        if (z === surfaceZ && distCenter < 9) {
+          setTileFortOwned(grid, x, y, z, true);
+        }
         if (aqKind !== AquiferKind.NONE) {
           setTileAquifer(grid, x, y, z, aqKind);
         }
@@ -846,6 +850,14 @@ export function generateEmbarkWorld(options: EmbarkOptions): WorldState {
 
   // Ensure a flat starter ramp/clearing connecting surface to edge for raids & dwarves.
   applyTileGeometryAndUpdateRegions(world, changes);
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (Math.hypot(x - centerX, y - centerY) < 9) {
+        setTileFortOwned(world.grid, x, y, baseSurfaceZ, true);
+      }
+    }
+  }
 
   for (const w of waterTiles) {
     setTileLiquid(world.grid, w.x, w.y, w.z, 7);

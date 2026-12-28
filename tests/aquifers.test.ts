@@ -35,6 +35,7 @@ import {
   setTileAquifer,
   setTileRevealed,
   setWorldLiquid,
+  spawnUnit,
   stepWorld,
   TileFlag,
   TileShape,
@@ -527,6 +528,70 @@ describe("Phase 7 Slice 7.2: First-Class Light & Heavy Aquifers", () => {
       stepWorld(reloaded, []);
       auditWorldInvariants(reloaded);
       expect(hashWorld(reloaded)).toBe(hashWorld(h.world));
+    }
+  });
+
+  test("CHANNEL directly above LIGHT and HEAVY aquifer walls clears AquiferKind and activeAquiferTiles immediately", () => {
+    const raws = createStarterRawRegistry();
+    for (const aqKind of [AquiferKind.LIGHT, AquiferKind.HEAVY] as const) {
+      const h = loadDiorama({
+        raws,
+        seed: 290 + aqKind,
+        layers: [
+          ["#####", "#####", "#####", "#####", "#####"],
+          ["#####", "#####", "#####", "#####", "#####"],
+          ["#####", "#...#", "#...#", "#...#", "#####"],
+          ["#####", "#...#", "#...#", "#...#", "#####"],
+        ],
+      });
+      const g = h.world.grid;
+      // Set (2,2,1) below the floor at (2,2,2) to be a natural aquifer wall exposed laterally at (3,2,1).
+      setTileAquifer(g, 2, 2, 1, aqKind);
+      applyTileGeometryAndUpdateRegions(h.world, [
+        {
+          x: 3,
+          y: 2,
+          z: 1,
+          shape: TileShape.FLOOR,
+          materialId: requireMaterialId(raws, "GRANITE"),
+          naturalFlag: true,
+        },
+      ]);
+      wakeAdjacentAquifers(h.world, 3, 2, 1);
+      const aqIdx = coordsToIndex(g, 2, 2, 1);
+      expect(h.world.activeAquiferTiles.has(aqIdx)).toBe(true);
+
+      const miner = spawnUnit(h.world, h.world.dwarfCreatureTypeId, 1, 2, 2, LABOR_BIT_MINING, {
+        onlyAssignedLabors: true,
+      });
+      h.world.units.columns.skillMining[miner] = 20;
+      stepWorld(h.world, [
+        { kind: "SpawnDebugEntity", entityKind: "PICK", x: 1, y: 2, z: 2, count: 1 },
+      ]);
+      const channelCmd = {
+        kind: "DesignateBox" as const,
+        x0: 2,
+        y0: 2,
+        z0: 2,
+        x1: 2,
+        y1: 2,
+        z1: 2,
+        designation: DesignationFlag.CHANNEL,
+      };
+
+      let mined = false;
+      for (let t = 0; t < 80; t++) {
+        const evs = stepWorld(h.world, t === 0 ? [channelCmd] : []);
+        auditWorldInvariants(h.world);
+        if (evs.some((e) => e.kind === "TileMined" && e.x === 2 && e.y === 2 && e.z === 2)) {
+          mined = true;
+          expect(getTileShape(g, 2, 2, 1)).toBe(TileShape.RAMP_UP);
+          expect(getTileAquifer(g, 2, 2, 1)).toBe(AquiferKind.NONE);
+          expect(h.world.activeAquiferTiles.has(aqIdx)).toBe(false);
+          break;
+        }
+      }
+      expect(mined).toBe(true);
     }
   });
 });

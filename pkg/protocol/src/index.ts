@@ -2019,21 +2019,12 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
       return (((chunk.tileMeta[offset] ?? 0) >>> 1) & 0x03) as AquiferKind;
     },
     isTileAdjacentToActiveAquifer(x: number, y: number, z: number): boolean {
-      for (let dz = -1; dz <= 1; dz++) {
-        const nz = z + dz;
-        if (nz < 0 || nz >= depth) continue;
-        for (let dy = -1; dy <= 1; dy++) {
-          const ny = y + dy;
-          if (ny < 0 || ny >= height) continue;
-          for (let dx = -1; dx <= 1; dx++) {
-            if (dx === 0 && dy === 0 && dz === 0) continue;
-            if (dz !== 0 && (dx !== 0 || dy !== 0)) continue;
-            const nx = x + dx;
-            if (nx < 0 || nx >= width) continue;
-            if (world.activeAquiferTiles.has(toIdx(nx, ny, nz))) return true;
-          }
-        }
-      }
+      if (world.activeAquiferTiles.size === 0) return false;
+      if (x > 0 && world.activeAquiferTiles.has(toIdx(x - 1, y, z))) return true;
+      if (x + 1 < width && world.activeAquiferTiles.has(toIdx(x + 1, y, z))) return true;
+      if (y > 0 && world.activeAquiferTiles.has(toIdx(x, y - 1, z))) return true;
+      if (y + 1 < height && world.activeAquiferTiles.has(toIdx(x, y + 1, z))) return true;
+      if (z + 1 < depth && world.activeAquiferTiles.has(toIdx(x, y, z + 1))) return true;
       return false;
     },
     getTileStratumLayer(x: number, y: number, z: number): StratumLayer {

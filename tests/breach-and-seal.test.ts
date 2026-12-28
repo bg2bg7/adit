@@ -18,6 +18,7 @@ import {
   type Command,
   createDoubleBufferedSnapshot,
   createReadonlyWorldView,
+  decodeSnapshotCell,
   publishSnapshot,
   readSnapshot,
   type TickEvent,
@@ -34,6 +35,7 @@ import {
 } from "@adit/raws";
 import {
   AquiferKind,
+  applyTileGeometryAndUpdateRegions,
   auditWorldInvariants,
   computeReferenceRegionsBfs,
   coordsToIndex,
@@ -47,12 +49,15 @@ import {
   hashWorld,
   isTileRevealed,
   isUnitAlive,
+  LiquidKind,
   loadDiorama,
   type SimCommand,
   StratumLayer,
   serializeWorld,
   setTileAquifer,
   setTileFortOwned,
+  setTileLiquid,
+  setTilePrioritySeal,
   setTileRevealed,
   setTileStratumLayer,
   spawnUnit,
@@ -405,7 +410,10 @@ describe("Phase 7 Slice 7.4: Declarative Blueprints, Breach-and-Seal Loop & Clie
     let sawPrioritySealConstruct = false;
     let sawMidRunSaveParity = false;
     let sawSoldierSteppedBack = false;
+    let soldierPlacedAtWorkTile = false;
     const masonWorkTile = coordsToIndex(g, 6, 4, 0);
+    const breachTargetTile = coordsToIndex(g, 7, 4, 0);
+    const workDistToTarget = 1;
     let pendingPluginCmds: Command[] = [];
 
     for (let t = 0; t < 200; t++) {
@@ -413,8 +421,16 @@ describe("Phase 7 Slice 7.4: Declarative Blueprints, Breach-and-Seal Loop & Clie
       pendingPluginCmds = [];
       auditWorldInvariants(h2.world);
 
-      if (breachEvent !== null && sealedEvent === null) {
-        if (getU32(h2.world.units.columns.tileIndex, soldier1) !== masonWorkTile) {
+      if (soldierPlacedAtWorkTile && breachEvent !== null && sealedEvent === null) {
+        const sTile = getU32(h2.world.units.columns.tileIndex, soldier1);
+        const sx = sTile % g.width;
+        const sy = Math.floor(sTile / g.width) % g.height;
+        const distFromTarget = Math.abs(sx - 7) + Math.abs(sy - 4);
+        if (
+          sTile !== masonWorkTile &&
+          sTile !== breachTargetTile &&
+          distFromTarget > workDistToTarget
+        ) {
           sawSoldierSteppedBack = true;
         }
       }
@@ -467,6 +483,7 @@ describe("Phase 7 Slice 7.4: Declarative Blueprints, Breach-and-Seal Loop & Clie
           // to verify step-back yield when mason arrives!
           h2.world.units.columns.tileIndex[soldier1] = masonWorkTile;
           h2.world.units.paths.delete(soldier1);
+          soldierPlacedAtWorkTile = true;
         }
         if (ev.kind === "BreachSealed" && sealedEvent === null) {
           sealedEvent = ev;
@@ -644,7 +661,9 @@ describe("Phase 7 Slice 7.4: Declarative Blueprints, Breach-and-Seal Loop & Clie
     // Cursor inspection metadata strings:
     const inspShroud = inspectCursorTile(frame, 4, 1, raws);
     expect(inspShroud.summary).toContain("UNREVEALED");
-    expect(inspShroud.summary).toContain("STRATUM:HELL");
+    expect(inspShroud.summary).not.toContain("STRATUM:");
+    expect(inspShroud.summary).not.toContain("AQUIFER");
+    expect(inspShroud.summary).not.toContain("PRIORITY_SEAL");
     expect(inspShroud.summary).not.toContain("Unit #");
 
     const inspLight = inspectCursorTile(frame, 2, 2, raws);
@@ -732,5 +751,290 @@ describe("Phase 7 Slice 7.4: Declarative Blueprints, Breach-and-Seal Loop & Clie
     expect(yielded).toBe(true);
     expect(isUnitAlive(h.world, soldier)).toBe(true);
     auditWorldInvariants(h.world);
+  });
+
+  test("double-cave breach creates separate objectives so sealing Cave A keeps squad deployed for Cave B", () => {
+    const raws = createStarterRawRegistry();
+    const stalkerType = requireCreatureTypeId(raws, "CAVE_STALKER");
+    const granite = requireMaterialId(raws, "GRANITE");
+    const h2 = loadDiorama({
+      raws,
+      seed: 7451,
+      layers: [
+        [
+          "###########",
+          "#...#.#...#",
+          "#...#.#...#",
+          "#####.#####",
+          "#.........#",
+          "#.........#",
+          "###########",
+        ],
+      ],
+    });
+    const g2 = h2.world.grid;
+    // Set Cave A (x=1..3,y=1..2) & Cave B (x=7..9,y=1..2) unrevealed UPPER_CAVES; open corner walls at (4,2) & (6,2)
+    // and keep solid wall at (5,2,0) touching both caves when mined.
+    applyTileGeometryAndUpdateRegions(h2.world, [
+      { x: 4, y: 2, z: 0, shape: TileShape.FLOOR, materialId: granite, naturalFlag: true },
+      { x: 6, y: 2, z: 0, shape: TileShape.FLOOR, materialId: granite, naturalFlag: true },
+      { x: 5, y: 2, z: 0, shape: TileShape.SOLID_WALL, materialId: granite, naturalFlag: true },
+      { x: 5, y: 1, z: 0, shape: TileShape.SOLID_WALL, materialId: granite, naturalFlag: true },
+      { x: 5, y: 3, z: 0, shape: TileShape.FLOOR, materialId: granite, naturalFlag: true },
+    ]);
+    for (let y = 1; y <= 2; y++) {
+      for (let x = 1; x <= 4; x++) {
+        setTileRevealed(g2, x, y, 0, false);
+        setTileStratumLayer(g2, x, y, 0, StratumLayer.UPPER_CAVES);
+      }
+      for (let x = 6; x <= 9; x++) {
+        setTileRevealed(g2, x, y, 0, false);
+        setTileStratumLayer(g2, x, y, 0, StratumLayer.UPPER_CAVES);
+      }
+    }
+    setTileRevealed(g2, 5, 2, 0, true);
+
+    spawnUnit(h2.world, stalkerType, 2, 1, 0);
+    spawnUnit(h2.world, stalkerType, 8, 1, 0);
+    const miner = spawnUnit(h2.world, h2.world.dwarfCreatureTypeId, 5, 3, 0, LABOR_BIT_MINING, {
+      onlyAssignedLabors: true,
+    });
+    const soldier = spawnUnit(h2.world, h2.world.dwarfCreatureTypeId, 4, 4, 0, LABOR_BIT_COMBAT, {
+      onlyAssignedLabors: true,
+    });
+    h2.world.units.columns.skillMining[miner] = 20;
+    h2.dispatch({ kind: "SpawnDebugEntity", entityKind: "PICK", x: 5, y: 3, z: 0, count: 1 });
+    h2.dispatch({ kind: "CreateSquad", name: "Double Breach Guard" });
+    h2.runTicks(1);
+    const squad = [...h2.world.squads.entries.values()][0];
+    if (squad === undefined) throw new Error("Missing squad");
+    h2.dispatch({ kind: "AssignSquadMember", squadId: squad.id, unitId: soldier });
+    h2.dispatch({
+      kind: "DesignateBox",
+      x0: 5,
+      y0: 2,
+      z0: 0,
+      x1: 5,
+      y1: 2,
+      z1: 0,
+      designation: DesignationFlag.MINE,
+    });
+
+    let breached = false;
+    for (let t = 0; t < 80; t++) {
+      const evs = stepWorld(h2.world, t === 0 ? [] : []);
+      if (t === 0) {
+        h2.runTicks(1);
+        continue;
+      }
+      auditWorldInvariants(h2.world);
+      if (evs.some((e) => e.kind === "CavernBreached")) {
+        breached = true;
+        break;
+      }
+    }
+    expect(breached).toBe(true);
+    expect(squad.schedule).toBe("KILL");
+    const activeAfterBreach = [...h2.world.tactical.breachObjectives.values()].filter(
+      (b) => b.active,
+    );
+    expect(activeAfterBreach.length).toBe(2);
+
+    // Seal ONLY Cave A at (4,2,0), leaving Cave B (and its live hostile!) connected to fort!
+    applyTileGeometryAndUpdateRegions(h2.world, [
+      { x: 4, y: 2, z: 0, shape: TileShape.SOLID_WALL, materialId: granite, naturalFlag: false },
+    ]);
+    stepWorld(h2.world, []);
+    auditWorldInvariants(h2.world);
+
+    const activeAfterCaveA = [...h2.world.tactical.breachObjectives.values()].filter(
+      (b) => b.active,
+    );
+    expect(activeAfterCaveA.length).toBe(1);
+    expect(squad.schedule).toBe("KILL");
+
+    // Now seal Cave B at (6,2,0) -> final BreachSealed emits and squad stands down to OFF_DUTY!
+    applyTileGeometryAndUpdateRegions(h2.world, [
+      { x: 6, y: 2, z: 0, shape: TileShape.SOLID_WALL, materialId: granite, naturalFlag: false },
+    ]);
+    const finalEvs = stepWorld(h2.world, []);
+    expect(finalEvs.some((e) => e.kind === "BreachSealed")).toBe(true);
+    expect([...h2.world.tactical.breachObjectives.values()].filter((b) => b.active).length).toBe(0);
+    expect(squad.schedule).toBe("OFF_DUTY");
+    auditWorldInvariants(h2.world);
+  });
+
+  test("fortSeedTile === breachTile fallback seals cleanly when breachTile is walled off", () => {
+    const raws = createStarterRawRegistry();
+    const granite = requireMaterialId(raws, "GRANITE");
+    const h = loadDiorama({
+      raws,
+      seed: 7455,
+      layers: [["#####", "#...#", "#...#", "#...#", "#####"]],
+    });
+    const g = h.world.grid;
+    const breachTile = asTileIndex(coordsToIndex(g, 2, 2, 0));
+    const wildTile = asTileIndex(coordsToIndex(g, 3, 2, 0));
+    const reg = getTileRegion(h.world.regions, breachTile);
+    h.world.tactical.nextBreachId = 2;
+    h.world.tactical.breachObjectives.set(1, {
+      id: 1,
+      tile: breachTile,
+      layer: StratumLayer.UPPER_CAVES,
+      fortRegionId: reg,
+      fortSeedTile: breachTile,
+      wildSeedTile: wildTile,
+      squadId: null,
+      active: true,
+    });
+
+    applyTileGeometryAndUpdateRegions(h.world, [
+      { x: 2, y: 2, z: 0, shape: TileShape.SOLID_WALL, materialId: granite, naturalFlag: false },
+    ]);
+    const evs = stepWorld(h.world, []);
+    expect(evs.some((e) => e.kind === "BreachSealed" && e.breachId === 1)).toBe(true);
+    expect(h.world.tactical.breachObjectives.get(1)?.active).toBe(false);
+    auditWorldInvariants(h.world);
+  });
+
+  test("walling over wildSeedTile on a 2-tile breach does not prematurely emit BreachSealed", () => {
+    const raws = createStarterRawRegistry();
+    const granite = requireMaterialId(raws, "GRANITE");
+    const h = loadDiorama({
+      raws,
+      seed: 7458,
+      layers: [["########", "#..#...#", "#..#...#", "#..#...#", "########"]],
+    });
+    const g = h.world.grid;
+    // Open a 2-tile doorway at (3,1,0) and (3,2,0).
+    applyTileGeometryAndUpdateRegions(h.world, [
+      { x: 3, y: 1, z: 0, shape: TileShape.FLOOR, materialId: granite, naturalFlag: false },
+      { x: 3, y: 2, z: 0, shape: TileShape.FLOOR, materialId: granite, naturalFlag: false },
+    ]);
+    for (let y = 1; y <= 3; y++) {
+      for (let x = 4; x <= 6; x++) {
+        setTileFortOwned(g, x, y, 0, false);
+      }
+      for (let x = 1; x <= 2; x++) {
+        setTileFortOwned(g, x, y, 0, true);
+      }
+    }
+    const fortTile = asTileIndex(coordsToIndex(g, 1, 2, 0));
+    const breachTile = asTileIndex(coordsToIndex(g, 3, 1, 0));
+    const doorwayWildTile = asTileIndex(coordsToIndex(g, 4, 1, 0));
+    const reg = getTileRegion(h.world.regions, fortTile);
+    h.world.tactical.nextBreachId = 2;
+    h.world.tactical.breachObjectives.set(1, {
+      id: 1,
+      tile: breachTile,
+      layer: StratumLayer.UPPER_CAVES,
+      fortRegionId: reg,
+      fortSeedTile: fortTile,
+      wildSeedTile: doorwayWildTile,
+      squadId: null,
+      active: true,
+    });
+
+    // Wall over ONLY wildSeedTile (4,1,0) while (4,2,0) & (3,2,0) keep the cave connected to the fort!
+    applyTileGeometryAndUpdateRegions(h.world, [
+      { x: 4, y: 1, z: 0, shape: TileShape.SOLID_WALL, materialId: granite, naturalFlag: false },
+    ]);
+    const evs = stepWorld(h.world, []);
+    expect(evs.some((e) => e.kind === "BreachSealed")).toBe(false);
+    expect(h.world.tactical.breachObjectives.get(1)?.active).toBe(true);
+    auditWorldInvariants(h.world);
+  });
+
+  test("fog-of-war masks raw snapshot cells, meta.units, Z-Watch PiP, LOOK tethers, and inspectCursorTile", () => {
+    const raws = createStarterRawRegistry();
+    const demonType = requireCreatureTypeId(raws, "HELL_DEMON");
+    const tileset = createTilesetManager(ASSETS_DIR).current;
+
+    const makeWorld = (withDemonAndMagma: boolean) => {
+      const h = loadDiorama({
+        raws,
+        seed: 7460,
+        layers: [["########", "#......#", "#......#", "#......#", "########"]],
+      });
+      const g = h.world.grid;
+      setTileRevealed(g, 4, 2, 0, false);
+      setTileAquifer(g, 4, 2, 0, AquiferKind.HEAVY);
+      setTilePrioritySeal(g, 4, 2, 0, true);
+      setTileStratumLayer(g, 4, 2, 0, StratumLayer.HELL);
+      if (withDemonAndMagma) {
+        setTileLiquid(g, 4, 2, 0, 7, LiquidKind.MAGMA);
+        spawnUnit(h.world, demonType, 4, 2, 0);
+      }
+      return h.world;
+    };
+
+    const wEmpty = makeWorld(false);
+    const wHidden = makeWorld(true);
+    const snapBuf = createDoubleBufferedSnapshot(8, 5);
+    const ui = createClientUiState(0);
+    ui.mode = "LOOK";
+    ui.cursorX = 4;
+    ui.cursorY = 2;
+
+    publishSnapshot(snapBuf, createReadonlyWorldView(wEmpty), {
+      camX: 0,
+      camY: 0,
+      camZ: 0,
+      paused: false,
+      zWatches: [{ x: 0, y: 0, z: 0 }],
+    });
+    const frameEmpty = readSnapshot(snapBuf);
+    const geomEmpty = buildFrameGeometry(frameEmpty, ui, tileset, raws);
+
+    publishSnapshot(snapBuf, createReadonlyWorldView(wHidden), {
+      camX: 0,
+      camY: 0,
+      camZ: 0,
+      paused: false,
+      zWatches: [{ x: 0, y: 0, z: 0 }],
+    });
+    const frameHidden = readSnapshot(snapBuf);
+    const geomHidden = buildFrameGeometry(frameHidden, ui, tileset, raws);
+
+    // Raw cell words 0..6 must be zeroed for unrevealed tile (4,2,0).
+    const base = (2 * 8 + 4) * 8;
+    for (let w = 0; w < 7; w++) {
+      expect(frameHidden.cells[base + w]).toBe(0);
+    }
+    const cell = decodeSnapshotCell(frameHidden, 4, 2);
+    expect(cell.tileMeta & 0x01).toBe(0);
+    expect(cell.shape).toBe(0);
+    expect(cell.liquidDepth).toBe(0);
+    expect(cell.topUnitId).toBe(0);
+
+    // meta.units and unitCount must exclude unrevealed HELL_DEMON.
+    expect(frameHidden.meta.unitCount).toBe(0);
+    expect(frameHidden.meta.units.length).toBe(0);
+
+    // Z-Watch PiP must zero out unrevealed cell (4,2,0) and produce byte-identical UI buffers.
+    const zwIdx = (2 * 20 + 4) * 2;
+    expect(frameHidden.zWatchCells[0]?.[zwIdx]).toBe(0);
+    expect(frameHidden.zWatchCells[0]?.[zwIdx + 1]).toBe(0);
+    expect(geomHidden.uiVertexCount).toBe(geomEmpty.uiVertexCount);
+    expect(geomHidden.uiColors.subarray(0, geomHidden.uiVertexCount * 4)).toEqual(
+      geomEmpty.uiColors.subarray(0, geomEmpty.uiVertexCount * 4),
+    );
+    expect(geomHidden.uiUvs.subarray(0, geomHidden.uiVertexCount * 2)).toEqual(
+      geomEmpty.uiUvs.subarray(0, geomEmpty.uiVertexCount * 2),
+    );
+    // Main map + LOOK tether must also be byte-identical with/without hidden HELL_DEMON + MAGMA.
+    expect(geomHidden.mapVertexCount).toBe(geomEmpty.mapVertexCount);
+    expect(geomHidden.mapColors.subarray(0, geomHidden.mapVertexCount * 4)).toEqual(
+      geomEmpty.mapColors.subarray(0, geomEmpty.mapVertexCount * 4),
+    );
+
+    // inspectCursorTile must not leak AQUIFER, PRIORITY_SEAL, STRATUM, or Unit info.
+    const insp = inspectCursorTile(frameHidden, 4, 2, raws);
+    expect(insp.summary).toContain("UNREVEALED");
+    expect(insp.summary).not.toContain("AQUIFER");
+    expect(insp.summary).not.toContain("PRIORITY_SEAL");
+    expect(insp.summary).not.toContain("STRATUM:");
+    expect(insp.summary).not.toContain("Unit #");
+    expect(insp.summary).not.toContain("L:");
   });
 });

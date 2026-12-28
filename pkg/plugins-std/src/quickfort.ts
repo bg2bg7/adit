@@ -256,8 +256,18 @@ function shouldTagWallPrioritySeal(
   y: number,
   z: number,
   wildRegions: ReadonlySet<number>,
+  breachTiles: ReadonlySet<number>,
+  hostileTiles: ReadonlySet<number>,
+  hostileRegions: ReadonlySet<number>,
 ): boolean {
   if (view.isTileAdjacentToActiveAquifer(x, y, z)) return true;
+
+  const selfShape = view.getTileShape(x, y, z);
+  const selfRegion = view.getTileRegion(x, y, z);
+  const w = view.width;
+  const wh = view.width * view.height;
+  let firstNeighborRegion = 0;
+  let hasDistinctUnownedRegionPair = false;
 
   for (let dz = -1; dz <= 1; dz++) {
     const nz = z + dz;
@@ -270,18 +280,64 @@ function shouldTagWallPrioritySeal(
         if (dz !== 0 && (dx !== 0 || dy !== 0)) continue;
         const nx = x + dx;
         if (nx < 0 || nx >= view.width) continue;
-        if (view.getTileAquifer(nx, ny, nz) !== 0) return true;
+
+        const nIdx = nx + ny * w + nz * wh;
         const nShape = view.getTileShape(nx, ny, nz);
+        const nRevealed = view.isTileRevealed(nx, ny, nz);
+
+        // (a) Eligible unsmoothed revealed natural aquifer solid wall (skip SMOOTHED LIGHT aquifers).
+        const aq = view.getTileAquifer(nx, ny, nz);
+        if (aq !== 0 && nRevealed && nShape === 1 && dz >= 0) {
+          const nFlags = view.getTileFlags(nx, ny, nz);
+          const isNatural = (nFlags & 0x02) !== 0; // TileFlag.NATURAL
+          const isSmoothed = (nFlags & 0x04) !== 0; // TileFlag.SMOOTHED
+          if (isNatural && !(aq === 1 && isSmoothed)) {
+            return true;
+          }
+        }
+
+        // (c) Active BreachObjective anchor tile.
+        if (breachTiles.has(nIdx)) return true;
+
         if (nShape === 1) continue; // SOLID_WALL (non-aquifer)
-        if (!view.isTileRevealed(nx, ny, nz)) return true;
-        const nOwned = view.isTileFortOwned(nx, ny, nz);
-        if (!nOwned && view.getTileStratumLayer(nx, ny, nz) !== 0) return true;
+
+        // (b) Unrevealed non-wall cavity/tile.
+        if (!nRevealed) return true;
+
+        // Cross-Z solid floor/wall slabs do not connect walkable regions unless open/stair/ramp.
+        if (dz !== 0) {
+          const verticallyConnected =
+            selfShape === 0 ||
+            nShape === 0 ||
+            (dz === 1 && (selfShape === 3 || selfShape === 4 || selfShape === 6)) ||
+            (dz === -1 && (selfShape === 5 || selfShape === 6));
+          if (!verticallyConnected) continue;
+        }
+
         const nRegion = view.getTileRegion(nx, ny, nz);
-        if (nRegion !== 0 && !nOwned && wildRegions.has(nRegion)) return true;
+        // (c) Active BreachObjective wild region.
+        if (nRegion !== 0 && wildRegions.has(nRegion)) return true;
+
+        // (d) Exposed hostile unit's tile or region.
+        if (hostileTiles.has(nIdx) || (nRegion !== 0 && hostileRegions.has(nRegion))) return true;
+
+        // (e) Walkable neighbor in a different non-owned wild region.
+        if (nRegion !== 0) {
+          const nOwned = view.isTileFortOwned(nx, ny, nz);
+          if (selfRegion !== 0) {
+            if (!nOwned && nRegion !== selfRegion) return true;
+          } else {
+            if (firstNeighborRegion === 0) {
+              firstNeighborRegion = nRegion;
+            } else if (nRegion !== firstNeighborRegion) {
+              if (!nOwned) hasDistinctUnownedRegionPair = true;
+            }
+          }
+        }
       }
     }
   }
-  return false;
+  return hasDistinctUnownedRegionPair;
 }
 
 /**
@@ -294,15 +350,31 @@ export function compileDeclarativeBlueprint(
 ): Command[] {
   const out: Command[] = [];
   const wildRegions = new Set<number>();
+  const breachTiles = new Set<number>();
+  const hostileTiles = new Set<number>();
+  const hostileRegions = new Set<number>();
+  const w = view.width;
+  const wh = view.width * view.height;
+
   for (const breach of view.listBreachObjectives()) {
     if (!breach.active) continue;
+    breachTiles.add(breach.tile);
     const wx = breach.wildSeedTile % view.width;
     const wy = Math.floor(breach.wildSeedTile / view.width) % view.height;
-    const wz = Math.floor(breach.wildSeedTile / (view.width * view.height));
+    const wz = Math.floor(breach.wildSeedTile / wh);
     if (inViewBounds(view, wx, wy, wz)) {
       const rid = view.getTileRegion(wx, wy, wz);
       if (rid !== 0) wildRegions.add(rid);
     }
+  }
+
+  for (const u of view.listUnits()) {
+    if (u.faction !== 1) continue; // UnitFaction.HOSTILE
+    if (!inViewBounds(view, u.x, u.y, u.z)) continue;
+    if (!view.isTileRevealed(u.x, u.y, u.z)) continue;
+    hostileTiles.add(u.x + u.y * w + u.z * wh);
+    const uReg = view.getTileRegion(u.x, u.y, u.z);
+    if (uReg !== 0) hostileRegions.add(uReg);
   }
 
   for (const cell of blueprint.cells) {
@@ -336,7 +408,16 @@ export function compileDeclarativeBlueprint(
       }
     } else if (kind === "WANT_WALL") {
       if (shape === 1) continue; // Already SOLID_WALL
-      const prioritySeal = shouldTagWallPrioritySeal(view, x, y, z, wildRegions);
+      const prioritySeal = shouldTagWallPrioritySeal(
+        view,
+        x,
+        y,
+        z,
+        wildRegions,
+        breachTiles,
+        hostileTiles,
+        hostileRegions,
+      );
       if (plan?.kind === "WALL" && plan.prioritySeal === prioritySeal) continue;
       out.push({
         kind: "DesignateConstruct",

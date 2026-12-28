@@ -125,14 +125,14 @@ export function wakeFluidAt(world: WorldState, x: number, y: number, z: number):
 
 export function wakeTempAround(world: WorldState, x: number, y: number, z: number): void {
   const { grid, activeTempTiles } = world;
-  if (inBounds(grid, x, y, z)) {
+  if (inBounds(grid, x, y, z) && isTileRevealed(grid, x, y, z)) {
     activeTempTiles.add(coordsToIndex(grid, x, y, z));
   }
   for (const [dx, dy, dz] of DIRS_6) {
     const nx = x + dx;
     const ny = y + dy;
     const nz = z + dz;
-    if (inBounds(grid, nx, ny, nz)) {
+    if (inBounds(grid, nx, ny, nz) && isTileRevealed(grid, nx, ny, nz)) {
       activeTempTiles.add(coordsToIndex(grid, nx, ny, nz));
     }
   }
@@ -415,6 +415,7 @@ function tryObsidianContact(
     const ny = y + dy;
     const nz = z + dz;
     if (!inBounds(world.grid, nx, ny, nz)) continue;
+    if (!isTileRevealed(world.grid, nx, ny, nz)) continue;
     if (getTileLiquid(world.grid, nx, ny, nz) === 0) continue;
     if (getTileLiquidKind(world.grid, nx, ny, nz) !== opposite) continue;
     if (kind === LiquidKind.MAGMA) {
@@ -439,6 +440,7 @@ function tryUBendPressureTransfer(
   const visited = new Set<TileIndex>();
   const trySeed = (nx: number, ny: number, nz: number): void => {
     if (!inBounds(world.grid, nx, ny, nz)) return;
+    if (!isTileRevealed(world.grid, nx, ny, nz)) return;
     if (
       getTileLiquidKind(world.grid, nx, ny, nz) === LiquidKind.WATER &&
       getTileLiquid(world.grid, nx, ny, nz) === 7
@@ -485,6 +487,7 @@ function tryUBendPressureTransfer(
 
     for (const [nx, ny, nz] of neighbors) {
       if (!inBounds(world.grid, nx, ny, nz)) continue;
+      if (!isTileRevealed(world.grid, nx, ny, nz)) continue;
       if (!canTileHoldFluid(world, nx, ny, nz)) continue;
       const nIdx = coordsToIndex(world.grid, nx, ny, nz);
       if (nIdx === srcIdx) continue;
@@ -641,7 +644,7 @@ export function stepFluids(world: WorldState, events: SimEvent[], callbacks: Flu
           }
 
           // 2. Vertical gravity drop.
-          if (canDrainDown(world, x, y, z)) {
+          if (canDrainDown(world, x, y, z) && isTileRevealed(grid, x, y, z - 1)) {
             const belowDepth = getTileLiquid(grid, x, y, z - 1);
             const belowKind = getTileLiquidKind(grid, x, y, z - 1);
             if (belowDepth > 0 && belowKind !== kind) {
@@ -667,7 +670,7 @@ export function stepFluids(world: WorldState, events: SimEvent[], callbacks: Flu
             for (const [dx, dy] of CARDINAL_DIRS) {
               const nx = x + dx;
               const ny = y + dy;
-              if (!canTileHoldFluid(world, nx, ny, z)) continue;
+              if (!canTileHoldFluid(world, nx, ny, z) || !isTileRevealed(grid, nx, ny, z)) continue;
               const nd = getTileLiquid(grid, nx, ny, z);
               if (depth - nd >= 2 || (depth === 1 && nd === 0 && canDrainDown(world, nx, ny, z))) {
                 canSpreadLater = true;
@@ -688,7 +691,7 @@ export function stepFluids(world: WorldState, events: SimEvent[], callbacks: Flu
             for (const [dx, dy] of CARDINAL_DIRS) {
               const nx = x + dx;
               const ny = y + dy;
-              if (!canTileHoldFluid(world, nx, ny, z)) continue;
+              if (!canTileHoldFluid(world, nx, ny, z) || !isTileRevealed(grid, nx, ny, z)) continue;
               const nKind = getTileLiquidKind(grid, nx, ny, z);
               const nDepth = getTileLiquid(grid, nx, ny, z);
               if (nDepth > 0 && nKind !== kind) {
@@ -754,7 +757,10 @@ export function stepTemperatures(
   const tiles = [...world.activeTempTiles].sort((a, b) => a - b);
 
   for (const tileIdx of tiles) {
-    if (!isTileRevealedAt(grid, tileIdx)) continue;
+    if (!isTileRevealedAt(grid, tileIdx)) {
+      world.activeTempTiles.delete(tileIdx);
+      continue;
+    }
     if (
       getTileStratumLayerAt(grid, tileIdx) === StratumLayer.HELL &&
       world.tickDiagnostics !== undefined

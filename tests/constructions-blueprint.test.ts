@@ -1,21 +1,26 @@
 import { describe, expect, test } from "bun:test";
+import { compileDeclarativeBlueprint } from "@adit/plugins-std";
 import { createReadonlyWorldView, validateCommand } from "@adit/protocol";
 import {
   asRegionId,
   createStarterRawRegistry,
   LABOR_BIT_MASONRY,
   LABOR_BIT_MINING,
+  NO_BUILDING,
   NO_JOB,
   NO_REGION,
   requireItemTypeId,
   requireMaterialId,
 } from "@adit/raws";
 import {
+  AquiferKind,
+  applyTileGeometryAndUpdateRegions,
   auditWorldInvariants,
   computeReferenceRegionsBfs,
   coordsToIndex,
   DesignationFlag,
   deserializeWorld,
+  getBuildingAtTile,
   getFreeItemsInRegion,
   getItemLocationKind,
   getItemsOnTile,
@@ -33,10 +38,18 @@ import {
   isUnitAlive,
   JobKind,
   JobStep,
+  LiquidKind,
   LocationKind,
   loadDiorama,
   ResourceKind,
+  StratumLayer,
   serializeWorld,
+  setTileAquifer,
+  setTileFlagsAt,
+  setTileRevealed,
+  setTileStratumLayer,
+  spawnOrMergeItemOnTile,
+  spawnUnit,
   stepWorld,
   TileFlag,
   TileShape,
@@ -748,5 +761,181 @@ describe("Phase 7 Slice 7.1: Terrain constructions & PRIORITY_SEAL", () => {
     assertRegionsMatchOracle(restored);
     // Keep unused imports clean (asRegionId verified in typecheck).
     expect(asRegionId(0)).toBe(NO_REGION);
+  });
+
+  test("CONSTRUCT_TERRAIN rejects overwriting live DOOR_BUILDING, CARPENTER, FLOODGATE, LEVER, and DRAWBRIDGE and invariant rejects walled buildings", () => {
+    const raws = createStarterRawRegistry();
+    const cases: { code: string; kind: "WALL" | "FLOOR"; openSpace?: boolean }[] = [
+      { code: "DOOR_BUILDING", kind: "WALL" },
+      { code: "CARPENTER", kind: "WALL" },
+      { code: "FLOODGATE", kind: "WALL" },
+      { code: "LEVER", kind: "WALL" },
+      { code: "DRAWBRIDGE", kind: "WALL" },
+      { code: "DRAWBRIDGE", kind: "FLOOR", openSpace: true },
+    ];
+
+    for (let i = 0; i < cases.length; i++) {
+      const c = cases[i];
+      if (c === undefined) continue;
+      const h = loadDiorama({
+        raws,
+        seed: 7180 + i,
+        layers: [
+          c.openSpace
+            ? [
+                "#########",
+                "#..._...#",
+                "#.......#",
+                "#.......#",
+                "#.......#",
+                "#.......#",
+                "#########",
+              ]
+            : [
+                "#########",
+                "#.......#",
+                "#.......#",
+                "#.......#",
+                "#.......#",
+                "#.......#",
+                "#########",
+              ],
+        ],
+      });
+      const g = h.world.grid;
+      const bx = 4;
+      const by = 1;
+      const bTile = coordsToIndex(g, bx, by, 0);
+      const worker = spawnUnit(h.world, h.world.dwarfCreatureTypeId, 1, 2, 0, LABOR_BIT_MASONRY);
+      h.world.units.columns.laborMask[worker] = 0xffffffff;
+      h.world.units.columns.onlyAssignedLabors[worker] = 0;
+      const blockType = requireItemTypeId(raws, "BLOCK");
+      const mechType = requireItemTypeId(raws, "MECHANISM");
+      const logType = requireItemTypeId(raws, "LOG");
+      const doorType = requireItemTypeId(raws, "DOOR");
+      const granite = requireMaterialId(raws, "GRANITE");
+      const oak = requireMaterialId(raws, "OAK_WOOD");
+      spawnOrMergeItemOnTile(h.world, blockType, granite, 4, 2, 2, 0);
+      spawnOrMergeItemOnTile(h.world, logType, oak, 4, 2, 3, 0);
+      spawnOrMergeItemOnTile(h.world, mechType, granite, 1, 1, 3, 0);
+      spawnOrMergeItemOnTile(h.world, doorType, oak, 1, 2, 4, 0);
+
+      stepWorld(h.world, [{ kind: "PlaceBuilding", workshopCode: c.code, x: bx, y: by, z: 0 }]);
+      const bId = getBuildingAtTile(h.world.buildings, bTile);
+      expect(bId).not.toBe(NO_BUILDING);
+
+      for (let t = 0; t < 160; t++) {
+        stepWorld(h.world, []);
+        if (getU8(h.world.buildings.columns.status, bId) === 4) break;
+      }
+      expect(getU8(h.world.buildings.columns.status, bId)).toBe(4); // BuildingStatus.COMPLETE
+
+      // Attempting to construct WALL/FLOOR over the live building must be rejected cleanly.
+      stepWorld(h.world, [
+        {
+          kind: "DesignateConstruct",
+          x: bx,
+          y: by,
+          z: 0,
+          constructKind: c.kind,
+          prioritySeal: true,
+        },
+      ]);
+      for (let t = 0; t < 40; t++) {
+        stepWorld(h.world, []);
+        auditWorldInvariants(h.world);
+      }
+      expect(h.world.constructions.has(bTile)).toBe(false);
+      expect(getTileShape(g, bx, by, 0)).not.toBe(TileShape.SOLID_WALL);
+      if (c.openSpace) {
+        expect(getTileShape(g, bx, by, 0)).toBe(TileShape.OPEN_SPACE);
+      }
+      expect(getBuildingAtTile(h.world.buildings, bTile)).toBe(bId);
+    }
+
+    // Verify auditWorldInvariants explicitly rejects a live building forced into a SOLID_WALL.
+    const hInv = loadDiorama({
+      raws,
+      seed: 7189,
+      layers: [["#####", "#...#", "#...#", "#...#", "#####"]],
+    });
+    const oak = requireMaterialId(raws, "OAK_WOOD");
+    spawnOrMergeItemOnTile(hInv.world, requireItemTypeId(raws, "DOOR"), oak, 1, 1, 1, 0);
+    stepWorld(hInv.world, [
+      { kind: "PlaceBuilding", workshopCode: "DOOR_BUILDING", x: 2, y: 2, z: 0 },
+    ]);
+    const invTile = coordsToIndex(hInv.world.grid, 2, 2, 0);
+    expect(getBuildingAtTile(hInv.world.buildings, invTile)).not.toBe(NO_BUILDING);
+    applyTileGeometryAndUpdateRegions(hInv.world, [
+      {
+        x: 2,
+        y: 2,
+        z: 0,
+        shape: TileShape.SOLID_WALL,
+        materialId: requireMaterialId(raws, "GRANITE"),
+        naturalFlag: false,
+      },
+    ]);
+    expect(() => auditWorldInvariants(hInv.world)).toThrow(/SOLID_WALL/i);
+  });
+
+  test("CONSTRUCT_TERRAIN WALL removes any fluidEndpoints entry on the walled tile", () => {
+    const raws = createStarterRawRegistry();
+    const h = loadDiorama({
+      raws,
+      seed: 7190,
+      layers: [["#####", "#...#", "#...#", "#...#", "#####"]],
+    });
+    const g = h.world.grid;
+    const tIdx = coordsToIndex(g, 3, 2, 0);
+    h.world.fluidEndpoints.set(tIdx, { kind: LiquidKind.WATER, mode: "SOURCE" });
+    spawnUnit(h.world, h.world.dwarfCreatureTypeId, 1, 2, 0, LABOR_BIT_MASONRY, {
+      onlyAssignedLabors: true,
+    });
+    spawnOrMergeItemOnTile(
+      h.world,
+      requireItemTypeId(raws, "BLOCK"),
+      requireMaterialId(raws, "GRANITE"),
+      2,
+      1,
+      1,
+      0,
+    );
+
+    stepWorld(h.world, [
+      { kind: "DesignateConstruct", x: 3, y: 2, z: 0, constructKind: "WALL", prioritySeal: true },
+    ]);
+    for (let t = 0; t < 60; t++) {
+      stepWorld(h.world, []);
+      auditWorldInvariants(h.world);
+      if (getTileShape(g, 3, 2, 0) === TileShape.SOLID_WALL) break;
+    }
+    expect(getTileShape(g, 3, 2, 0)).toBe(TileShape.SOLID_WALL);
+    expect(h.world.fluidEndpoints.has(tIdx)).toBe(false);
+  });
+
+  test("compileDeclarativeBlueprint does not tag prioritySeal next to a SMOOTHED dormant LIGHT aquifer wall", () => {
+    const raws = createStarterRawRegistry();
+    const h = loadDiorama({
+      raws,
+      seed: 7195,
+      layers: [["#####", "#...#", "#...#", "#...#", "#####"]],
+    });
+    const g = h.world.grid;
+    const aqIdx = coordsToIndex(g, 1, 2, 0);
+    setTileAquifer(g, 1, 2, 0, AquiferKind.LIGHT);
+    setTileRevealed(g, 1, 2, 0, true);
+    setTileStratumLayer(g, 1, 2, 0, StratumLayer.AQUIFER);
+    setTileFlagsAt(g, aqIdx, getTileFlags(g, 1, 2, 0) | TileFlag.NATURAL | TileFlag.SMOOTHED);
+
+    const view = createReadonlyWorldView(h.world);
+    const cmds = compileDeclarativeBlueprint(
+      {
+        name: "smoothed-light-test",
+        cells: [{ kind: "WANT_WALL", x: 2, y: 2, z: 0 }],
+      },
+      view,
+    );
+    expect(cmds).toEqual([{ kind: "DesignateConstruct", x: 2, y: 2, z: 0, constructKind: "WALL" }]);
   });
 });

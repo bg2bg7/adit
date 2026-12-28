@@ -34,7 +34,7 @@ import {
   type DesignationFlag,
   getTileDesignationAt,
   type LiquidKind,
-  type StratumLayer,
+  StratumLayer,
   setTileDesignationAt,
 } from "./grid";
 import {
@@ -1951,6 +1951,9 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     const count = readU32(cr);
     for (let i = 0; i < count; i++) {
       const ti = asTileIndex(readU32(cr));
+      if (ti >= grid.tileCount) {
+        throw new Error(`TileIndex ${ti} out of bounds in CONSTRUCTIONS section`);
+      }
       const kind = readString(cr);
       if (
         kind !== "WALL" &&
@@ -1961,8 +1964,16 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
       ) {
         throw new Error(`Invalid TerrainConstructKind "${kind}" in CONSTRUCTIONS section`);
       }
-      const prioritySeal = readU8(cr) === 1;
-      constructions.set(ti, { kind, prioritySeal });
+      const prioritySealByte = readU8(cr);
+      if (prioritySealByte > 1) {
+        throw new Error(`Invalid prioritySeal byte ${prioritySealByte} in CONSTRUCTIONS section`);
+      }
+      constructions.set(ti, { kind, prioritySeal: prioritySealByte === 1 });
+    }
+    if (cr.offset !== cr.bytes.byteLength) {
+      throw new Error(
+        `Unexpected trailing bytes in CONSTRUCTIONS section (${cr.bytes.byteLength - cr.offset})`,
+      );
     }
   }
 
@@ -1974,7 +1985,16 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     const ar = createReader(aqBytes);
     const count = readU32(ar);
     for (let i = 0; i < count; i++) {
-      activeAquiferTiles.add(asTileIndex(readU32(ar)));
+      const ti = asTileIndex(readU32(ar));
+      if (ti >= grid.tileCount) {
+        throw new Error(`TileIndex ${ti} out of bounds in AQUIFERS section`);
+      }
+      activeAquiferTiles.add(ti);
+    }
+    if (ar.offset !== ar.bytes.byteLength) {
+      throw new Error(
+        `Unexpected trailing bytes in AQUIFERS section (${ar.bytes.byteLength - ar.offset})`,
+      );
     }
   }
 
@@ -1984,19 +2004,48 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
   {
     const br = createReader(breachBytes);
     tactical.nextBreachId = readU32(br);
-    tactical.cautiousExcavation = readU8(br) === 1;
+    const cautiousByte = readU8(br);
+    if (cautiousByte > 1) {
+      throw new Error(
+        `Invalid cautiousExcavation byte ${cautiousByte} in BREACH_OBJECTIVES section`,
+      );
+    }
+    tactical.cautiousExcavation = cautiousByte === 1;
     const count = readU32(br);
     for (let i = 0; i < count; i++) {
       const id = readU32(br);
       const tile = asTileIndex(readU32(br));
-      const layer = readU8(br) as StratumLayer;
+      if (tile >= grid.tileCount) {
+        throw new Error(`Breach tile ${tile} out of bounds in BREACH_OBJECTIVES section`);
+      }
+      const layerRaw = readU8(br);
+      if (layerRaw > StratumLayer.HELL) {
+        throw new Error(`Invalid stratum layer ${layerRaw} in BREACH_OBJECTIVES section`);
+      }
+      const layer = layerRaw as StratumLayer;
       const fortRegionId = asRegionId(readU32(br));
-      const hasFortSeed = readU8(br) === 1;
-      const fortSeedTile = hasFortSeed ? asTileIndex(readU32(br)) : undefined;
+      const hasFortSeedByte = readU8(br);
+      if (hasFortSeedByte > 1) {
+        throw new Error(`Invalid hasFortSeed byte ${hasFortSeedByte} in BREACH_OBJECTIVES section`);
+      }
+      const fortSeedTile = hasFortSeedByte === 1 ? asTileIndex(readU32(br)) : undefined;
+      if (fortSeedTile !== undefined && fortSeedTile >= grid.tileCount) {
+        throw new Error(`fortSeedTile ${fortSeedTile} out of bounds in BREACH_OBJECTIVES section`);
+      }
       const wildSeedTile = asTileIndex(readU32(br));
-      const hasSquad = readU8(br) === 1;
-      const squadId = hasSquad ? asSquadId(readU32(br)) : null;
-      const active = readU8(br) === 1;
+      if (wildSeedTile >= grid.tileCount) {
+        throw new Error(`wildSeedTile ${wildSeedTile} out of bounds in BREACH_OBJECTIVES section`);
+      }
+      const hasSquadByte = readU8(br);
+      if (hasSquadByte > 1) {
+        throw new Error(`Invalid hasSquad byte ${hasSquadByte} in BREACH_OBJECTIVES section`);
+      }
+      const squadId = hasSquadByte === 1 ? asSquadId(readU32(br)) : null;
+      const activeByte = readU8(br);
+      if (activeByte > 1) {
+        throw new Error(`Invalid active byte ${activeByte} in BREACH_OBJECTIVES section`);
+      }
+      const active = activeByte === 1;
       const entry: BreachObjective = {
         id,
         tile,
@@ -2008,6 +2057,11 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
         active,
       };
       tactical.breachObjectives.set(id, entry);
+    }
+    if (br.offset !== br.bytes.byteLength) {
+      throw new Error(
+        `Unexpected trailing bytes in BREACH_OBJECTIVES section (${br.bytes.byteLength - br.offset})`,
+      );
     }
   }
 

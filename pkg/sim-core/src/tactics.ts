@@ -30,6 +30,7 @@ import {
   getTileFlags,
   getTileLiquidAt,
   getTileMaterial,
+  getTileMetaAt,
   getTileShape,
   inBounds,
   indexToX,
@@ -1871,11 +1872,92 @@ export function stepTacticalBreaches(
     const obj = world.tactical.breachObjectives.get(bid);
     if (obj === undefined || !obj.active) continue;
 
-    const wildRegion = getTileRegion(world.regions, obj.wildSeedTile);
-    const fortRegion =
+    const g = world.grid;
+    let fortRegion =
       obj.fortSeedTile !== undefined
         ? getTileRegion(world.regions, obj.fortSeedTile)
         : obj.fortRegionId;
+
+    // Fallback: if fortSeedTile was forced to breachTile and breachTile itself is now walled over,
+    // seal cleanly instead of leaving the BreachObjective permanently unsealable.
+    if (
+      fortRegion === NO_REGION &&
+      obj.fortSeedTile !== undefined &&
+      obj.fortSeedTile === obj.tile &&
+      !isTileWalkableAt(g, obj.tile)
+    ) {
+      obj.active = false;
+      events.push({
+        kind: "BreachSealed",
+        tick: world.tick,
+        breachId: obj.id,
+        tile: obj.tile,
+        layer: obj.layer,
+      });
+      if (obj.squadId !== null) {
+        let stillNeeded = false;
+        for (const other of world.tactical.breachObjectives.values()) {
+          if (other.active && other.squadId === obj.squadId) {
+            stillNeeded = true;
+            break;
+          }
+        }
+        if (!stillNeeded) {
+          const squad = world.squads.entries.get(obj.squadId);
+          if (squad?.alive) {
+            squad.schedule = "OFF_DUTY";
+            squad.alerted = false;
+            squad.focusTargetId = NO_UNIT;
+            squad.slotAssignments.clear();
+            for (const mId of squad.memberIds) {
+              if (getU8(uc.alive, mId) === 0) continue;
+              const aj = asJobId(getU32(uc.activeJobId, mId));
+              if (
+                aj !== NO_JOB &&
+                getU8(world.jobs.columns.kind, aj) === JobKind.SQUAD_STATION &&
+                cancelJobFn !== undefined
+              ) {
+                cancelJobFn(world, aj);
+              }
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    if (fortRegion === NO_REGION && obj.fortRegionId !== NO_REGION) {
+      fortRegion = obj.fortRegionId;
+    }
+
+    let wildRegion = getTileRegion(world.regions, obj.wildSeedTile);
+    if (wildRegion === NO_REGION && fortRegion !== NO_REGION) {
+      // If wildSeedTile was walled over (e.g. hostile stood in a multi-tile doorway), check whether
+      // an adjacent revealed non-fort-owned walkable tile is still connected to fortRegion.
+      const wx = indexToX(g, obj.wildSeedTile);
+      const wy = indexToY(g, obj.wildSeedTile);
+      const wz = indexToZ(g, obj.wildSeedTile);
+      let reanchored: TileIndex | null = null;
+      for (let dy = -1; dy <= 1 && reanchored === null; dy++) {
+        for (let dx = -1; dx <= 1 && reanchored === null; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = wx + dx;
+          const ny = wy + dy;
+          if (!inBounds(g, nx, ny, wz)) continue;
+          const nIdx = coordsToIndex(g, nx, ny, wz);
+          if (!isTileWalkableAt(g, nIdx) || !isTileRevealedAt(g, nIdx)) continue;
+          if ((getTileMetaAt(g, nIdx) & 0x80) !== 0) continue; // skip FORT_OWNED
+          const nReg = getTileRegion(world.regions, nIdx);
+          if (nReg === fortRegion) {
+            reanchored = nIdx;
+          }
+        }
+      }
+      if (reanchored !== null) {
+        world.tactical.breachObjectives.set(bid, { ...obj, wildSeedTile: reanchored });
+        wildRegion = fortRegion;
+      }
+    }
 
     const isSealed =
       wildRegion === NO_REGION || (fortRegion !== NO_REGION && fortRegion !== wildRegion);

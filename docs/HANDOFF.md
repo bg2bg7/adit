@@ -15,11 +15,11 @@
 
 - [x] `bun run typecheck` — 0 errors (strict-plus TS 5.9.x across 6 workspaces + `scripts/`)
 - [x] `bun run lint` — 0 errors / 0 warnings (Biome 2.6.x, 120 files checked)
-- [x] `bun test` — **91 pass / 0 fail / 836,438 assertions** across 26 files (Phases 1–7 gates + AST boundary tests)
-- [x] `bun run bench:fort` — `64x64x64`, 45 dwarves + river, 500 ticks: **1.438 ms/tick avg**, p95 **2.331 ms/tick** (budget `< 4.5 ms/tick`)
+- [x] `bun test` — **104 pass / 0 fail / 836,551 assertions** across 26 files (Phases 1–7 gates + Wave 1 regressions + AST boundary tests)
+- [x] `bun run bench:fort` — `64x64x64`, 45 dwarves + river, 500 ticks: **1.502 ms/tick avg**, p95 **2.460 ms/tick** (budget `< 4.5 ms/tick`)
 - [x] Phase 7 Exit Gate 1 (`tests/aquifers.test.ts`) — Light Aquifer shaft seeps slowly, `PRIORITY_SEAL` preempts mining, seals cleanly, and auto-sleeps; Heavy Aquifer refill/pump/drain & smoothing seal verified.
 - [x] Phase 7 Exit Gate 2 (`tests/breach-and-seal.test.ts`) — Upper-Cave Breach-and-Seal diorama triggers `CavernBreached`, safety interlock suspends adjacent mines, deploys `BREACH_GUARD` `HOLD_LINE` squad, declarative plugin emits `PRIORITY_SEAL` wall, soldier steps back for mason, `BreachSealed` stands squad down, oracle & V6 save parity pass.
-- [x] Phase 7 Exit Gate 3 (`tests/vertical-stack.test.ts`) — 96-Z embark (`64x64x96`, 45 dwarves, 220 ticks): **0.034 ms/tick avg**, p95 **0.047 ms/tick**; unbreached Hell executes zero AI/fluid/temp ticks.
+- [x] Phase 7 Exit Gate 3 (`tests/vertical-stack.test.ts`) — 96-Z embark (`64x64x96`, 45 dwarves, 220 ticks): **0.025 ms/tick avg**, p95 **0.043 ms/tick**; unbreached Hell executes zero AI/fluid/temp ticks.
 
 ## Phase 7 Summary (What Shipped)
 

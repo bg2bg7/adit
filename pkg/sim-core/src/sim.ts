@@ -126,6 +126,7 @@ import {
   setTileAquiferAt,
   setTileDesignationAt,
   setTileFlagsAt,
+  setTileFortOwnedAt,
   setTileGeometry,
   setTileLiquid,
   setTilePrioritySealAt,
@@ -1864,6 +1865,9 @@ function canConstructTerrainAt(
   kind: TerrainConstructKind,
 ): boolean {
   if (!inBounds(world.grid, x, y, z)) return false;
+  const tileIdx = coordsToIndex(world.grid, x, y, z);
+  const bId = getBuildingAtTile(world.buildings, tileIdx);
+  if (bId !== NO_BUILDING && isBuildingAlive(world.buildings, bId)) return false;
   const shape = getTileShape(world.grid, x, y, z);
   switch (kind) {
     case "WALL":
@@ -6616,6 +6620,7 @@ function revealCavityOnBreach(
   fortSeedTile: TileIndex | null,
   fortRegionBefore: RegionId,
   events: SimEvent[],
+  extraSeedTiles: readonly TileIndex[] = [],
 ): void {
   const g = world.grid;
   const bx = indexToX(g, breachTile);
@@ -6624,7 +6629,6 @@ function revealCavityOnBreach(
 
   setTileRevealedAt(g, breachTile, true);
 
-  // Fast check: only run BFS if at least one walkable neighbor of breachTile is unrevealed.
   const queue: TileIndex[] = [];
   const seen = new Set<TileIndex>();
   const revealWallShell = (wx: number, wy: number, wz: number): void => {
@@ -6639,7 +6643,7 @@ function revealCavityOnBreach(
           const nx = wx + dx;
           if (nx < 0 || nx >= g.width) continue;
           const nIdx = coordsToIndex(g, nx, ny, nz);
-          if (!isTileWalkableAt(g, nIdx) && !isTileRevealedAt(g, nIdx)) {
+          if (getTileShapeAt(g, nIdx) === TileShape.SOLID_WALL && !isTileRevealedAt(g, nIdx)) {
             setTileRevealedAt(g, nIdx, true);
             if (getTileAquiferAt(g, nIdx) !== AquiferKind.NONE) {
               wakeAdjacentAquifers(world, nx, ny, nz);
@@ -6650,21 +6654,66 @@ function revealCavityOnBreach(
     }
   };
 
-  forEachWalkableNeighbor(g, breachTile, (nIdx) => {
-    if (!isTileRevealedAt(g, nIdx) && !seen.has(nIdx)) {
-      seen.add(nIdx);
-      queue.push(nIdx);
+  const enqueueCavityNeighbors = (idx: TileIndex): void => {
+    const cx = indexToX(g, idx);
+    const cy = indexToY(g, idx);
+    const cz = indexToZ(g, idx);
+
+    forEachWalkableNeighbor(g, idx, (nIdx) => {
+      if (!isTileRevealedAt(g, nIdx) && !seen.has(nIdx)) {
+        seen.add(nIdx);
+        queue.push(nIdx);
+      }
+    });
+
+    // Traverse 6-way face-adjacent non-solid tiles (OPEN_SPACE, tall caverns, multi-Z Magma Sea, Hell).
+    const faceOffsets: readonly [number, number, number][] = [
+      [1, 0, 0],
+      [-1, 0, 0],
+      [0, 1, 0],
+      [0, -1, 0],
+      [0, 0, 1],
+      [0, 0, -1],
+    ];
+    for (const [dx, dy, dz] of faceOffsets) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      const nz = cz + dz;
+      if (!inBounds(g, nx, ny, nz)) continue;
+      const nIdx = coordsToIndex(g, nx, ny, nz);
+      if (getTileShapeAt(g, nIdx) === TileShape.SOLID_WALL) continue;
+      if (!isTileRevealedAt(g, nIdx) && !seen.has(nIdx)) {
+        seen.add(nIdx);
+        queue.push(nIdx);
+      }
     }
-  });
+  };
+
+  enqueueCavityNeighbors(breachTile);
   revealWallShell(bx, by, bz);
+
+  for (const extra of extraSeedTiles) {
+    if (extra === breachTile) continue;
+    const ex = indexToX(g, extra);
+    const ey = indexToY(g, extra);
+    const ez = indexToZ(g, extra);
+    if (!isTileRevealedAt(g, extra) && getTileShapeAt(g, extra) !== TileShape.SOLID_WALL) {
+      if (!seen.has(extra)) {
+        seen.add(extra);
+        queue.push(extra);
+      }
+    } else {
+      setTileRevealedAt(g, extra, true);
+      enqueueCavityNeighbors(extra);
+      revealWallShell(ex, ey, ez);
+    }
+  }
 
   if (queue.length === 0) return;
 
-  // Deterministic BFS over connected unrevealed walkable tiles.
+  // Deterministic BFS over connected unrevealed cavity tiles (walkable + OPEN_SPACE + fluid-bearing).
   const newlyRevealed = new Set<TileIndex>();
   let layer: StratumLayer = getTileStratumLayerAt(g, breachTile);
-  let farthestTile: TileIndex = queue[0] ?? breachTile;
-  let farthestDist = -1;
 
   for (let head = 0; head < queue.length; head++) {
     const cur = queue[head];
@@ -6679,45 +6728,28 @@ function revealCavityOnBreach(
     const curLayer = getTileStratumLayerAt(g, cur);
     if (curLayer > layer) layer = curLayer;
 
-    const d = Math.abs(cx - bx) + Math.abs(cy - by) + Math.abs(cz - bz) * 2;
-    if (d > farthestDist || (d === farthestDist && cur < farthestTile)) {
-      farthestDist = d;
-      farthestTile = cur;
-    }
-
     if (getTileLiquidAt(g, cur) > 0) {
       wakeFluidAt(world, cx, cy, cz);
       wakeTempAround(world, cx, cy, cz);
     }
     revealWallShell(cx, cy, cz);
     wakeAdjacentAquifers(world, cx, cy, cz);
-
-    forEachWalkableNeighbor(g, cur, (nIdx) => {
-      if (!isTileRevealedAt(g, nIdx) && !seen.has(nIdx)) {
-        seen.add(nIdx);
-        queue.push(nIdx);
-      }
-    });
+    enqueueCavityNeighbors(cur);
   }
 
   const exposedTiles = newlyRevealed.size;
   if (exposedTiles === 0) return;
 
   const uc = world.units.columns;
+  const hostilesInNewlyRevealed = new Set<TileIndex>();
   let hostilesSpotted = 0;
-  let wildSeedTile: TileIndex = farthestTile;
-  let pickedHostileSeed = false;
-
   for (let rawId = 1; rawId < world.units.nextId; rawId++) {
     const uId = asUnitId(rawId);
     if (getU8(uc.alive, uId) === 0 || getU8(uc.faction, uId) !== UnitFaction.HOSTILE) continue;
     const uTile = asTileIndex(getU32(uc.tileIndex, uId));
     if (!newlyRevealed.has(uTile)) continue;
     hostilesSpotted += 1;
-    if (!pickedHostileSeed) {
-      wildSeedTile = uTile;
-      pickedHostileSeed = true;
-    }
+    hostilesInNewlyRevealed.add(uTile);
   }
 
   if (hostilesSpotted === 0 && layer === StratumLayer.SURFACE) return;
@@ -6757,25 +6789,118 @@ function revealCavityOnBreach(
     }
   }
 
-  const effectiveFortSeed =
-    fortSeedTile !== null && isTileWalkableAt(g, fortSeedTile) ? fortSeedTile : breachTile;
+  // Pick a strictly walkable fort-side seed tile !== breachTile whenever available.
+  let effectiveFortSeed: TileIndex | null =
+    fortSeedTile !== null && fortSeedTile !== breachTile && isTileWalkableAt(g, fortSeedTile)
+      ? fortSeedTile
+      : null;
+  if (effectiveFortSeed === null) {
+    forEachWalkableNeighbor(g, breachTile, (nIdx) => {
+      if (
+        effectiveFortSeed === null &&
+        nIdx !== breachTile &&
+        isTileRevealedAt(g, nIdx) &&
+        !newlyRevealed.has(nIdx)
+      ) {
+        effectiveFortSeed = nIdx;
+      }
+    });
+  }
+  if (effectiveFortSeed === null) {
+    forEachWalkableNeighbor(g, breachTile, (nIdx) => {
+      if (effectiveFortSeed === null && nIdx !== breachTile && isTileRevealedAt(g, nIdx)) {
+        effectiveFortSeed = nIdx;
+      }
+    });
+  }
+  const finalFortSeed = effectiveFortSeed ?? breachTile;
   const fortRegionId =
-    fortRegionBefore !== NO_REGION
-      ? fortRegionBefore
-      : getTileRegion(world.regions, effectiveFortSeed);
+    fortRegionBefore !== NO_REGION ? fortRegionBefore : getTileRegion(world.regions, finalFortSeed);
 
-  const squadId = deploySquadForBreach(world, breachTile);
-  const breachId = world.tactical.nextBreachId++;
-  world.tactical.breachObjectives.set(breachId, {
-    id: breachId,
-    tile: breachTile,
-    layer,
-    fortRegionId,
-    fortSeedTile: effectiveFortSeed,
-    wildSeedTile,
-    squadId,
-    active: true,
-  });
+  // Partition newly revealed walkable tiles into connected components strictly within newlyRevealed
+  // (so mining one tile between Cave A and Cave B creates one BreachObjective per distinct cave).
+  const isAdjacentToBreach = (idx: TileIndex): boolean => {
+    const x = indexToX(g, idx);
+    const y = indexToY(g, idx);
+    const z = indexToZ(g, idx);
+    return Math.abs(x - bx) <= 1 && Math.abs(y - by) <= 1 && Math.abs(z - bz) <= 1;
+  };
+
+  const sortedNewWalkable: TileIndex[] = [];
+  for (const ti of newlyRevealed) {
+    if (isTileWalkableAt(g, ti)) sortedNewWalkable.push(ti);
+  }
+  sortedNewWalkable.sort((a, b) => a - b);
+
+  const compVisited = new Set<TileIndex>();
+  for (const start of sortedNewWalkable) {
+    if (compVisited.has(start)) continue;
+    compVisited.add(start);
+    const compQueue: TileIndex[] = [start];
+    let compLayer: StratumLayer = getTileStratumLayerAt(g, start);
+    let compHostiles = 0;
+
+    let bestHostileDeep: TileIndex | null = null;
+    let bestHostileAny: TileIndex | null = null;
+    let bestDeepWalk: TileIndex | null = null;
+    let bestDeepDist = -1;
+    let bestAnyWalk: TileIndex = start;
+    let bestAnyDist = -1;
+
+    for (let head = 0; head < compQueue.length; head++) {
+      const cur = compQueue[head];
+      if (cur === undefined) break;
+      const cx = indexToX(g, cur);
+      const cy = indexToY(g, cur);
+      const cz = indexToZ(g, cur);
+      const cLayer = getTileStratumLayerAt(g, cur);
+      if (cLayer > compLayer) compLayer = cLayer;
+
+      const d = Math.abs(cx - bx) + Math.abs(cy - by) + Math.abs(cz - bz) * 2;
+      const adj = isAdjacentToBreach(cur);
+
+      if (d > bestAnyDist || (d === bestAnyDist && cur < bestAnyWalk)) {
+        bestAnyDist = d;
+        bestAnyWalk = cur;
+      }
+      if (
+        !adj &&
+        (d > bestDeepDist || (d === bestDeepDist && (bestDeepWalk === null || cur < bestDeepWalk)))
+      ) {
+        bestDeepDist = d;
+        bestDeepWalk = cur;
+      }
+      if (hostilesInNewlyRevealed.has(cur)) {
+        compHostiles += 1;
+        if (bestHostileAny === null || cur < bestHostileAny) bestHostileAny = cur;
+        if (!adj && (bestHostileDeep === null || cur < bestHostileDeep)) bestHostileDeep = cur;
+      }
+
+      forEachWalkableNeighbor(g, cur, (nIdx) => {
+        if (newlyRevealed.has(nIdx) && !compVisited.has(nIdx)) {
+          compVisited.add(nIdx);
+          compQueue.push(nIdx);
+        }
+      });
+    }
+
+    if (compHostiles === 0 && compLayer === StratumLayer.SURFACE) continue;
+    const wildSeedTile: TileIndex =
+      bestHostileDeep ?? bestDeepWalk ?? bestHostileAny ?? bestAnyWalk;
+
+    const squadId = deploySquadForBreach(world, breachTile);
+    const breachId = world.tactical.nextBreachId++;
+    world.tactical.breachObjectives.set(breachId, {
+      id: breachId,
+      tile: breachTile,
+      layer: compLayer,
+      fortRegionId,
+      fortSeedTile: finalFortSeed,
+      wildSeedTile,
+      squadId,
+      active: true,
+    });
+  }
 }
 
 function executeMiningCompletion(
@@ -6805,6 +6930,8 @@ function executeMiningCompletion(
   }[] = [];
 
   let dropMat: MaterialId = oldMat;
+  let belowTile: TileIndex | null = null;
+  let belowConvertedToRamp = false;
 
   switch (designation) {
     case DesignationFlag.NONE:
@@ -6828,6 +6955,7 @@ function executeMiningCompletion(
     case DesignationFlag.CHANNEL: {
       changes.push({ x: tx, y: ty, z: tz, shape: TileShape.OPEN_SPACE, materialId: MAT_AIR });
       if (inBounds(world.grid, tx, ty, tz - 1)) {
+        belowTile = coordsToIndex(world.grid, tx, ty, tz - 1);
         const belowShape = getTileShape(world.grid, tx, ty, tz - 1);
         const belowMat = getTileMaterial(world.grid, tx, ty, tz - 1);
         if (belowShape === TileShape.SOLID_WALL) {
@@ -6839,6 +6967,7 @@ function executeMiningCompletion(
             materialId: belowMat,
           });
           dropMat = belowMat;
+          belowConvertedToRamp = true;
         }
       }
       break;
@@ -6851,8 +6980,28 @@ function executeMiningCompletion(
     setTileAquiferAt(world.grid, targetTile, AquiferKind.NONE);
     world.activeAquiferTiles.delete(targetTile);
   }
+  if (
+    belowConvertedToRamp &&
+    belowTile !== null &&
+    getTileAquiferAt(world.grid, belowTile) !== AquiferKind.NONE
+  ) {
+    setTileAquiferAt(world.grid, belowTile, AquiferKind.NONE);
+    world.activeAquiferTiles.delete(belowTile);
+  }
   applyTileGeometryAndUpdateRegions(world, changes);
-  revealCavityOnBreach(world, targetTile, fortSeedTile, fortRegionBefore, events);
+  setTileFortOwnedAt(world.grid, targetTile, true);
+  if (belowConvertedToRamp && belowTile !== null) {
+    setTileFortOwnedAt(world.grid, belowTile, true);
+    setTileRevealedAt(world.grid, belowTile, true);
+  }
+  revealCavityOnBreach(
+    world,
+    targetTile,
+    fortSeedTile,
+    fortRegionBefore,
+    events,
+    belowTile !== null ? [belowTile] : [],
+  );
   wakeFluidAt(world, tx, ty, tz);
   wakeAdjacentAquifers(world, tx, ty, tz);
   if (tz > 0) {
@@ -7551,6 +7700,7 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           world.designatedTiles.delete(targetTile);
           const flags = getTileFlagsAt(world.grid, targetTile);
           setTileFlagsAt(world.grid, targetTile, flags | TileFlag.SMOOTHED);
+          setTileFortOwnedAt(world.grid, targetTile, true);
           if (getTileAquiferAt(world.grid, targetTile) === AquiferKind.LIGHT) {
             setTileAquiferAt(world.grid, targetTile, AquiferKind.NONE);
             world.activeAquiferTiles.delete(targetTile);
@@ -7597,6 +7747,16 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
             cancelJob(world, jobId, "INVALID_TARGET", events);
             break;
           }
+          const existingBuilding = getBuildingAtTile(world.buildings, targetTile);
+          if (
+            existingBuilding !== NO_BUILDING &&
+            isBuildingAlive(world.buildings, existingBuilding)
+          ) {
+            world.constructions.delete(targetTile);
+            setTilePrioritySealAt(world.grid, targetTile, false);
+            cancelJob(world, jobId, "INVALID_TARGET", events);
+            break;
+          }
           const itemId = asItemId(getU32(jc.itemId, jobId));
           let matId: MaterialId = requireMaterialId(world.raws, "GRANITE");
           if (itemId !== NO_ITEM && getU8(world.items.columns.alive, itemId) === 1) {
@@ -7609,9 +7769,13 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           const targetShape = constructKindToShape(plan.kind);
           world.constructions.delete(targetTile);
           setTilePrioritySealAt(world.grid, targetTile, false);
+          if (plan.kind === "WALL") {
+            world.fluidEndpoints.delete(targetTile);
+          }
           applyTileGeometryAndUpdateRegions(world, [
             { x: tx, y: ty, z: tz, shape: targetShape, materialId: matId, naturalFlag: false },
           ]);
+          setTileFortOwnedAt(world.grid, targetTile, true);
 
           // Safely displace or crush any alive units/items left on a non-walkable constructed tile.
           if (!isTileWalkableAt(world.grid, targetTile)) {
@@ -8507,6 +8671,11 @@ export function auditWorldInvariants(world: WorldState): void {
         const idx = coordsToIndex(grid, ox + dx, oy + dy, oz);
         if (getBuildingAtTile(world.buildings, idx) !== bId) {
           throw new Error(`Invariant failed: building ${bId} tile ${idx} mismatch`);
+        }
+        if (getTileShapeAt(grid, idx) === TileShape.SOLID_WALL) {
+          throw new Error(
+            `Invariant failed: alive building ${bId} occupies SOLID_WALL tile (${ox + dx},${oy + dy},${oz})`,
+          );
         }
         expectedBuildingTiles++;
       }

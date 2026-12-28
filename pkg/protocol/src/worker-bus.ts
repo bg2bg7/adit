@@ -343,8 +343,8 @@ export function publishSnapshot(
     SNAPSHOT_MAX_ZWATCHES * ZWATCH_CELL_COUNT * 2,
   );
 
-  // Build quick unit lookup map for top unit on each visible tile.
-  const units = view.listUnits();
+  // Build quick unit lookup map for top revealed unit on each visible tile.
+  const units = view.listUnits().filter((u) => view.isTileRevealed(u.x, u.y, u.z));
   const unitByCoord = new Map<number, (typeof units)[number]>();
   for (const u of units) {
     const key = u.x + u.y * view.width + u.z * view.width * view.height;
@@ -371,14 +371,35 @@ export function publishSnapshot(
         continue;
       }
 
-      // Cross-z look-down up to SNAPSHOT_MAX_DEPTH_DIM through OPEN_SPACE (shape === 0).
+      // Cross-z look-down up to SNAPSHOT_MAX_DEPTH_DIM through revealed OPEN_SPACE (shape === 0).
       let depthOffset = 0;
       let visibleZ = camZ;
-      let shape = view.getTileShape(wx, wy, visibleZ);
-      while (shape === 0 && depthOffset < SNAPSHOT_MAX_DEPTH_DIM && visibleZ > 0) {
+      let tileMeta = view.getTileMeta(wx, wy, visibleZ);
+      let shape = (tileMeta & 0x01) !== 0 ? view.getTileShape(wx, wy, visibleZ) : 0;
+      while (
+        (tileMeta & 0x01) !== 0 &&
+        shape === 0 &&
+        depthOffset < SNAPSHOT_MAX_DEPTH_DIM &&
+        visibleZ > 0
+      ) {
         depthOffset += 1;
         visibleZ -= 1;
+        tileMeta = view.getTileMeta(wx, wy, visibleZ);
+        if ((tileMeta & 0x01) === 0) break;
         shape = view.getTileShape(wx, wy, visibleZ);
+      }
+
+      // Fog-of-war: zero out all non-metadata cell words on unrevealed tiles.
+      if ((tileMeta & 0x01) === 0) {
+        cells[base + 0] = 0;
+        cells[base + 1] = 0;
+        cells[base + 2] = 0;
+        cells[base + 3] = 0;
+        cells[base + 4] = 0;
+        cells[base + 5] = 0;
+        cells[base + 6] = 0;
+        cells[base + 7] = ((visibleZ & 0xff) << 16) | ((tileMeta & 0xff) << 24);
+        continue;
       }
 
       const matId = view.getTileMaterial(wx, wy, visibleZ);
@@ -429,7 +450,6 @@ export function publishSnapshot(
             ((topUnit.faction & 0x3) << 28) |
             ((topUnit.status & 0x3) << 30)
           : 0;
-      const tileMeta = view.getTileMeta(wx, wy, visibleZ);
       cells[base + 7] =
         (hpPct & 0xff) |
         ((bFlags & 0xff) << 8) |
@@ -438,7 +458,7 @@ export function publishSnapshot(
     }
   }
 
-  // Write Z-Watch PiP viewports (up to 2 x 20x20).
+  // Write Z-Watch PiP viewports (up to 2 x 20x20); bit 17 (0x20000) marks revealed tiles.
   const zWatches = (options.zWatches ?? []).slice(0, SNAPSHOT_MAX_ZWATCHES);
   zWatchU32.fill(0);
   for (let wi = 0; wi < zWatches.length; wi++) {
@@ -452,6 +472,7 @@ export function publishSnapshot(
         const wx = zw.x + rx;
         const idx = zBase + (ry * ZWATCH_SIZE + rx) * 2;
         if (wx < 0 || wx >= view.width || wy < 0 || wy >= view.height) continue;
+        if (!view.isTileRevealed(wx, wy, wz)) continue;
         const shape = view.getTileShape(wx, wy, wz);
         const liquid = view.getTileLiquid(wx, wy, wz);
         const liquidKind = view.getTileLiquidKind(wx, wy, wz);
@@ -460,7 +481,8 @@ export function publishSnapshot(
         zWatchU32[idx] =
           (shape & 0xff) |
           (((liquid & 0x0f) | ((liquidKind & 0x0f) << 4)) << 8) |
-          ((bId > 0 ? 1 : 0) << 16);
+          ((bId > 0 ? 1 : 0) << 16) |
+          0x20000;
         zWatchU32[idx + 1] = u !== undefined ? (u.id & 0xffff) | ((u.faction & 0xff) << 16) : 0;
       }
     }
@@ -478,7 +500,7 @@ export function publishSnapshot(
     paused: options.paused,
     stocks: view.getItemStockCounts(),
     unitCount: units.length,
-    idleUnitCount: view.listIdleUnits().length,
+    idleUnitCount: units.filter((u) => u.status === 1).length,
     designatedCount: view.getDesignatedCount(),
     zWatches,
     units: units.slice(0, 64).map((u) => ({

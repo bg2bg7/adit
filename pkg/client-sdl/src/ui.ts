@@ -272,11 +272,11 @@ export function inspectCursorTile(
       parts.push(`${itName} x${cell.topItemCount}`);
     }
     if (cell.topUnitId > 0) parts.push(`Unit #${cell.topUnitId}`);
+    if (aquiferKind === 1) parts.push("AQUIFER:LIGHT");
+    else if (aquiferKind === 2) parts.push("AQUIFER:HEAVY");
+    if (prioritySeal) parts.push("PRIORITY_SEAL");
+    parts.push(`STRATUM:${stratumName}`);
   }
-  if (aquiferKind === 1) parts.push("AQUIFER:LIGHT");
-  else if (aquiferKind === 2) parts.push("AQUIFER:HEAVY");
-  if (prioritySeal) parts.push("PRIORITY_SEAL");
-  parts.push(`STRATUM:${stratumName}`);
   return {
     worldX,
     worldY,
