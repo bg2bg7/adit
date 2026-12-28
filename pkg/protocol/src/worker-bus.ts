@@ -398,7 +398,7 @@ export function publishSnapshot(
         cells[base + 4] = 0;
         cells[base + 5] = 0;
         cells[base + 6] = 0;
-        cells[base + 7] = ((visibleZ & 0xff) << 16) | ((tileMeta & 0xff) << 24);
+        cells[base + 7] = (visibleZ & 0xff) << 16;
         continue;
       }
 

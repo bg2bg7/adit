@@ -655,10 +655,14 @@ describe("Phase 7 Slice 7.3 — 96-Z vertical stack worldgen & zero-tick Hell do
     }
     rebuildAllRegions(g, world.regions);
 
-    const miner = spawnUnit(world, world.dwarfCreatureTypeId, 4, 5, 3);
-    world.units.columns.laborMask[miner] = 1 << LABOR_BIT_MINING;
-    world.units.columns.onlyAssignedLabors[miner] = 1;
+    const miner = spawnUnit(world, world.dwarfCreatureTypeId, 4, 5, 3, LABOR_BIT_MINING, {
+      onlyAssignedLabors: true,
+    });
+    world.units.columns.skillMining[miner] = 20;
     spawnUnit(world, demonType, 6, 5, 0);
+    stepWorld(world, [
+      { kind: "SpawnDebugEntity", entityKind: "PICK", x: 4, y: 5, z: 3, count: 1 },
+    ]);
 
     let breachEv: { layer: StratumLayer; exposedTiles: number; hostilesSpotted: number } | null =
       null;
@@ -690,6 +694,7 @@ describe("Phase 7 Slice 7.3 — 96-Z vertical stack worldgen & zero-tick Hell do
             ]
           : [],
       );
+      auditWorldInvariants(world);
       for (const ev of evs) {
         if (ev.kind === "CavernBreached") {
           breachEv = {
@@ -702,92 +707,91 @@ describe("Phase 7 Slice 7.3 — 96-Z vertical stack worldgen & zero-tick Hell do
       if (breachEv !== null) break;
     }
 
-    // Channel Z=3 -> Z=2 creates RAMP_UP at Z=2, and if miner also channels Z=2 -> Z=1, unrevealed Hell below opens!
-    // Directly test single-step CHANNEL through Z=2 ceiling into unrevealed Z=1 OPEN_SPACE / Z=0 FLOOR:
-    if (breachEv === null) {
-      const world2 = createWorld({
-        width: 10,
-        height: 10,
-        depth: 3,
-        seed: 7072,
-        raws,
-        fillShape: TileShape.SOLID_WALL,
-        fillMaterialCode: "GRANITE",
-      });
-      const g2 = world2.grid;
-      for (let y = 1; y < 9; y++) {
-        for (let x = 1; x < 9; x++) {
-          setTileGeometry(g2, x, y, 2, TileShape.FLOOR, obsidian, true);
-          setTileRevealed(g2, x, y, 2, true);
-          setTileStratumLayer(g2, x, y, 2, StratumLayer.MAGMA_SEA);
-
-          setTileGeometry(g2, x, y, 1, TileShape.OPEN_SPACE, obsidian, true);
-          setTileRevealed(g2, x, y, 1, false);
-          setTileStratumLayer(g2, x, y, 1, StratumLayer.HELL);
-
-          setTileGeometry(g2, x, y, 0, TileShape.FLOOR, obsidian, true);
-          setTileRevealed(g2, x, y, 0, false);
-          setTileStratumLayer(g2, x, y, 0, StratumLayer.HELL);
-        }
-      }
-      rebuildAllRegions(g2, world2.regions);
-      const m2 = spawnUnit(world2, world2.dwarfCreatureTypeId, 3, 5, 2, LABOR_BIT_MINING, {
-        onlyAssignedLabors: true,
-      });
-      world2.units.columns.skillMining[m2] = 20;
-      spawnUnit(world2, demonType, 6, 5, 0);
-      stepWorld(world2, [
-        { kind: "SpawnDebugEntity", entityKind: "PICK", x: 3, y: 5, z: 2, count: 1 },
-      ]);
-
-      let channeled = false;
-      for (let t = 0; t < 80; t++) {
-        const evs = stepWorld(
-          world2,
-          t === 0
-            ? [
-                {
-                  kind: "DesignateBox",
-                  x0: 4,
-                  y0: 5,
-                  z0: 2,
-                  x1: 4,
-                  y1: 5,
-                  z1: 2,
-                  designation: DesignationFlag.CHANNEL,
-                },
-              ]
-            : [],
-        );
-        auditWorldInvariants(world2);
-        for (const ev of evs) {
-          if (ev.kind === "TileMined" && ev.x === 4 && ev.y === 5 && ev.z === 2) {
-            channeled = true;
-          }
-          if (ev.kind === "CavernBreached") {
-            breachEv = {
-              layer: ev.layer,
-              exposedTiles: ev.exposedTiles,
-              hostilesSpotted: ev.hostilesSpotted,
-            };
-          }
-        }
-        if (breachEv !== null) break;
-      }
-
-      expect(channeled).toBe(true);
-      expect(breachEv).not.toBeNull();
-      expect(breachEv?.layer).toBe(StratumLayer.HELL);
-      expect(breachEv?.hostilesSpotted).toBeGreaterThanOrEqual(1);
-      expect(isTileRevealed(g2, 4, 5, 1)).toBe(true);
-      expect(isTileRevealed(g2, 6, 5, 0)).toBe(true);
-      return;
-    }
-
-    expect(breachEv.layer).toBe(StratumLayer.HELL);
-    expect(breachEv.hostilesSpotted).toBeGreaterThanOrEqual(1);
+    expect(breachEv).not.toBeNull();
+    expect(breachEv?.layer).toBe(StratumLayer.HELL);
+    expect(breachEv?.hostilesSpotted).toBeGreaterThanOrEqual(1);
     expect(isTileRevealed(g, 6, 5, 0)).toBe(true);
     auditWorldInvariants(world);
+
+    // Also unconditionally test single-step CHANNEL FLOOR -> OPEN_SPACE into unrevealed Z=1/Z=0 Hell:
+    const world2 = createWorld({
+      width: 10,
+      height: 10,
+      depth: 3,
+      seed: 7072,
+      raws,
+      fillShape: TileShape.SOLID_WALL,
+      fillMaterialCode: "GRANITE",
+    });
+    const g2 = world2.grid;
+    for (let y = 1; y < 9; y++) {
+      for (let x = 1; x < 9; x++) {
+        setTileGeometry(g2, x, y, 2, TileShape.FLOOR, obsidian, true);
+        setTileRevealed(g2, x, y, 2, true);
+        setTileStratumLayer(g2, x, y, 2, StratumLayer.MAGMA_SEA);
+
+        setTileGeometry(g2, x, y, 1, TileShape.OPEN_SPACE, obsidian, true);
+        setTileRevealed(g2, x, y, 1, false);
+        setTileStratumLayer(g2, x, y, 1, StratumLayer.HELL);
+
+        setTileGeometry(g2, x, y, 0, TileShape.FLOOR, obsidian, true);
+        setTileRevealed(g2, x, y, 0, false);
+        setTileStratumLayer(g2, x, y, 0, StratumLayer.HELL);
+      }
+    }
+    rebuildAllRegions(g2, world2.regions);
+    const m2 = spawnUnit(world2, world2.dwarfCreatureTypeId, 3, 5, 2, LABOR_BIT_MINING, {
+      onlyAssignedLabors: true,
+    });
+    world2.units.columns.skillMining[m2] = 20;
+    spawnUnit(world2, demonType, 6, 5, 0);
+    stepWorld(world2, [
+      { kind: "SpawnDebugEntity", entityKind: "PICK", x: 3, y: 5, z: 2, count: 1 },
+    ]);
+
+    let channeled = false;
+    let breachEv2: { layer: StratumLayer; exposedTiles: number; hostilesSpotted: number } | null =
+      null;
+    for (let t = 0; t < 80; t++) {
+      const evs = stepWorld(
+        world2,
+        t === 0
+          ? [
+              {
+                kind: "DesignateBox",
+                x0: 4,
+                y0: 5,
+                z0: 2,
+                x1: 4,
+                y1: 5,
+                z1: 2,
+                designation: DesignationFlag.CHANNEL,
+              },
+            ]
+          : [],
+      );
+      auditWorldInvariants(world2);
+      for (const ev of evs) {
+        if (ev.kind === "TileMined" && ev.x === 4 && ev.y === 5 && ev.z === 2) {
+          channeled = true;
+        }
+        if (ev.kind === "CavernBreached") {
+          breachEv2 = {
+            layer: ev.layer,
+            exposedTiles: ev.exposedTiles,
+            hostilesSpotted: ev.hostilesSpotted,
+          };
+        }
+      }
+      if (breachEv2 !== null) break;
+    }
+
+    expect(channeled).toBe(true);
+    expect(breachEv2).not.toBeNull();
+    expect(breachEv2?.layer).toBe(StratumLayer.HELL);
+    expect(breachEv2?.hostilesSpotted).toBeGreaterThanOrEqual(1);
+    expect(isTileRevealed(g2, 4, 5, 1)).toBe(true);
+    expect(isTileRevealed(g2, 6, 5, 0)).toBe(true);
   });
 
   test("breaching a 5-Z Magma Sea column on 96-Z embark reveals Z 17..21 with zero frozen unrevealed magma", () => {

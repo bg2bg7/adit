@@ -277,7 +277,7 @@ describe("Phase 7 Slice 7.0: tileMeta, subterranean raws, computeRawsHash, and V
     world.buildings.columns.userSuspended[bId] = 1;
     world.buildings.buildingByTile.set(idxHigh, asBuildingId(bId));
 
-    // Also verify look-down visibility at zMid: open space on 138 looking down to 137.
+    // Also verify look-down visibility at zMid: open space on zMid + 1 looking down to zMid.
     setTileGeometry(
       world.grid,
       3,
@@ -288,8 +288,21 @@ describe("Phase 7 Slice 7.0: tileMeta, subterranean raws, computeRawsHash, and V
       true,
     );
     const idxLookDown = coordsToIndex(world.grid, 3, 2, zMid);
+    // 0b11010011: REVEALED=1, AquiferKind=LIGHT(1), PRIORITY_SEAL=0, StratumLayer=MAGMA_SEA(5), FORT_OWNED=1
+    setTileMetaAt(world.grid, idxLookDown, 0b11010011);
+
+    setTileGeometry(
+      world.grid,
+      2,
+      2,
+      zMid + 1,
+      TileShape.OPEN_SPACE,
+      world.obsidianMaterialId,
+      true,
+    );
+    const idxLookDownHidden = coordsToIndex(world.grid, 2, 2, zMid);
     // 0b11010010: REVEALED=0, AquiferKind=LIGHT(1), PRIORITY_SEAL=0, StratumLayer=MAGMA_SEA(5), FORT_OWNED=1
-    setTileMetaAt(world.grid, idxLookDown, 0b11010010);
+    setTileMetaAt(world.grid, idxLookDownHidden, 0b11010010);
 
     const view = createReadonlyWorldView(world);
     expect(view.isTileRevealed(1, 1, zHigh)).toBe(true);
@@ -299,9 +312,12 @@ describe("Phase 7 Slice 7.0: tileMeta, subterranean raws, computeRawsHash, and V
     expect(view.isTileRevealed(0, 0, zHigh)).toBe(false);
     expect(view.getTileAquifer(0, 0, zHigh)).toBe(AquiferKind.NONE);
     expect(view.getTileStratumLayer(0, 0, zHigh)).toBe(StratumLayer.SURFACE);
-    expect(view.isTileRevealed(3, 2, zMid)).toBe(false);
+    expect(view.isTileRevealed(3, 2, zMid)).toBe(true);
     expect(view.getTileAquifer(3, 2, zMid)).toBe(AquiferKind.LIGHT);
     expect(view.getTileStratumLayer(3, 2, zMid)).toBe(StratumLayer.MAGMA_SEA);
+    expect(view.isTileRevealed(2, 2, zMid)).toBe(false);
+    expect(view.getTileAquifer(2, 2, zMid)).toBe(AquiferKind.LIGHT);
+    expect(view.getTileStratumLayer(2, 2, zMid)).toBe(StratumLayer.MAGMA_SEA);
 
     const snap = createDoubleBufferedSnapshot(4, 4);
     publishSnapshot(snap, view, { camX: 0, camY: 0, camZ: zHigh, paused: false });
@@ -326,7 +342,11 @@ describe("Phase 7 Slice 7.0: tileMeta, subterranean raws, computeRawsHash, and V
     const frameLook = readSnapshot(snap);
     const cLook = decodeSnapshotCell(frameLook, 3, 2);
     expect(cLook.visibleZ).toBe(zMid);
-    expect(cLook.tileMeta).toBe(0b11010010);
+    expect(cLook.tileMeta).toBe(0b11010011);
+
+    const cLookHidden = decodeSnapshotCell(frameLook, 2, 2);
+    expect(cLookHidden.visibleZ).toBe(zMid);
+    expect(cLookHidden.tileMeta).toBe(0x00);
   });
 
   test("SIM_SCHEMA_VERSION is 6, V6 TLV sections 23/24/25 round-trip with hash parity, and V5 saves are rejected", () => {

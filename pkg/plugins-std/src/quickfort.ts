@@ -266,8 +266,8 @@ function shouldTagWallPrioritySeal(
   const selfRegion = view.getTileRegion(x, y, z);
   const w = view.width;
   const wh = view.width * view.height;
-  let firstNeighborRegion = 0;
-  let hasDistinctUnownedRegionPair = false;
+  let hasUnownedRegion = false;
+  const distinctRegions = new Set<number>();
 
   for (let dz = -1; dz <= 1; dz++) {
     const nz = z + dz;
@@ -286,8 +286,9 @@ function shouldTagWallPrioritySeal(
         const nRevealed = view.isTileRevealed(nx, ny, nz);
 
         // (a) Eligible unsmoothed revealed natural aquifer solid wall (skip SMOOTHED LIGHT aquifers).
+        // Check z - 1 only for pressurized HEAVY aquifers (aq === 2).
         const aq = view.getTileAquifer(nx, ny, nz);
-        if (aq !== 0 && nRevealed && nShape === 1 && dz >= 0) {
+        if (aq !== 0 && nRevealed && nShape === 1 && (dz >= 0 || aq === 2)) {
           const nFlags = view.getTileFlags(nx, ny, nz);
           const isNatural = (nFlags & 0x02) !== 0; // TileFlag.NATURAL
           const isSmoothed = (nFlags & 0x04) !== 0; // TileFlag.SMOOTHED
@@ -321,23 +322,20 @@ function shouldTagWallPrioritySeal(
         // (d) Exposed hostile unit's tile or region.
         if (hostileTiles.has(nIdx) || (nRegion !== 0 && hostileRegions.has(nRegion))) return true;
 
-        // (e) Walkable neighbor in a different non-owned wild region.
+        // (e) Walkable neighbor in a different non-owned wild region (order-independent on OPEN_SPACE).
         if (nRegion !== 0) {
           const nOwned = view.isTileFortOwned(nx, ny, nz);
           if (selfRegion !== 0) {
             if (!nOwned && nRegion !== selfRegion) return true;
           } else {
-            if (firstNeighborRegion === 0) {
-              firstNeighborRegion = nRegion;
-            } else if (nRegion !== firstNeighborRegion) {
-              if (!nOwned) hasDistinctUnownedRegionPair = true;
-            }
+            if (!nOwned) hasUnownedRegion = true;
+            distinctRegions.add(nRegion);
           }
         }
       }
     }
   }
-  return hasDistinctUnownedRegionPair;
+  return hasUnownedRegion && distinctRegions.size >= 2;
 }
 
 /**

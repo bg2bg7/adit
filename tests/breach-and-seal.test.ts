@@ -30,6 +30,7 @@ import {
   LABOR_BIT_COMBAT,
   LABOR_BIT_MASONRY,
   LABOR_BIT_MINING,
+  NO_REGION,
   requireCreatureTypeId,
   requireMaterialId,
 } from "@adit/raws";
@@ -996,13 +997,13 @@ describe("Phase 7 Slice 7.4: Declarative Blueprints, Breach-and-Seal Loop & Clie
     const frameHidden = readSnapshot(snapBuf);
     const geomHidden = buildFrameGeometry(frameHidden, ui, tileset, raws);
 
-    // Raw cell words 0..6 must be zeroed for unrevealed tile (4,2,0).
+    // Raw cell words 0..7 must be zeroed for unrevealed tile (4,2,0) (visibleZ === 0 on camZ === 0).
     const base = (2 * 8 + 4) * 8;
-    for (let w = 0; w < 7; w++) {
+    for (let w = 0; w < 8; w++) {
       expect(frameHidden.cells[base + w]).toBe(0);
     }
     const cell = decodeSnapshotCell(frameHidden, 4, 2);
-    expect(cell.tileMeta & 0x01).toBe(0);
+    expect(cell.tileMeta).toBe(0);
     expect(cell.shape).toBe(0);
     expect(cell.liquidDepth).toBe(0);
     expect(cell.topUnitId).toBe(0);
@@ -1036,5 +1037,196 @@ describe("Phase 7 Slice 7.4: Declarative Blueprints, Breach-and-Seal Loop & Clie
     expect(insp.summary).not.toContain("STRATUM:");
     expect(insp.summary).not.toContain("Unit #");
     expect(insp.summary).not.toContain("L:");
+  });
+
+  test("compileDeclarativeBlueprint tags OPEN_SPACE WANT_WALL prioritySeal symmetrically in all 4 directions", () => {
+    const raws = createStarterRawRegistry();
+    const granite = requireMaterialId(raws, "GRANITE");
+
+    const checkHorizontal = (wildSide: "left" | "right"): boolean => {
+      const h = loadDiorama({
+        raws,
+        seed: 7470,
+        layers: [["#####", "#...#", "#####"]],
+      });
+      const g = h.world.grid;
+      applyTileGeometryAndUpdateRegions(h.world, [
+        { x: 2, y: 1, z: 0, shape: TileShape.OPEN_SPACE, materialId: granite, naturalFlag: false },
+      ]);
+      // Make (1,1,0) and (3,1,0) distinct walkable regions separated by OPEN_SPACE (2,1,0).
+      const fortX = wildSide === "left" ? 3 : 1;
+      const wildX = wildSide === "left" ? 1 : 3;
+      setTileFortOwned(g, fortX, 1, 0, true);
+      setTileFortOwned(g, wildX, 1, 0, false);
+      expect(getTileRegion(h.world.regions, coordsToIndex(g, fortX, 1, 0))).not.toBe(
+        getTileRegion(h.world.regions, coordsToIndex(g, wildX, 1, 0)),
+      );
+      const bp: DeclarativeBlueprint = {
+        name: `open-space-h-${wildSide}`,
+        cells: [{ x: 2, y: 1, z: 0, kind: "WANT_WALL" }],
+      };
+      const cmds = compileDeclarativeBlueprint(bp, createReadonlyWorldView(h.world));
+      expect(cmds.length).toBe(1);
+      const cmd = cmds[0];
+      return cmd?.kind === "DesignateConstruct" && cmd.prioritySeal === true;
+    };
+
+    const checkVertical = (wildSide: "top" | "bottom"): boolean => {
+      const h = loadDiorama({
+        raws,
+        seed: 7471,
+        layers: [["###", "#.#", "#.#", "#.#", "###"]],
+      });
+      const g = h.world.grid;
+      applyTileGeometryAndUpdateRegions(h.world, [
+        { x: 1, y: 2, z: 0, shape: TileShape.OPEN_SPACE, materialId: granite, naturalFlag: false },
+      ]);
+      const fortY = wildSide === "top" ? 3 : 1;
+      const wildY = wildSide === "top" ? 1 : 3;
+      setTileFortOwned(g, 1, fortY, 0, true);
+      setTileFortOwned(g, 1, wildY, 0, false);
+      expect(getTileRegion(h.world.regions, coordsToIndex(g, 1, fortY, 0))).not.toBe(
+        getTileRegion(h.world.regions, coordsToIndex(g, 1, wildY, 0)),
+      );
+      const bp: DeclarativeBlueprint = {
+        name: `open-space-v-${wildSide}`,
+        cells: [{ x: 1, y: 2, z: 0, kind: "WANT_WALL" }],
+      };
+      const cmds = compileDeclarativeBlueprint(bp, createReadonlyWorldView(h.world));
+      expect(cmds.length).toBe(1);
+      const cmd = cmds[0];
+      return cmd?.kind === "DesignateConstruct" && cmd.prioritySeal === true;
+    };
+
+    expect(checkHorizontal("right")).toBe(true);
+    expect(checkHorizontal("left")).toBe(true);
+    expect(checkVertical("bottom")).toBe(true);
+    expect(checkVertical("top")).toBe(true);
+
+    // Enclosed FORT_OWNED OPEN_SPACE room must NOT falsely tag prioritySeal.
+    const hEnclosed = loadDiorama({
+      raws,
+      seed: 7472,
+      layers: [["#####", "#...#", "#####"]],
+    });
+    const ge = hEnclosed.world.grid;
+    applyTileGeometryAndUpdateRegions(hEnclosed.world, [
+      { x: 2, y: 1, z: 0, shape: TileShape.OPEN_SPACE, materialId: granite, naturalFlag: false },
+    ]);
+    setTileFortOwned(ge, 1, 1, 0, true);
+    setTileFortOwned(ge, 3, 1, 0, true);
+    const cmdsEnclosed = compileDeclarativeBlueprint(
+      { name: "enclosed-open-space", cells: [{ x: 2, y: 1, z: 0, kind: "WANT_WALL" }] },
+      createReadonlyWorldView(hEnclosed.world),
+    );
+    expect(cmdsEnclosed.length).toBe(1);
+    expect(cmdsEnclosed[0]?.kind === "DesignateConstruct" && cmdsEnclosed[0].prioritySeal).toBe(
+      undefined,
+    );
+  });
+
+  test("compileDeclarativeBlueprint tags WANT_WALL above active HEAVY aquifer at z - 1 as prioritySeal", () => {
+    const raws = createStarterRawRegistry();
+    const granite = requireMaterialId(raws, "GRANITE");
+    const h = loadDiorama({
+      raws,
+      seed: 7473,
+      layers: [
+        ["###", "###", "###"],
+        ["###", "#.#", "###"],
+      ],
+    });
+    const g = h.world.grid;
+    // Place an active HEAVY aquifer wall directly below (1,1,1) at (1,1,0).
+    setTileAquifer(g, 1, 1, 0, AquiferKind.HEAVY);
+    setTileFortOwned(g, 1, 1, 1, true);
+    h.world.activeAquiferTiles.add(asTileIndex(coordsToIndex(g, 1, 1, 0)));
+
+    const cmdsHeavy = compileDeclarativeBlueprint(
+      { name: "above-heavy-aq", cells: [{ x: 1, y: 1, z: 1, kind: "WANT_WALL" }] },
+      createReadonlyWorldView(h.world),
+    );
+    expect(cmdsHeavy.length).toBe(1);
+    expect(cmdsHeavy[0]).toEqual({
+      kind: "DesignateConstruct",
+      x: 1,
+      y: 1,
+      z: 1,
+      constructKind: "WALL",
+      prioritySeal: true,
+    });
+
+    // By contrast, a non-HEAVY (LIGHT) aquifer directly below must not falsely trigger prioritySeal.
+    setTileAquifer(g, 1, 1, 0, AquiferKind.LIGHT);
+    const cmdsLight = compileDeclarativeBlueprint(
+      { name: "above-light-aq", cells: [{ x: 1, y: 1, z: 1, kind: "WANT_WALL" }] },
+      createReadonlyWorldView(h.world),
+    );
+    expect(cmdsLight.length).toBe(1);
+    expect(cmdsLight[0]?.kind === "DesignateConstruct" && cmdsLight[0].prioritySeal).toBe(
+      undefined,
+    );
+
+    // Ensure no mutation/invariant regressions.
+    applyTileGeometryAndUpdateRegions(h.world, [
+      { x: 1, y: 1, z: 1, shape: TileShape.FLOOR, materialId: granite, naturalFlag: false },
+    ]);
+    auditWorldInvariants(h.world);
+  });
+
+  test("fortSeedTile === breachTile fallback does NOT emit BreachSealed when breachTile is OPEN_SPACE", () => {
+    const raws = createStarterRawRegistry();
+    const granite = requireMaterialId(raws, "GRANITE");
+    const h = loadDiorama({
+      raws,
+      seed: 7474,
+      layers: [
+        ["#####", "#...#", "#...#", "#...#", "#####"],
+        ["#####", "#...#", "#...#", "#...#", "#####"],
+      ],
+    });
+    const g = h.world.grid;
+    applyTileGeometryAndUpdateRegions(h.world, [
+      { x: 2, y: 2, z: 1, shape: TileShape.OPEN_SPACE, materialId: granite, naturalFlag: false },
+      { x: 1, y: 2, z: 0, shape: TileShape.STAIR_UP_DOWN, materialId: granite, naturalFlag: false },
+      { x: 1, y: 2, z: 1, shape: TileShape.STAIR_UP_DOWN, materialId: granite, naturalFlag: false },
+    ]);
+    const breachTile = asTileIndex(coordsToIndex(g, 2, 2, 1));
+    const wildTile = asTileIndex(coordsToIndex(g, 2, 2, 0));
+    const sharedReg = getTileRegion(h.world.regions, wildTile);
+    expect(sharedReg).toBe(getTileRegion(h.world.regions, coordsToIndex(g, 1, 2, 1)));
+
+    // Case 1: OPEN_SPACE breachTile with shared fort/wild region must remain active.
+    h.world.tactical.nextBreachId = 2;
+    h.world.tactical.breachObjectives.set(1, {
+      id: 1,
+      tile: breachTile,
+      layer: StratumLayer.HELL,
+      fortRegionId: sharedReg,
+      fortSeedTile: breachTile,
+      wildSeedTile: wildTile,
+      squadId: null,
+      active: true,
+    });
+    let evs = stepWorld(h.world, []);
+    expect(evs.some((e) => e.kind === "BreachSealed")).toBe(false);
+    expect(h.world.tactical.breachObjectives.get(1)?.active).toBe(true);
+
+    // Case 2: Even when fortRegionId is NO_REGION, OPEN_SPACE breachTile must NOT trigger SOLID_WALL fallback.
+    const obj = h.world.tactical.breachObjectives.get(1);
+    if (obj === undefined) throw new Error("Missing breach objective 1");
+    h.world.tactical.breachObjectives.set(1, { ...obj, fortRegionId: NO_REGION });
+    evs = stepWorld(h.world, []);
+    expect(evs.some((e) => e.kind === "BreachSealed")).toBe(false);
+    expect(h.world.tactical.breachObjectives.get(1)?.active).toBe(true);
+
+    // Case 3: Once breachTile becomes SOLID_WALL, fallback seals cleanly.
+    applyTileGeometryAndUpdateRegions(h.world, [
+      { x: 2, y: 2, z: 1, shape: TileShape.SOLID_WALL, materialId: granite, naturalFlag: false },
+    ]);
+    evs = stepWorld(h.world, []);
+    expect(evs.some((e) => e.kind === "BreachSealed" && e.breachId === 1)).toBe(true);
+    expect(h.world.tactical.breachObjectives.get(1)?.active).toBe(false);
+    auditWorldInvariants(h.world);
   });
 });

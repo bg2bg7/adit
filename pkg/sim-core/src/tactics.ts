@@ -32,6 +32,7 @@ import {
   getTileMaterial,
   getTileMetaAt,
   getTileShape,
+  getTileShapeAt,
   inBounds,
   indexToX,
   indexToY,
@@ -1884,7 +1885,7 @@ export function stepTacticalBreaches(
       fortRegion === NO_REGION &&
       obj.fortSeedTile !== undefined &&
       obj.fortSeedTile === obj.tile &&
-      !isTileWalkableAt(g, obj.tile)
+      getTileShapeAt(g, obj.tile) === TileShape.SOLID_WALL
     ) {
       obj.active = false;
       events.push({

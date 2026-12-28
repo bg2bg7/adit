@@ -2025,6 +2025,11 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
       if (y > 0 && world.activeAquiferTiles.has(toIdx(x, y - 1, z))) return true;
       if (y + 1 < height && world.activeAquiferTiles.has(toIdx(x, y + 1, z))) return true;
       if (z + 1 < depth && world.activeAquiferTiles.has(toIdx(x, y, z + 1))) return true;
+      if (z > 0 && world.activeAquiferTiles.has(toIdx(x, y, z - 1))) {
+        const { chunk, offset } = resolveTile(x, y, z - 1);
+        const belowAq = ((chunk.tileMeta[offset] ?? 0) >>> 1) & 0x03;
+        if (belowAq === 2) return true; // AquiferKind.HEAVY
+      }
       return false;
     },
     getTileStratumLayer(x: number, y: number, z: number): StratumLayer {
