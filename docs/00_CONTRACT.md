@@ -1,6 +1,6 @@
 # Adit — Permanent Architectural Contract (`00_CONTRACT.md`)
 
-This document defines the immutable cross-phase boundaries for **Adit**. All five development phases build on these invariants.
+This document defines the immutable cross-phase boundaries for **Adit**. All active development phases (Phases 1–8) and post-Phase 8 horizons (`docs/LONG_TERM_ROADMAP.md`) build on these invariants.
 
 ---
 
@@ -12,7 +12,7 @@ This document defines the immutable cross-phase boundaries for **Adit**. All fiv
 - **Masterwork & Post-0.47 QoL Defaults (Baked into Core):**
   1. **Consolidated Raws:** ~8 functional rock classes (Flux, Igneous, Sedimentary, Obsidian, plus distinct ores) rather than 50+ redundant stone types.
   2. **Native Fungible Stacks:** Raw materials (boulders, logs, bars, blocks, seeds, booze) stack by `(materialId, itemType)` as one item entity with a `count` field.
-  3. **Single Cavern Layer:** One rich subterranean cavern layer instead of three overlapping pathing mazes.
+  3. **Single Cavern Layer (Phases 1–6 MVP) -> Compact 96-Z Progression Stack (Phase 7+):** Phases 1–6 use one subterranean cavern layer; Phase 7 expands verticality to a 6-chunk 96-Z stack (Surface -> Aquifer -> Upper Caves -> 2 Caverns -> Shallow Magma -> dormant Hell) gated by `tileFlags.isRevealed` so unbreached layers consume zero CPU ticks.
   4. **Abstracted Vermin & Lightweight Spatter:** Vermin are spoilage/cat counters, not pathing entities. Surface spatter is at most a single decaying `uint8` tile flag (`NONE | MUD | BLOOD | VOMIT`); no per-item or per-body-part contaminant bloat.
   5. **Clean Wear:** Omit clothing wear in MVP; if added later, tattered items auto-unclaim and recycle cleanly.
   6. **v50+ Ergonomics:** Zones decoupled from furniture (with room flood-fill), auto-suspended building plans (`buildingplan` / `suspendmanager` behavior), resizable tile-set stockpiles, native `workflow` stock-condition work orders, and hybrid labor (skill-prioritized defaults + specialist lock + built-in `Tab` Therapist matrix).
@@ -60,6 +60,7 @@ Treat `pkg/client-sdl`, in-process `pkg/plugins-std`, and external CLI tools (`a
 - **Bijective Relational Tables:**
   - `PlacementTable`: Every item exists in **exactly one** location (on a tile, inside a container, or held/equipped by a unit).
   - `ReservationTable`: Bidirectional mapping (`JobId <-> ResourceId`) for tools, materials, tiles, and workshop slots. Dead/cancelled units hold zero reservations.
+  - `RelationTable` (Phase 6+): Persistent standing coordination orders (`ESCORT`, `WATCH_AND_ALERT`, `SUPPLY_FEED`, `BUDDY_PAIR`, `CLEAR_BEHIND`, `RELIEVE_SHIFT`) between units, zone-roles, and squads; auto-cleaned on death/exile and verified by `auditWorldInvariants(world)`.
 - **Post-Tick Invariant Auditor:** `auditWorldInvariants(world)` verifies spatial bijection, reservation reciprocity, and voxel consistency (solid walls hold 0 liquid depth; ramp tops match upper-z flags).
 - **Binary Save Header:** All save files start with a magic header + `schemaVersion: uint32` + compressed binary payload (e.g., MessagePack/custom binary + Zstd) + deterministic world hash.
 
@@ -73,3 +74,14 @@ Do **not** introduce fine-grained intra-tick locks or shared-memory mutation ins
 2. **Fortress Worker (`sim-core`):** Single writer to authoritative `WorldState` + in-process plugin hooks; publishes render/UI snapshots at tick end.
 3. **Macro World Worker (`civ-core`):** Runs once per in-game day (~1,200 fort ticks); exchanges small deterministic boundary events (`CaravanArrived`, `SiegeSpawned`, `MigrantsDispatched`, `ExpeditionReturned`, `EnvoyTreatyProposed`) via `postMessage`.
 4. **Persistence / IPC Worker:** Handles Zstd autosave compression, world/embark generation, Legends queries, and external Unix socket JSON-RPC with zero frame stutter.
+
+---
+
+## 6. Forward-Compatibility Guardrails (Horizons A–D)
+
+Enforce these constraints during Phases 6–8 without loading `docs/LONG_TERM_ROADMAP.md`:
+
+1. **O(1) Snapshot Branching Ready (Horizon A):** Keep 100% of `sim-core` and `civ-core` state in flat, contiguous, copyable `TypedArray` buffers and plain JSON-serializable structs; never couple tick advancement to wall-clock timers or SDL3 frames.
+2. **Unified Chunk & Discriminated-Union Extensibility (Horizon B):** Keep `LinkTable`, `RelationTable`, and `Zone` extensible via discriminated unions; Hell (`Z 15 → 0`) and caverns must use standard `16x16x16` chunks, `WalkableRegion`, and breach events—no special-cased map modes.
+3. **Multi-Fort Boundary Isolation (Horizon C):** `sim-core` and `civ-core` communicate exclusively via timestamped serializable `pkg/protocol` boundary payloads keyed by node/`SettlementId` (never assume only one fortress node exists).
+4. **FFI-Ready SAB Layouts & Pure Raw IDs (Horizon D):** Keep hot-loop arrays (`chunks`, `regions`, `tileFlags`, `liquidDepth`) in `SharedArrayBuffer`-backed `TypedArray`s and resolve all creatures, materials, items, and glyphs via `pkg/raws` integer IDs and TOML manifests.
