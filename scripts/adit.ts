@@ -294,6 +294,9 @@ if (import.meta.main) {
   if (cliArgs[0] === "arena") {
     const { runArenaCli } = await import("./arena");
     await runArenaCli(cliArgs.slice(1));
+  } else if (cliArgs[0] === "render-timelapse") {
+    const { runTimelapseCli } = await import("./timelapse-cli");
+    await runTimelapseCli(cliArgs.slice(1));
   } else {
     await runClientLauncher(cliArgs);
   }

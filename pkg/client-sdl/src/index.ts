@@ -47,7 +47,17 @@ export {
   type LayerQuadCounts,
   SIDEBAR_UI_COLS,
 } from "./frame-builder";
-export { decodePngRgba, encodePngRgba, type RgbaImage } from "./png";
+export {
+  type ApngDecodedInfo,
+  type ApngFrameOptions,
+  type ApngStreamEncoder,
+  createApngStream,
+  decodeApngInfo,
+  decodePngRgba,
+  encodeApngRgba,
+  encodePngRgba,
+  type RgbaImage,
+} from "./png";
 export {
   createSoundSenseBridge,
   formatTickEventForSoundSense,
@@ -70,6 +80,13 @@ export {
   type TilesetOverrideRule,
   type TilesetPack,
 } from "./tileset";
+export {
+  composeContactSheetRgba,
+  encodeTimelapsePng,
+  type RasterizeOptions,
+  rasterizeFrameGeometry,
+  type TimelapseEncodeOptions,
+} from "./timelapse";
 export {
   type BoxCorner,
   type CivSubView,
