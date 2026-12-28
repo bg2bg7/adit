@@ -92,6 +92,7 @@ import {
   stepFluids,
   stepTemperatures,
   wakeFluidAt,
+  wakeTempAround,
 } from "./fluids";
 import {
   coordsToIndex,
@@ -119,6 +120,7 @@ import {
   setTileFlagsAt,
   setTileGeometry,
   setTileLiquid,
+  setTilePrioritySealAt,
   TileFlag,
   TileMetaFlag,
   TileShape,
@@ -352,6 +354,7 @@ export const JobKind = {
   SUPPLY_FEED: 29,
   SAPPER_BREACH: 30,
   RETREAT_EDGE: 31,
+  CONSTRUCT_TERRAIN: 32,
 } as const;
 export type JobKind = (typeof JobKind)[keyof typeof JobKind];
 
@@ -663,6 +666,31 @@ export type SimCommand =
       readonly x1: number;
       readonly y1: number;
       readonly z1: number;
+    }
+  | {
+      readonly kind: "DesignateConstruct";
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly constructKind: TerrainConstructKind;
+      readonly prioritySeal?: boolean;
+    }
+  | {
+      readonly kind: "DesignateConstructBox";
+      readonly x0: number;
+      readonly y0: number;
+      readonly z0: number;
+      readonly x1: number;
+      readonly y1: number;
+      readonly z1: number;
+      readonly constructKind: TerrainConstructKind;
+      readonly prioritySeal?: boolean;
+    }
+  | {
+      readonly kind: "CancelConstruct";
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
     }
   | {
       readonly kind: "SpawnDebugEntity";
@@ -1049,6 +1077,17 @@ export type SimEvent =
       readonly x: number;
       readonly y: number;
       readonly z: number;
+    }
+  | {
+      readonly kind: "TerrainConstructed";
+      readonly tick: number;
+      readonly tileIndex: TileIndex;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly constructKind: TerrainConstructKind;
+      readonly materialId: MaterialId;
+      readonly prioritySeal: boolean;
     }
   | {
       readonly kind: "JobCompleted";
@@ -1760,6 +1799,73 @@ function canDesignateTile(
   }
 }
 
+function constructKindToShape(kind: TerrainConstructKind): TileShape {
+  switch (kind) {
+    case "WALL":
+      return TileShape.SOLID_WALL;
+    case "FLOOR":
+      return TileShape.FLOOR;
+    case "STAIR_UP":
+      return TileShape.STAIR_UP;
+    case "STAIR_DOWN":
+      return TileShape.STAIR_DOWN;
+    case "STAIR_UP_DOWN":
+      return TileShape.STAIR_UP_DOWN;
+    default:
+      return assertNever(kind);
+  }
+}
+
+function canConstructTerrainAt(
+  world: WorldState,
+  x: number,
+  y: number,
+  z: number,
+  kind: TerrainConstructKind,
+): boolean {
+  if (!inBounds(world.grid, x, y, z)) return false;
+  const shape = getTileShape(world.grid, x, y, z);
+  switch (kind) {
+    case "WALL":
+      return shape !== TileShape.SOLID_WALL;
+    case "FLOOR":
+      return shape !== TileShape.SOLID_WALL && shape !== TileShape.FLOOR;
+    case "STAIR_UP":
+      return shape !== TileShape.SOLID_WALL && shape !== TileShape.STAIR_UP;
+    case "STAIR_DOWN":
+      return shape !== TileShape.SOLID_WALL && shape !== TileShape.STAIR_DOWN;
+    case "STAIR_UP_DOWN":
+      return shape !== TileShape.SOLID_WALL && shape !== TileShape.STAIR_UP_DOWN;
+    default:
+      return assertNever(kind);
+  }
+}
+
+function applyConstructionDesignation(
+  world: WorldState,
+  x: number,
+  y: number,
+  z: number,
+  kind: TerrainConstructKind,
+  prioritySeal: boolean,
+  events: SimEvent[],
+): void {
+  if (!canConstructTerrainAt(world, x, y, z, kind)) return;
+  const tileIdx = coordsToIndex(world.grid, x, y, z);
+  const existing = world.constructions.get(tileIdx);
+  if (existing !== undefined) {
+    if (existing.kind === kind && existing.prioritySeal === prioritySeal) return;
+    if (existing.kind !== kind) {
+      const rj = getReservingJob(world.reservations, ResourceKind.TILE, tileIdx);
+      if (rj !== NO_JOB && getU8(world.jobs.columns.kind, rj) === JobKind.CONSTRUCT_TERRAIN) {
+        cancelJob(world, rj, "DESIGNATION_CANCELLED", events);
+      }
+    }
+  }
+  world.constructions.set(tileIdx, { kind, prioritySeal });
+  setTilePrioritySealAt(world.grid, tileIdx, prioritySeal);
+}
+
 function releaseJobAndReindexItems(world: WorldState, jobId: JobId): void {
   const released = releaseAllForJob(world.reservations, jobId);
   for (const ref of released) {
@@ -2466,6 +2572,50 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
             }
           }
         }
+      }
+      break;
+    }
+
+    case "DesignateConstruct": {
+      applyConstructionDesignation(
+        world,
+        cmd.x,
+        cmd.y,
+        cmd.z,
+        cmd.constructKind,
+        cmd.prioritySeal === true,
+        events,
+      );
+      break;
+    }
+
+    case "DesignateConstructBox": {
+      const minX = Math.max(0, Math.min(cmd.x0, cmd.x1));
+      const maxX = Math.min(world.grid.width - 1, Math.max(cmd.x0, cmd.x1));
+      const minY = Math.max(0, Math.min(cmd.y0, cmd.y1));
+      const maxY = Math.min(world.grid.height - 1, Math.max(cmd.y0, cmd.y1));
+      const minZ = Math.max(0, Math.min(cmd.z0, cmd.z1));
+      const maxZ = Math.min(world.grid.depth - 1, Math.max(cmd.z0, cmd.z1));
+      const prioritySeal = cmd.prioritySeal === true;
+
+      for (let z = minZ; z <= maxZ; z++) {
+        for (let y = minY; y <= maxY; y++) {
+          for (let x = minX; x <= maxX; x++) {
+            applyConstructionDesignation(world, x, y, z, cmd.constructKind, prioritySeal, events);
+          }
+        }
+      }
+      break;
+    }
+
+    case "CancelConstruct": {
+      if (!inBounds(world.grid, cmd.x, cmd.y, cmd.z)) break;
+      const tileIdx = coordsToIndex(world.grid, cmd.x, cmd.y, cmd.z);
+      world.constructions.delete(tileIdx);
+      setTilePrioritySealAt(world.grid, tileIdx, false);
+      const jobId = getReservingJob(world.reservations, ResourceKind.TILE, tileIdx);
+      if (jobId !== NO_JOB && getU8(world.jobs.columns.kind, jobId) === JobKind.CONSTRUCT_TERRAIN) {
+        cancelJob(world, jobId, "DESIGNATION_CANCELLED", events);
       }
       break;
     }
@@ -5583,6 +5733,21 @@ function assignJobs(world: WorldState): void {
   miningTargets.sort((a, b) => a - b);
   smoothTargets.sort((a, b) => a - b);
 
+  const prioritySealTargets: TileIndex[] = [];
+  const terrainConstructTargets: TileIndex[] = [];
+  if (world.constructions.size > 0) {
+    for (const [tileIdx, plan] of world.constructions) {
+      if (isResourceReserved(world.reservations, ResourceKind.TILE, tileIdx)) continue;
+      if (plan.prioritySeal) {
+        prioritySealTargets.push(tileIdx);
+      } else {
+        terrainConstructTargets.push(tileIdx);
+      }
+    }
+    prioritySealTargets.sort((a, b) => a - b);
+    terrainConstructTargets.sort((a, b) => a - b);
+  }
+
   const readyBuildings: BuildingId[] = [];
   const harvestFarms: BuildingId[] = [];
   const queuedWorkshops: BuildingId[] = [];
@@ -5679,9 +5844,11 @@ function assignJobs(world: WorldState): void {
     // 4. Score available work categories via hybrid labor matching
     const candidates: {
       category:
+        | "PRIORITY_SEAL"
         | "MINE"
         | "SMOOTH"
         | "CONSTRUCT"
+        | "CONSTRUCT_TERRAIN"
         | "HARVEST"
         | "REACTION"
         | "HAUL"
@@ -5690,6 +5857,11 @@ function assignJobs(world: WorldState): void {
         | "MEDICAL";
       score: number;
     }[] = [];
+    const prioritySealScore =
+      prioritySealTargets.length > 0 ? canUnitTakeLabor(world, unitId, LABOR_BIT_MASONRY) : -1;
+    if (prioritySealScore >= 0) {
+      candidates.push({ category: "PRIORITY_SEAL", score: prioritySealScore + 10 });
+    }
     const rescueScore =
       rescuePatients.length > 0
         ? Math.max(
@@ -5713,6 +5885,11 @@ function assignJobs(world: WorldState): void {
     const buildScore =
       readyBuildings.length > 0 ? canUnitTakeLabor(world, unitId, LABOR_BIT_CONSTRUCTION) : -1;
     if (buildScore >= 0) candidates.push({ category: "CONSTRUCT", score: buildScore + 3 });
+    const terrainBuildScore =
+      terrainConstructTargets.length > 0 ? canUnitTakeLabor(world, unitId, LABOR_BIT_MASONRY) : -1;
+    if (terrainBuildScore >= 0) {
+      candidates.push({ category: "CONSTRUCT_TERRAIN", score: terrainBuildScore + 3 });
+    }
     const harvestScore =
       harvestFarms.length > 0 ? canUnitTakeLabor(world, unitId, LABOR_BIT_FARMING) : -1;
     if (harvestScore >= 0) candidates.push({ category: "HARVEST", score: harvestScore + 4 });
@@ -5738,7 +5915,15 @@ function assignJobs(world: WorldState): void {
     for (const cand of candidates) {
       if (assigned) break;
 
-      if (cand.category === "RESCUE") {
+      if (cand.category === "PRIORITY_SEAL") {
+        assigned = tryAssignTerrainConstruction(
+          world,
+          unitId,
+          unitTile,
+          unitRegion,
+          prioritySealTargets,
+        );
+      } else if (cand.category === "RESCUE") {
         assigned = tryAssignPatientRescue(world, unitId, unitTile, unitRegion, rescuePatients);
       } else if (cand.category === "MEDICAL") {
         assigned = tryAssignMedicalTreatment(world, unitId, unitTile, unitRegion, admittedPatients);
@@ -5750,6 +5935,14 @@ function assignJobs(world: WorldState): void {
         assigned = tryAssignSmoothing(world, unitId, unitTile, unitRegion, smoothTargets);
       } else if (cand.category === "CONSTRUCT") {
         assigned = tryAssignConstruction(world, unitId, unitTile, unitRegion, readyBuildings);
+      } else if (cand.category === "CONSTRUCT_TERRAIN") {
+        assigned = tryAssignTerrainConstruction(
+          world,
+          unitId,
+          unitTile,
+          unitRegion,
+          terrainConstructTargets,
+        );
       } else if (cand.category === "HARVEST") {
         assigned = tryAssignFarmHarvest(world, unitId, unitTile, unitRegion, harvestFarms);
       } else if (cand.category === "REACTION") {
@@ -5984,6 +6177,86 @@ function tryAssignConstruction(
     world.units.columns.status[unitId] = UnitStatus.WORKING;
     world.units.columns.activeJobId[unitId] = jobId;
     world.units.paths.set(unitId, path);
+    return true;
+  }
+  return false;
+}
+
+function tryAssignTerrainConstruction(
+  world: WorldState,
+  unitId: UnitId,
+  unitTile: TileIndex,
+  unitRegion: RegionId,
+  targets: TileIndex[],
+): boolean {
+  if (targets.length === 0) return false;
+  const blockTypeId = requireItemTypeId(world.raws, "BLOCK");
+  const boulderTypeId = requireItemTypeId(world.raws, "BOULDER");
+  const logTypeId = requireItemTypeId(world.raws, "LOG");
+  const materialPriority = [blockTypeId, boulderTypeId, logTypeId] as const;
+
+  const ordered = targets
+    .filter(
+      (t) =>
+        world.constructions.has(t) && !isResourceReserved(world.reservations, ResourceKind.TILE, t),
+    )
+    .map((t) => ({ tile: t, prioritySeal: world.constructions.get(t)?.prioritySeal === true }))
+    .sort((a, b) => (a.prioritySeal ? 0 : 1) - (b.prioritySeal ? 0 : 1) || a.tile - b.tile);
+
+  for (const entry of ordered) {
+    const targetTile = entry.tile;
+    let chosenItemId: ItemId = NO_ITEM;
+    let chosenItemTypeId: ItemTypeId = NO_ITEM_TYPE;
+    let itemPath: TileIndex[] | null = null;
+    let chosenWorkTile: TileIndex | null = null;
+
+    for (const candTypeId of materialPriority) {
+      const found = findClosestFreeItemOfTypeInRegion(world, candTypeId, unitRegion, targetTile, 1);
+      if (found === NO_ITEM) continue;
+      const itemTile = asTileIndex(getItemLocationTarget(world.placement, found));
+      const p = findPath3D(world.grid, world.regions, unitTile, itemTile, world.pathScratch);
+      if (p === null) continue;
+      const workChoice = chooseReachableWorkTile(world, itemTile, targetTile);
+      if (workChoice === null) continue;
+      chosenItemId = found;
+      chosenItemTypeId = candTypeId;
+      itemPath = p;
+      chosenWorkTile = workChoice.workTile;
+      break;
+    }
+
+    if (chosenItemId === NO_ITEM || itemPath === null || chosenWorkTile === null) continue;
+
+    const jobId = allocateJob(world);
+    if (!reserveResource(world.reservations, jobId, ResourceKind.TILE, targetTile)) {
+      world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
+      continue;
+    }
+    const splitId = splitItemStack(world, chosenItemId, 1);
+    if (!reserveResource(world.reservations, jobId, ResourceKind.ITEM, splitId)) {
+      releaseResource(world.reservations, jobId, ResourceKind.TILE, targetTile);
+      world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
+      continue;
+    }
+    removeFreeItemFromIndex(world.placement, splitId, chosenItemTypeId, unitRegion);
+
+    const jc = world.jobs.columns;
+    jc.kind[jobId] = JobKind.CONSTRUCT_TERRAIN;
+    jc.step[jobId] = JobStep.FETCH_ITEM;
+    jc.unitId[jobId] = unitId;
+    jc.targetTile[jobId] = targetTile;
+    jc.workTile[jobId] = chosenWorkTile;
+    jc.itemId[jobId] = splitId;
+    jc.itemCount[jobId] = 1;
+    jc.laborBit[jobId] = LABOR_BIT_MASONRY;
+    jc.ticksRemaining[jobId] = applySkillSpeedup(
+      6,
+      getU8(world.units.columns.skillMasonry, unitId),
+    );
+    world.units.columns.status[unitId] = UnitStatus.WORKING;
+    world.units.columns.activeJobId[unitId] = jobId;
+    world.units.columns.moveCooldown[unitId] = 0;
+    world.units.paths.set(unitId, itemPath);
     return true;
   }
   return false;
@@ -6688,6 +6961,11 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
       }
     }
 
+    if (kind === JobKind.CONSTRUCT_TERRAIN && !world.constructions.has(targetTile)) {
+      cancelJob(world, jobId, "DESIGNATION_CANCELLED", events);
+      continue;
+    }
+
     if (
       (kind === JobKind.CONSTRUCT ||
         kind === JobKind.REACTION ||
@@ -7021,6 +7299,89 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
             tick: world.tick,
             buildingId: bId,
             workshopTypeId: wsTypeId,
+          });
+          events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
+        } else if (kind === JobKind.CONSTRUCT_TERRAIN) {
+          const plan = world.constructions.get(targetTile);
+          if (plan === undefined) {
+            cancelJob(world, jobId, "INVALID_TARGET", events);
+            break;
+          }
+          const itemId = asItemId(getU32(jc.itemId, jobId));
+          let matId: MaterialId = requireMaterialId(world.raws, "GRANITE");
+          if (itemId !== NO_ITEM && getU8(world.items.columns.alive, itemId) === 1) {
+            matId = asMaterialId(getU16(world.items.columns.materialId, itemId));
+            consumeItem(world, itemId, 1);
+          }
+          const tx = indexToX(world.grid, targetTile);
+          const ty = indexToY(world.grid, targetTile);
+          const tz = indexToZ(world.grid, targetTile);
+          const targetShape = constructKindToShape(plan.kind);
+          world.constructions.delete(targetTile);
+          setTilePrioritySealAt(world.grid, targetTile, false);
+          applyTileGeometryAndUpdateRegions(world, [
+            { x: tx, y: ty, z: tz, shape: targetShape, materialId: matId, naturalFlag: false },
+          ]);
+
+          // Safely displace or crush any alive units/items left on a non-walkable constructed tile.
+          if (!isTileWalkableAt(world.grid, targetTile)) {
+            const safeTile = findAdjacentWalkableTile(world, targetTile);
+            for (let rawId = 1; rawId < world.units.nextId; rawId++) {
+              const uId = asUnitId(rawId);
+              if (getU8(uc.alive, uId) === 0) continue;
+              if (asTileIndex(getU32(uc.tileIndex, uId)) !== targetTile) continue;
+              if (
+                safeTile !== null &&
+                safeTile !== targetTile &&
+                isTileWalkableAt(world.grid, safeTile)
+              ) {
+                uc.tileIndex[uId] = safeTile;
+                world.units.paths.delete(uId);
+                const activeJob = asJobId(getU32(uc.activeJobId, uId));
+                if (activeJob !== NO_JOB && activeJob !== jobId) {
+                  cancelJob(world, activeJob, "NO_PATH", events);
+                }
+              } else {
+                killUnit(world, uId, events);
+              }
+            }
+            const displacedItems = [...getItemsOnTile(world.placement, targetTile)];
+            for (const dItemId of displacedItems) {
+              if (getU8(world.items.columns.alive, dItemId) === 0) continue;
+              const reserved = isResourceReserved(world.reservations, ResourceKind.ITEM, dItemId);
+              if (
+                safeTile !== null &&
+                safeTile !== targetTile &&
+                isTileWalkableAt(world.grid, safeTile)
+              ) {
+                mergeOrPlaceItemOnTile(world, dItemId, safeTile, NO_REGION, reserved);
+              } else {
+                if (reserved) {
+                  const rj = getReservingJob(world.reservations, ResourceKind.ITEM, dItemId);
+                  if (rj !== NO_JOB && rj !== jobId) {
+                    cancelJob(world, rj, "INVALID_TARGET", events);
+                  }
+                }
+                consumeItem(world, dItemId, 999999);
+              }
+            }
+          }
+
+          wakeFluidAt(world, tx, ty, tz);
+          if (tz > 0) wakeFluidAt(world, tx, ty, tz - 1);
+          wakeTempAround(world, tx, ty, tz);
+
+          completeJobCleanup(world, jobId, unitId);
+          events.push({
+            kind: "TerrainConstructed",
+            tick: world.tick,
+            tileIndex: targetTile,
+            x: tx,
+            y: ty,
+            z: tz,
+            constructKind: plan.kind,
+            materialId: matId,
+            prioritySeal: plan.prioritySeal,
           });
           events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
         } else if (kind === JobKind.PULL_LEVER) {

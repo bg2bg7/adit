@@ -46,6 +46,7 @@ import type {
   AlertAction,
   AquiferKind,
   BuildingStatus,
+  ConstructionPlan,
   DebugEntityKind,
   DesignationFlag,
   EconomyPolicy,
@@ -67,6 +68,7 @@ import type {
   SquadSchedule,
   StockpilePresetCode,
   StratumLayer,
+  TerrainConstructKind,
   ThoughtKind,
   TileShape,
   UnitFaction,
@@ -283,6 +285,7 @@ export interface ReadonlyWorldView {
   getTileTemperature(x: number, y: number, z: number): number;
   getTileSpatter(x: number, y: number, z: number): SpatterFlag;
   getTileDesignation(x: number, y: number, z: number): DesignationFlag;
+  getConstructionPlan(x: number, y: number, z: number): ConstructionPlan | undefined;
   getTileRegion(x: number, y: number, z: number): RegionId;
   getTileItems(x: number, y: number, z: number): readonly ItemSnapshot[];
   getTileBuildingId(x: number, y: number, z: number): BuildingId;
@@ -433,6 +436,17 @@ const VALID_SIEGE_OBJECTIVES: ReadonlySet<string> = new Set<SiegeObjectiveKind>(
 ]);
 const VALID_WEAPON_TIERS: ReadonlySet<string> = new Set(["CRUDE", "IRON", "STEEL"]);
 const VALID_ENDPOINT_MODES: ReadonlySet<string> = new Set(["SOURCE", "DRAIN", "CLEAR"]);
+const VALID_TERRAIN_CONSTRUCT_KINDS: ReadonlySet<string> = new Set<TerrainConstructKind>([
+  "WALL",
+  "FLOOR",
+  "STAIR_UP",
+  "STAIR_DOWN",
+  "STAIR_UP_DOWN",
+]);
+
+function isValidTerrainConstructKind(value: unknown): value is TerrainConstructKind {
+  return typeof value === "string" && VALID_TERRAIN_CONSTRUCT_KINDS.has(value);
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -491,6 +505,63 @@ export function validateCommand(raw: unknown): Command {
       throw new Error("Invalid CancelDesignation command payload");
     }
     return { kind: "CancelDesignation", x0, y0, z0, x1, y1, z1 };
+  }
+  if (kind === "DesignateConstruct") {
+    const { x, y, z, constructKind, prioritySeal } = raw;
+    if (
+      !isFiniteInt(x) ||
+      !isFiniteInt(y) ||
+      !isFiniteInt(z) ||
+      !isValidTerrainConstructKind(constructKind)
+    ) {
+      throw new Error("Invalid DesignateConstruct command payload");
+    }
+    if (prioritySeal !== undefined && typeof prioritySeal !== "boolean") {
+      throw new Error("DesignateConstruct.prioritySeal must be a boolean");
+    }
+    return {
+      kind: "DesignateConstruct",
+      x,
+      y,
+      z,
+      constructKind,
+      ...(prioritySeal !== undefined ? { prioritySeal } : {}),
+    };
+  }
+  if (kind === "DesignateConstructBox") {
+    const { x0, y0, z0, x1, y1, z1, constructKind, prioritySeal } = raw;
+    if (
+      !isFiniteInt(x0) ||
+      !isFiniteInt(y0) ||
+      !isFiniteInt(z0) ||
+      !isFiniteInt(x1) ||
+      !isFiniteInt(y1) ||
+      !isFiniteInt(z1) ||
+      !isValidTerrainConstructKind(constructKind)
+    ) {
+      throw new Error("Invalid DesignateConstructBox command payload");
+    }
+    if (prioritySeal !== undefined && typeof prioritySeal !== "boolean") {
+      throw new Error("DesignateConstructBox.prioritySeal must be a boolean");
+    }
+    return {
+      kind: "DesignateConstructBox",
+      x0,
+      y0,
+      z0,
+      x1,
+      y1,
+      z1,
+      constructKind,
+      ...(prioritySeal !== undefined ? { prioritySeal } : {}),
+    };
+  }
+  if (kind === "CancelConstruct") {
+    const { x, y, z } = raw;
+    if (!isFiniteInt(x) || !isFiniteInt(y) || !isFiniteInt(z)) {
+      throw new Error("Invalid CancelConstruct command payload");
+    }
+    return { kind: "CancelConstruct", x, y, z };
   }
   if (kind === "SpawnDebugEntity") {
     const {
@@ -1950,6 +2021,11 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
     getTileDesignation(x: number, y: number, z: number): DesignationFlag {
       const { chunk, offset } = resolveTile(x, y, z);
       return (chunk.designationFlags[offset] ?? 0) as DesignationFlag;
+    },
+    getConstructionPlan(x: number, y: number, z: number): ConstructionPlan | undefined {
+      const plan = world.constructions.get(toIdx(x, y, z));
+      if (plan === undefined) return undefined;
+      return Object.freeze({ kind: plan.kind, prioritySeal: plan.prioritySeal });
     },
     getTileRegion(x: number, y: number, z: number): RegionId {
       const idx = toIdx(x, y, z);
