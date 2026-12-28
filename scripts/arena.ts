@@ -50,8 +50,12 @@ const DEBUG_COMMAND_KINDS: ReadonlySet<string> = new Set([
 ]);
 
 const HEX16_REGEX = /^[0-9a-f]{16}$/;
-const DECIMAL_SEED_REGEX = /^[+-]?\d+$/;
+const DECIMAL_SEED_REGEX = /^\d+$/;
 const HEX_SEED_REGEX = /^0[xX][0-9a-fA-F]+$/;
+const MAX_U64_SEED = 0xffffffffffffffffn;
+const MAX_EMBARK_WIDTH = 256;
+const MAX_EMBARK_HEIGHT = 256;
+const MAX_EMBARK_DEPTH = 128;
 
 export interface FarmManifest {
   readonly engine_commit: string;
@@ -120,15 +124,20 @@ function isSafePositiveInt(value: unknown): value is number {
 
 export function parseSeedBigInt(seedText: string): bigint {
   const trimmed = seedText.trim();
+  let seed: bigint;
   if (HEX_SEED_REGEX.test(trimmed)) {
-    return BigInt(trimmed);
+    seed = BigInt(trimmed);
+  } else if (DECIMAL_SEED_REGEX.test(trimmed)) {
+    seed = BigInt(trimmed);
+  } else {
+    throw new Error(
+      `Invalid world_seed "${seedText}": expected unsigned decimal integer or 0x-prefixed hex string`,
+    );
   }
-  if (DECIMAL_SEED_REGEX.test(trimmed)) {
-    return BigInt(trimmed);
+  if (seed < 0n || seed > MAX_U64_SEED) {
+    throw new Error(`world_seed "${seedText}" out of u64 range (0..${MAX_U64_SEED.toString()})`);
   }
-  throw new Error(
-    `Invalid world_seed "${seedText}": expected decimal integer or 0x-prefixed hex string`,
-  );
+  return seed;
 }
 
 /**
@@ -163,10 +172,12 @@ export function parseFarmManifest(tomlText: string): FarmManifest {
   if (typeof rawSeed === "string") {
     parseSeedBigInt(rawSeed);
     worldSeed = rawSeed.trim();
-  } else if (typeof rawSeed === "number" && Number.isSafeInteger(rawSeed)) {
+  } else if (typeof rawSeed === "number" && Number.isSafeInteger(rawSeed) && rawSeed >= 0) {
     worldSeed = String(rawSeed);
   } else {
-    throw new Error("farm.toml field 'world_seed' must be a decimal/hex string or safe integer");
+    throw new Error(
+      "farm.toml field 'world_seed' must be an unsigned decimal/hex string or non-negative safe integer",
+    );
   }
 
   const embarkRaw = doc["embark_size"];
@@ -181,10 +192,15 @@ export function parseFarmManifest(tomlText: string): FarmManifest {
     !isSafePositiveInt(eh) ||
     !isSafePositiveInt(ed) ||
     ew < 16 ||
+    ew > MAX_EMBARK_WIDTH ||
     eh < 16 ||
-    ed < 16
+    eh > MAX_EMBARK_HEIGHT ||
+    ed < 16 ||
+    ed > MAX_EMBARK_DEPTH
   ) {
-    throw new Error("farm.toml 'embark_size' entries must be integers >= 16");
+    throw new Error(
+      `farm.toml 'embark_size' entries must satisfy 16<=w<=${MAX_EMBARK_WIDTH}, 16<=h<=${MAX_EMBARK_HEIGHT}, 16<=d<=${MAX_EMBARK_DEPTH}`,
+    );
   }
 
   const governor = doc["governor"];
@@ -350,7 +366,7 @@ function collectArenaMetrics(
     stockpileCount: view.listStockpiles().length,
     economyEnabled: econ.enabled,
     vaultCoinCount: econ.vaultCoinCount,
-    activeBreaches: view.listBreachObjectives().length,
+    activeBreaches: view.listBreachObjectives().filter((b) => b.active).length,
     itemCounts: { ...view.getItemStockCounts() },
   };
 }
@@ -511,12 +527,17 @@ export function compareArenas(
   };
 }
 
+const POSITIVE_INT_FLAG_REGEX = /^\d+$/;
+
 function parseAuditEveryFlag(args: readonly string[]): number | undefined {
   for (const arg of args) {
     if (arg.startsWith("--audit-every=")) {
       const raw = arg.slice("--audit-every=".length);
-      const parsed = Number.parseInt(raw, 10);
-      if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      if (!POSITIVE_INT_FLAG_REGEX.test(raw)) {
+        throw new Error(`Invalid --audit-every value: "${raw}"`);
+      }
+      const parsed = Number(raw);
+      if (!Number.isSafeInteger(parsed) || parsed < 1) {
         throw new Error(`Invalid --audit-every value: "${raw}"`);
       }
       return parsed;
@@ -536,14 +557,29 @@ function parseOutFlag(args: readonly string[]): string | undefined {
   return undefined;
 }
 
+function validateArenaCliFlags(
+  args: readonly string[],
+  startIndex: number,
+  allowWriteAndOut: boolean,
+): void {
+  for (let i = startIndex; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === undefined) continue;
+    if (!arg.startsWith("--")) {
+      throw new Error(`Unexpected arena argument: "${arg}"`);
+    }
+    if (arg === "--allow-hash-mismatch" || arg.startsWith("--audit-every=")) {
+      continue;
+    }
+    if (allowWriteAndOut && (arg === "--write" || arg.startsWith("--out="))) {
+      continue;
+    }
+    throw new Error(`Unknown arena flag: "${arg}"`);
+  }
+}
+
 export async function runArenaCli(args: readonly string[]): Promise<void> {
   const sub = args[0];
-  const allowHashMismatch = args.includes("--allow-hash-mismatch");
-  const auditInterval = parseAuditEveryFlag(args);
-  const options: ArenaRunOptions = {
-    allowHashMismatch,
-    ...(auditInterval !== undefined ? { auditInterval } : {}),
-  };
 
   if (sub === "run") {
     const manifestPath = args[1];
@@ -552,6 +588,13 @@ export async function runArenaCli(args: readonly string[]): Promise<void> {
         "Usage: adit arena run <farm.toml> [--write] [--out=<path>] [--allow-hash-mismatch] [--audit-every=<n>]",
       );
     }
+    validateArenaCliFlags(args, 2, true);
+    const allowHashMismatch = args.includes("--allow-hash-mismatch");
+    const auditInterval = parseAuditEveryFlag(args);
+    const options: ArenaRunOptions = {
+      allowHashMismatch,
+      ...(auditInterval !== undefined ? { auditInterval } : {}),
+    };
     const manifest = parseFarmManifest(readFileSync(manifestPath, "utf8"));
     const result = runArena(manifest, options);
     console.log(formatArenaRunSummary(result));
@@ -579,6 +622,13 @@ export async function runArenaCli(args: readonly string[]): Promise<void> {
         "Usage: adit arena compare <farmA.toml> <farmB.toml> [--allow-hash-mismatch] [--audit-every=<n>]",
       );
     }
+    validateArenaCliFlags(args, 3, false);
+    const allowHashMismatch = args.includes("--allow-hash-mismatch");
+    const auditInterval = parseAuditEveryFlag(args);
+    const options: ArenaRunOptions = {
+      allowHashMismatch,
+      ...(auditInterval !== undefined ? { auditInterval } : {}),
+    };
     const farmA = parseFarmManifest(readFileSync(pathA, "utf8"));
     const farmB = parseFarmManifest(readFileSync(pathB, "utf8"));
     const result = compareArenas(farmA, farmB, options);

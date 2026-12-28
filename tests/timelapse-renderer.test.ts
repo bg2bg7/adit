@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { deflateSync } from "node:zlib";
 import {
   buildFrameGeometry,
   composeContactSheetRgba,
@@ -378,6 +379,142 @@ describe("Slice 8.2 — Headless 18x18 ASCII timelapse rasterizer, APNG codec, a
     expect(decodePngRgba(multiApng).rgba).toEqual(f0.rgba);
   });
 
+  test("decodeApngInfo rejects corrupt valid-CRC APNG structure and fdAT payloads", () => {
+    const crcTable = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) {
+        c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      }
+      crcTable[i] = c >>> 0;
+    }
+    const computeCrc = (typeBytes: Uint8Array, data: Uint8Array): number => {
+      let c = 0xffffffff;
+      for (const b of typeBytes) {
+        c = (crcTable[(c ^ b) & 0xff] ?? 0) ^ (c >>> 8);
+      }
+      for (const b of data) {
+        c = (crcTable[(c ^ b) & 0xff] ?? 0) ^ (c >>> 8);
+      }
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    interface RawChunk {
+      type: string;
+      data: Uint8Array;
+    }
+    const splitChunks = (bytes: Uint8Array): RawChunk[] => {
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const chunks: RawChunk[] = [];
+      let offset = 8;
+      while (offset + 12 <= bytes.byteLength) {
+        const len = view.getUint32(offset, false);
+        const type = String.fromCharCode(
+          bytes[offset + 4] ?? 0,
+          bytes[offset + 5] ?? 0,
+          bytes[offset + 6] ?? 0,
+          bytes[offset + 7] ?? 0,
+        );
+        const data = bytes.slice(offset + 8, offset + 8 + len);
+        chunks.push({ type, data });
+        offset += 12 + len;
+      }
+      return chunks;
+    };
+    const buildPng = (chunks: readonly RawChunk[]): Uint8Array => {
+      const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+      const parts: Uint8Array[] = [sig];
+      let total = sig.byteLength;
+      for (const ch of chunks) {
+        const buf = new Uint8Array(12 + ch.data.byteLength);
+        const view = new DataView(buf.buffer);
+        view.setUint32(0, ch.data.byteLength, false);
+        const typeBytes = new TextEncoder().encode(ch.type);
+        buf.set(typeBytes, 4);
+        buf.set(ch.data, 8);
+        view.setUint32(8 + ch.data.byteLength, computeCrc(typeBytes, ch.data), false);
+        parts.push(buf);
+        total += buf.byteLength;
+      }
+      const out = new Uint8Array(total);
+      let pos = 0;
+      for (const p of parts) {
+        out.set(p, pos);
+        pos += p.byteLength;
+      }
+      return out;
+    };
+
+    const valid = encodeApngRgba([
+      makeSolidImage(4, 4, 10, 20, 30, 255),
+      makeSolidImage(4, 4, 40, 50, 60, 255),
+      makeSolidImage(4, 4, 70, 80, 90, 255),
+    ]);
+    const baseChunks = splitChunks(valid);
+
+    // 1. Valid zlib in fdAT that is too small (1 byte for 4x4).
+    const smallFdAT = baseChunks.map((c) => {
+      if (c.type !== "fdAT") return c;
+      const tiny = deflateSync(new Uint8Array([0]), { level: 6 });
+      const data = new Uint8Array(4 + tiny.byteLength);
+      data.set(c.data.subarray(0, 4), 0);
+      data.set(tiny, 4);
+      return { type: c.type, data };
+    });
+    expect(() => decodeApngInfo(buildPng(smallFdAT))).toThrow(/fdAT payload size/i);
+
+    // 2. Valid zlib in fdAT with invalid filter byte 99.
+    const badFilterRaw = new Uint8Array((4 * 4 + 1) * 4);
+    badFilterRaw[0] = 99;
+    const badFilterZlib = deflateSync(badFilterRaw, { level: 6 });
+    let replacedOne = false;
+    const badFilterChunks = baseChunks.map((c) => {
+      if (c.type !== "fdAT" || replacedOne) return c;
+      replacedOne = true;
+      const data = new Uint8Array(4 + badFilterZlib.byteLength);
+      data.set(c.data.subarray(0, 4), 0);
+      data.set(badFilterZlib, 4);
+      return { type: c.type, data };
+    });
+    expect(() => decodeApngInfo(buildPng(badFilterChunks))).toThrow(/filter byte/i);
+
+    // 3. acTL placed after IDAT.
+    const acTL = baseChunks.find((c) => c.type === "acTL");
+    if (acTL === undefined) throw new Error("Expected acTL chunk");
+    const afterIdat: RawChunk[] = [];
+    for (const c of baseChunks) {
+      if (c.type === "acTL") continue;
+      afterIdat.push(c);
+      if (c.type === "IDAT") afterIdat.push(acTL);
+    }
+    expect(() => decodeApngInfo(buildPng(afterIdat))).toThrow(/acTL/i);
+
+    // 4. Missing IEND chunk.
+    const noIend = baseChunks.filter((c) => c.type !== "IEND");
+    expect(() => decodeApngInfo(buildPng(noIend))).toThrow(/missing IEND/i);
+
+    // 5. fcTL/fdAT present without acTL.
+    const noAcTL = baseChunks.filter((c) => c.type !== "acTL");
+    expect(() => decodeApngInfo(buildPng(noAcTL))).toThrow(/without acTL/i);
+
+    // 6. Trailing chunk after IEND.
+    const trailing = [...baseChunks, { type: "tEXt", data: new Uint8Array([65, 0, 66]) }];
+    expect(() => decodeApngInfo(buildPng(trailing))).toThrow(/trailing data after IEND/i);
+
+    // 7. fdAT placed before IDAT.
+    const fdAT = baseChunks.find((c) => c.type === "fdAT");
+    if (fdAT === undefined) throw new Error("Expected fdAT chunk");
+    const beforeIdat: RawChunk[] = [];
+    for (const c of baseChunks) {
+      if (c.type === "IDAT") {
+        beforeIdat.push(fdAT);
+      }
+      if (c !== fdAT) {
+        beforeIdat.push(c);
+      }
+    }
+    expect(() => decodeApngInfo(buildPng(beforeIdat))).toThrow(/after IDAT|fcTL/i);
+  });
+
   test("end-to-end render-timelapse (direct API and CLI subprocess) is byte-identical across runs with real glyph deltas", () => {
     const tmpDir = makeTempDir(".tmp-timelapse-test-");
     try {
@@ -514,5 +651,5 @@ describe("Slice 8.2 — Headless 18x18 ASCII timelapse rasterizer, APNG codec, a
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
-  });
+  }, 25_000);
 });

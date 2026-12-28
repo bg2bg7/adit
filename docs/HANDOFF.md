@@ -1,40 +1,43 @@
 # Adit — Session Handoff (`HANDOFF.md`)
 
-> **Cap this file at ~80 lines.** Cold-start token rule: read **ONLY** `AGENTS.md`, `docs/00_CONTRACT.md`, `docs/HANDOFF.md`, and `docs/PHASE_8_GOVERNORS_ARENA.md`. Do **NOT** load `PHASE_1`–`PHASE_7` or `LONG_TERM_ROADMAP.md`.
+> **Cap this file at ~80 lines.** Cold-start token rule: read **ONLY** `AGENTS.md`, `docs/00_CONTRACT.md`, `docs/HANDOFF.md`, and the single active phase spec. Do **NOT** load future phase specs (Phases 9–12) unless explicitly editing the contract.
 
 ---
 
 ## Current Status
 
-- **Active Phase:** `Phase 8 (docs/PHASE_8_GOVERNORS_ARENA.md)` — Ready to start
-- **Completed Phases:** Phases 1–7 complete & merged into `main` (`phase-7/vertical-stack` Slices 7.0–7.4 + Exit Gates 1–3 passing)
-- **Schemas:** `SIM_SCHEMA_VERSION = 6` (`ADIT_WORLD_V6`, TLV `CONSTRUCTIONS = 23`, `AQUIFERS = 24`, `BREACH_OBJECTIVES = 25`), `CIV_SCHEMA_VERSION = 2` (`ADCV` / `ADIT_CIV_V2`)
-- **Branch Strategy:** Phase 7 merged into `main` (`--no-ff`); branch `phase-8/governors-arena` from `main` next.
+- **Active Phase:** `Phase 8 (docs/PHASE_8_GOVERNORS_ARENA.md)` — **Complete** on `phase-8/governors-arena` (ready for merge into `main`)
+- **Completed Phases:** Phases 1–8 complete (`SIM_SCHEMA_VERSION = 6` / `ADIT_WORLD_V6`, `CIV_SCHEMA_VERSION = 2` / `ADIT_CIV_V2`); Phases 9–12 untouched per contract.
+- **Branch Strategy:** Commit verified remediation on `phase-8/governors-arena`, then merge cleanly (`--no-ff`) into `main`.
 
-## Verified Baseline (`main` — Phase 7 Complete)
+## Verified Baseline (`phase-8/governors-arena` — Phase 8 Complete)
 
 - [x] `bun run typecheck` — 0 errors (strict-plus TS 5.9.x across 6 workspaces + `scripts/`)
-- [x] `bun run lint` — 0 errors / 0 warnings (Biome 2.6.x, 120 files checked)
-- [x] `bun test` — **107 pass / 0 fail / 836,586 expect()** across 26 files (Phases 1–7 gates + Wave 1 regressions + AST boundary tests)
-- [x] `bun run bench:fort` — `64x64x64`, 45 dwarves + river, 500 ticks: **1.353 ms/tick avg**, p95 **1.78 ms/tick** (budget `< 4.5 ms/tick`)
-- [x] Phase 7 Exit Gate 1 (`tests/aquifers.test.ts`) — Light Aquifer shaft seeps slowly, `PRIORITY_SEAL` preempts mining, seals cleanly, and auto-sleeps; Heavy Aquifer refill/pump/drain & smoothing seal verified.
-- [x] Phase 7 Exit Gate 2 (`tests/breach-and-seal.test.ts`) — Upper-Cave Breach-and-Seal diorama triggers `CavernBreached`, safety interlock suspends adjacent mines, deploys `BREACH_GUARD` `HOLD_LINE` squad, declarative plugin emits `PRIORITY_SEAL` wall, soldier steps back for mason, `BreachSealed` stands squad down, oracle & V6 save parity pass.
-- [x] Phase 7 Exit Gate 3 (`tests/vertical-stack.test.ts`) — 96-Z embark (`64x64x96`, 45 dwarves, 220 ticks): **0.029 ms/tick avg**, p95 **0.054 ms/tick**; unbreached Hell executes zero AI/fluid/temp ticks.
+- [x] `bun run lint` — 0 errors / 0 warnings (Biome 2.x, 134 files checked)
+- [x] `bun test` — **136 pass / 0 fail / 844,042 expect()** across 30 files (Phases 1–8 gates, FoW/APNG/manifest/CLI regressions, AST boundary tests)
+- [x] `bun run bench:fort` — `64x64x64`, 45 dwarves + river, 500 ticks: **1.47 ms/tick avg**, p95 **2.012 ms/tick** (budget `< 4.5 ms/tick`)
+- [x] `vertical-stack-64x64x96` (`tests/vertical-stack.test.ts`) — 45 dwarves, 220 ticks: **0.047 ms/tick avg**, p95 **0.057 ms/tick** (Hell dormant)
+- [x] Phase 8 Exit Gate 1 (`tests/arena-reproducibility.test.ts`) — 1-year (`100,800`-tick) `PARANOID_BUNKER` vs `STRIP_MINING_BOOMTOWN` vs `LUXURY_TRADE_HUB` runs produce 100% reproducible `season_hashes`, divergent trajectories, and zero invariant/debug errors.
+- [x] Phase 8 Exit Gate 2 (`tests/hell-invasion.test.ts`) — 3 verified 96-Z seeds (`808`, `202`, `303`, `stop_tick = 25200`, `raws_hash = "de47bf5f119857d5"`) complete all 5 milestones organically with `13/13` walls, `2/2` `FORTIFICATION`s `COMPLETE(4)`, `1/1` `DOOR_BUILDING` `COMPLETE(4)`, `COMPLETE` camp buildings, BFS surface-to-Hell stair continuity, `6/7` live citizens, and steel squad `STATION`ed at `z=1`.
 
-## Phase 7 Summary (What Shipped)
+## Phase 8 Summary (Slices 8.0–8.3 + Remediation)
 
-- **Slice 7.0 (`tileMeta`, Raws & V6 Schema):** Dedicated `tileMeta: u8` chunk column (`REVEALED`, `AquiferKind`, `PRIORITY_SEAL`, `StratumLayer`, `FORT_OWNED`); `CAVE_STALKER`, `CAVERN_MEGABEAST`, `HELL_DEMON` + `computeRawsHash(raws)`; `tileMeta` packed into `SnapshotCellView` word 7 bits 24–31 (`CELL_STRIDE_U32 = 8`); `SIM_SCHEMA_VERSION = 6` (`ADIT_WORLD_V6`) with TLV sections `23/24/25`.
-- **Slice 7.1 (Terrain Constructions & `PRIORITY_SEAL`):** `DesignateConstruct`/`DesignateConstructBox`/`CancelConstruct`, `JobKind.CONSTRUCT_TERRAIN = 32` (`WALL`/`FLOOR`/`STAIR_*`) consuming `BLOCK`/`BOULDER`/`LOG` from adjacent walkable tiles, `PRIORITY_SEAL` hard preemption, region-oracle parity.
-- **Slice 7.2 (Light & Heavy Aquifers):** `activeAquiferTiles`, `stepAquifers()` (Light slow seep vs Heavy rapid refill), `wakeAdjacentAquifers()`, wall smoothing seals `LIGHT` (not `HEAVY`) aquifers, screw-pump dewatering/drainage.
-- **Slice 7.3 (96-Z Vertical Stack & Zero-Tick Hell Dormancy):** 7-band `generateEmbarkWorld()` for `depth >= 96` (`Z 95..80` Surface -> `79..76` Aquifer -> `75..48` Upper Caves clamped `<= 73` & `< 12`-tile pockets filtered -> `47..36` Cavern 1 -> `35..24` Cavern 2 -> `23..16` Magma Sea -> `15..0` dormant Hell); `depth < 96` preserved for `bench:fort`. Unrevealed AI/fluid/temp/influence/tactics loops gated on `REVEALED`.
-- **Slice 7.4 (Declarative Blueprints, Breach-and-Seal & Client-SDL):** `parseDeclarativeBlueprintCsv`, `compileDeclarativeBlueprint`, `createDeclarativeBlueprintPlugin` (`WANT_OPEN`/`WANT_WALL`/`WANT_STAIR`/`WANT_DOOR`, auto `PRIORITY_SEAL`, zero spam; `parseQuickfortCsv` intact); BFS cavity reveal, `CavernBreached`/`BreachSealed` events, `SetCautiousExcavation` interlock, `BREACH_GUARD` `HOLD_LINE` deployment + mason 1-tile step-back yield + auto-stand-down; `ReadonlyWorldView` & `SnapshotMetadata.breaches` extensions; `worker-bus.ts` zeroes `tileMeta` bits 0–7 on unrevealed snapshot cells (`visibleZ` retained, breaking on first unrevealed tile); `client-sdl` shroud early-out, aquifer glyph, `PRIORITY_SEAL` & breach highlights, and `inspectCursorTile` metadata.
+- **Slice 8.0 (`pkg/protocol/src/governor.ts`, `ipc.ts`):** `GovernorPlugin` harness, `GovernorRunner`, `ExternalPolicyAdapter`, fixed-shape finite non-`-0` `Float32Array` observations (`64` fortress, `48` skirmish, `384` civ), and Unix socket IPC `get_observation` (JSON-RPC 2.0 `-32700` parse error code on invalid JSON). Strict FoW in observation extractors: `extractFortressObservation` computes revealed-only item stocks via cycle-guarded `isItemRevealed`, and `extractCivObservation` filters armies to `beaconWarned` and caravans to fortress-bound (`originNodeId`/`targetNodeId === fortressNodeId`).
+- **Slice 8.1 (`pkg/plugins-std/src/governors/`, `scripts/arena.ts`):** `PARANOID_BUNKER`, `STRIP_MINING_BOOMTOWN`, `LUXURY_TRADE_HUB` governors; strict flat `farm.toml` manifest parser (`0 <= world_seed <= 2^64-1`, `embark_size` bounded `16..256 x 16..256 x 16..128`); `adit arena run` / `adit arena compare` CLI (strict `/^\d+$/` `--audit-every=<n>`, rejects unknown `--*` flags, `activeBreaches` filters `b.active`).
+- **Slice 8.2 (`pkg/client-sdl/src/timelapse.ts`, `png.ts`, `scripts/timelapse-cli.ts`):** Headless `18x18`/`9x18` `FrameGeometry` software rasterizer, contact sheets, deterministic APNG stream encoder (`raw RGBA` discarded immediately; compressed chunks held until `finish()`), hardened `decodeApngInfo` (`IHDR` first, `IEND` required/last, `acTL` before `IDAT`, paired `fcTL`/`fdAT` length + filter byte `0..4`), and `adit render-timelapse`.
+- **Slice 8.3 (`pkg/plugins-std/src/governors/hell-invasion.ts`, `data/arena/hell-seed-{1,2,3}.toml`):** Flagship `HELL_INVASION` governor strictly via `@adit/protocol` + `@adit/raws` (zero debug commands/cheats). Includes self-active `HEAVY` aquifer seal check, `needIron` safeguard when `ironOreBoulders === 0`, redundant `SetSquadSchedule`/`SetSquadDoctrine` guards, `CancelBuilding` recovery for orphaned `UNDER_CONSTRUCTION` Hell buildings, safe depleted-vanguard `OFF_DUTY` masonry assist, and `SetCautiousExcavation { enabled: true }` re-enable on `COMPLETE`.
+
+## Transparency Notes & Follow-Ups
+
+- **`HELL_INVASION` prospecting:** `buildColumnPlan` and `emitUpperCaveOreMining` use DFHack-style `ReadonlyWorldView` prospecting (matching `pkg/plugins-std/src/prospect.ts`) to pick a dry/`LIGHT`-only shaft, magma-proof spire, and ore veins rather than blind FoW digging. Future RL-vs-scripted arenas should add a FoW-masked `ReadonlyWorldView` wrapper.
+- **IPC worker wiring follow-up:** `scripts/workers/persistence-worker.ts` does not yet forward `get_observation` across `fortress-worker` / `macro-world-worker`; direct `startIpcServer` tests pass.
+- **`sim-core` caveat:** If a builder dies mid-`BUILD_WORKSHOP`, `sim-core` leaves the building at `UNDER_CONSTRUCTION(3)` without resetting to `PLANNED_READY(2)` (`HELL_INVASION` recovers via `CancelBuilding` after 1,200 ticks).
+- **Manifests (`data/arena/hell-seed-{1,2,3}.toml`):** `808` (`542594ac9b48a72c`), `202` (`1fa5036ad923f488`), `303` (`d8d609d382893343`).
 
 ## Known Pitfalls
 
 - `TileFlag` (`tileFlags: u8`) uses all 8 bits; store reveal/aquifer/seal/stratum/ownership exclusively in `tileMeta: u8`.
 - `createWorld()` defaults to `REVEALED`; only `generateEmbarkWorld()` (`depth >= 96`) and explicit fixtures clear `REVEALED`.
 - `MECHANISM`, `SWORD`, `CAGE`, armor, `SHIELD`, `CROSSBOW`, `WARHORN`, `POLEARM`, `CRAFT_GOOD`, `FINE_TUNIC`, `ARTIFACT`, `STATUE` have `maxStack = 1`; spawn individually in tests.
-- `loadDiorama.dispatch()` queues commands until `h.runTicks()` runs; do not mix with raw `stepWorld` without flushing.
-- When reserving an `ON_TILE` item via `reserveResource(..., ResourceKind.ITEM, id)`, always pair with `removeFreeItemFromIndex` to satisfy `auditWorldInvariants`.
-- `BreachObjective.fortSeedTile` is optional for V6 `tile-meta-v6.test.ts` struct parity; `cautiousExcavation` defaults to `true`.
+- When reserving an `ON_TILE` item via `reserveResource(..., ResourceKind.ITEM, id)`, always pair with `removeFreeItemFromIndex`.
 - Keep `typescript` pinned to `^5.9.3`; use `bun run` / `./node_modules/.bin/biome` (not `bunx`).

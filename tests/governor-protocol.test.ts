@@ -6,6 +6,7 @@ import {
   CivNodeKind,
   conquerNode,
   generateCivWorld,
+  launchSiegeFromNode,
   triggerRegionalFamine,
 } from "@adit/civ-core";
 import {
@@ -314,6 +315,171 @@ describe("Slice 8.0 GovernorProtocol & Observation Vectors", () => {
     });
     const afterReportCiv = extractCivObservation(createReadonlyCivView(civ));
     expect(Array.from(floatBits(afterReportCiv))).not.toEqual(Array.from(floatBits(beforeCiv)));
+  });
+
+  test("Fog-of-War regressions: unspotted armies/caravans and unrevealed Hell items stay masked", () => {
+    const raws = createStarterRawRegistry();
+
+    // 1. Real launchSiegeFromNode with beaconWarned: false leaves civ obs bit-identical.
+    const civ = generateCivWorld({ seed: 999n, nodeCount: 60 });
+    civ.nodes.beaconLevel[civ.fortressNodeId] = 0;
+    const [originNode, targetNode] = pickNonBeaconNodes(civ);
+    civ.playerKnowledgeByNode.delete(originNode);
+    const beforeCiv = extractCivObservation(createReadonlyCivView(civ));
+    const launched = launchSiegeFromNode(civ, originNode, targetNode, 10);
+    expect(launched).not.toBeNull();
+    if (launched !== null) {
+      launched.beaconWarned = false;
+    }
+    const afterUnspottedArmy = extractCivObservation(createReadonlyCivView(civ));
+    expectBitIdentical(beforeCiv, afterUnspottedArmy);
+
+    // Foreign caravan (neither origin nor target is fortressNodeId) must not leak into obs[18].
+    civ.caravans.push({
+      id: 901,
+      factionId: CivFactionId.HUMAN,
+      originNodeId: originNode,
+      targetNodeId: targetNode,
+      currentNodeId: originNode,
+      nextNodeId: targetNode,
+      path: [targetNode],
+      daysToNextEdge: 1,
+      manifest: { IRON: 0, GRAIN: 0, TIMBER: 0, CRAFTS: 0, LUXURY: 0, WEAPONS: 0 },
+      coinBudget: 100,
+      rumorIds: [],
+      isVassalWagon: false,
+    });
+    expectBitIdentical(beforeCiv, extractCivObservation(createReadonlyCivView(civ)));
+
+    // Fortress-bound caravan IS visible in obs[18], and beaconWarned army IS visible in obs[17].
+    civ.caravans.push({
+      id: 902,
+      factionId: CivFactionId.HUMAN,
+      originNodeId: originNode,
+      targetNodeId: civ.fortressNodeId,
+      currentNodeId: originNode,
+      nextNodeId: civ.fortressNodeId,
+      path: [civ.fortressNodeId],
+      daysToNextEdge: 1,
+      manifest: { IRON: 0, GRAIN: 0, TIMBER: 0, CRAFTS: 0, LUXURY: 0, WEAPONS: 0 },
+      coinBudget: 100,
+      rumorIds: [],
+      isVassalWagon: false,
+    });
+    const withVisibleCaravan = extractCivObservation(createReadonlyCivView(civ));
+    expect(withVisibleCaravan[18]).toBeGreaterThan(beforeCiv[18] ?? 0);
+    if (launched !== null) {
+      launched.beaconWarned = true;
+    }
+    const withWarnedArmy = extractCivObservation(createReadonlyCivView(civ));
+    expect(withWarnedArmy[17]).toBeGreaterThan(beforeCiv[17] ?? 0);
+
+    // 2. Spawning ON_TILE BOULDER/SWORD/COIN in unrevealed Hell (z=4) leaves fort obs bit-identical.
+    const world = generateEmbarkWorld({
+      width: 64,
+      height: 64,
+      depth: 96,
+      seed: 42n,
+      raws,
+      aquifer: true,
+    });
+    const view = createReadonlyWorldView(world);
+    const hidden = findUnrevealedWalkableTile(world, 4, 4);
+    const beforeFort = extractFortressObservation(view);
+    const boulderType = raws.itemTypeIdByCode["BOULDER"];
+    const swordType = raws.itemTypeIdByCode["SWORD"];
+    const coinType = raws.itemTypeIdByCode["COIN"];
+    const graniteMat = raws.materialIdByCode["GRANITE"];
+    const ironMat = raws.materialIdByCode["IRON"];
+    const goldMat = raws.materialIdByCode["GOLD"];
+    expect(boulderType).toBeDefined();
+    expect(swordType).toBeDefined();
+    expect(coinType).toBeDefined();
+    expect(graniteMat).toBeDefined();
+    expect(ironMat).toBeDefined();
+    expect(goldMat).toBeDefined();
+
+    if (
+      boulderType !== undefined &&
+      swordType !== undefined &&
+      coinType !== undefined &&
+      graniteMat !== undefined &&
+      ironMat !== undefined &&
+      goldMat !== undefined
+    ) {
+      setTileGeometry(
+        world.grid,
+        hidden.x,
+        hidden.y,
+        hidden.z,
+        TileShape.FLOOR,
+        asMaterialId(graniteMat),
+      );
+      setTileRevealed(world.grid, hidden.x, hidden.y, hidden.z, false);
+      spawnOrMergeItemOnTile(
+        world,
+        asItemTypeId(boulderType),
+        asMaterialId(graniteMat),
+        25,
+        hidden.x,
+        hidden.y,
+        hidden.z,
+      );
+      spawnOrMergeItemOnTile(
+        world,
+        asItemTypeId(swordType),
+        asMaterialId(ironMat),
+        1,
+        hidden.x,
+        hidden.y,
+        hidden.z,
+      );
+      spawnOrMergeItemOnTile(
+        world,
+        asItemTypeId(coinType),
+        asMaterialId(goldMat),
+        100,
+        hidden.x,
+        hidden.y,
+        hidden.z,
+      );
+      expect(view.isTileRevealed(hidden.x, hidden.y, hidden.z)).toBe(false);
+      expectBitIdentical(beforeFort, extractFortressObservation(view));
+
+      // Revealed surface items MUST still increment obs[21..41].
+      const surface = findRevealedSurfaceWalkable(world);
+      spawnOrMergeItemOnTile(
+        world,
+        asItemTypeId(boulderType),
+        asMaterialId(graniteMat),
+        12,
+        surface.x,
+        surface.y,
+        surface.z,
+      );
+      spawnOrMergeItemOnTile(
+        world,
+        asItemTypeId(swordType),
+        asMaterialId(ironMat),
+        1,
+        surface.x,
+        surface.y,
+        surface.z,
+      );
+      spawnOrMergeItemOnTile(
+        world,
+        asItemTypeId(coinType),
+        asMaterialId(goldMat),
+        50,
+        surface.x,
+        surface.y,
+        surface.z,
+      );
+      const afterSurfaceItems = extractFortressObservation(view);
+      expect(afterSurfaceItems[27]).toBeGreaterThan(beforeFort[27] ?? 0); // BOULDER
+      expect(afterSurfaceItems[34]).toBeGreaterThan(beforeFort[34] ?? 0); // COIN
+      expect(afterSurfaceItems[40]).toBeGreaterThan(beforeFort[40] ?? 0); // weapons
+    }
   });
 
   test("signal sensitivity: fortress, skirmish, and civ vectors respond to real state mutations", () => {
@@ -770,6 +936,30 @@ describe("Slice 8.0 GovernorProtocol & Observation Vectors", () => {
       await expect(
         sendIpcRequest(noObsSocket, "get_observation", { kind: "fortress" }),
       ).rejects.toThrow(/Method not found/);
+
+      // Malformed JSON returns standard JSON-RPC 2.0 parse error code -32700.
+      const parseErrorResp = await new Promise<{ error?: { code?: number } }>((resolve, reject) => {
+        let buf = "";
+        void Bun.connect({
+          unix: socketPath,
+          socket: {
+            open(socket) {
+              socket.write("{invalid json\n");
+            },
+            data(socket, chunk) {
+              buf += new TextDecoder().decode(chunk);
+              const nl = buf.indexOf("\n");
+              if (nl === -1) return;
+              socket.end();
+              resolve(JSON.parse(buf.slice(0, nl)) as { error?: { code?: number } });
+            },
+            error(_socket, err) {
+              reject(err);
+            },
+          },
+        });
+      });
+      expect(parseErrorResp.error?.code).toBe(-32700);
     } finally {
       server.stop();
       serverWithoutObs.stop();

@@ -63,6 +63,8 @@ const LIQUID_MAGMA = 2;
 
 // LocationKind.EQUIPPED_BY_UNIT === 4 in pkg/sim-core/src/tables/placement.ts.
 const LOCATION_EQUIPPED_BY_UNIT = 4;
+const BUILDING_STATUS_UNDER_CONSTRUCTION = 3;
+const UNIT_FACTION_HOSTILE = 1;
 
 const DEFAULT_MACRO_INTERVAL = 200;
 const VANGUARD_SQUAD_NAME = "Hell Vanguard";
@@ -168,9 +170,9 @@ function isCardinalSolidNoMagma(view: ReadonlyWorldView, x: number, y: number, z
 /**
  * Selects a dry/light-only vertical main shaft and nearest magma-proof spire column.
  *
- * Uses `ReadonlyWorldView` column inspection matching the existing DFHack `prospectWorld()`
- * plugin helper in `pkg/plugins-std/src/prospect.ts`. Zero hardcoded coordinates; strictly
- * derives everything from the live embark.
+ * Transparency note: uses DFHack-style `ReadonlyWorldView` prospecting (matching
+ * `pkg/plugins-std/src/prospect.ts`) to inspect strata, aquifers, and magma-proof spires
+ * rather than blind Fog-of-War digging. Zero hardcoded coordinates or debug commands.
  */
 function buildColumnPlan(view: ReadonlyWorldView): ColumnPlan {
   const anchor = locateCampAnchor(view);
@@ -487,11 +489,7 @@ function emitAquiferSeals(view: ReadonlyWorldView, plan: ColumnPlan, out: Comman
           });
         }
         // If a HEAVY aquifer wall is ever exposed adjacent to a non-shaft floor/open tile, seal it.
-        if (
-          aq === AQUIFER_HEAVY &&
-          shape === TILE_SHAPE_SOLID_WALL &&
-          view.isTileAdjacentToActiveAquifer(tx, ty, z)
-        ) {
+        if (aq === AQUIFER_HEAVY && shape === TILE_SHAPE_SOLID_WALL) {
           const dirs = [
             [1, 0],
             [-1, 0],
@@ -503,6 +501,13 @@ function emitAquiferSeals(view: ReadonlyWorldView, plan: ColumnPlan, out: Comman
             const ny = ty + oy;
             if (!isInInteriorBounds(view, nx, ny, z)) continue;
             if (nx === plan.shaftX && ny === plan.shaftY) continue;
+            // Check both (tx,ty,z) and (nx,ny,z) so a self-active sole HEAVY tile is also sealed.
+            if (
+              !view.isTileAdjacentToActiveAquifer(tx, ty, z) &&
+              !view.isTileAdjacentToActiveAquifer(nx, ny, z)
+            ) {
+              continue;
+            }
             const nShape = view.getTileShape(nx, ny, z);
             if (
               (nShape === TILE_SHAPE_FLOOR || nShape === TILE_SHAPE_OPEN_SPACE) &&
@@ -535,7 +540,9 @@ function emitUpperCaveOreMining(
   const upperBounds = findLayerBounds(view, STRATUM_UPPER_CAVES);
   if (upperBounds === null) return;
 
-  const needIron = inv.ironOreBoulders + inv.ironBars + inv.pigIronBars * 2 < 14;
+  // MAKE_STEEL requires ironOreBoulders > 0 even when pigIronBars >= 7.
+  const needIron =
+    inv.ironOreBoulders === 0 || inv.ironOreBoulders + inv.ironBars + inv.pigIronBars * 2 < 14;
   const needFlux = inv.fluxBoulders < 14;
   const needCoal = inv.fuelCount < 16 && inv.coalBoulders < 4;
   if (!needIron && !needFlux && !needCoal) return;
@@ -682,6 +689,7 @@ export function createHellInvasionGovernor(options?: GovernorOptions): GovernorP
   let cautiousDisabledForBreach = false;
   let hellBreachedObserved = false;
   let hellBeachheadIssued = false;
+  const underConstructionSince = new Map<number, number>();
 
   const resetState = (): void => {
     plan = null;
@@ -693,6 +701,7 @@ export function createHellInvasionGovernor(options?: GovernorOptions): GovernorP
     cautiousDisabledForBreach = false;
     hellBreachedObserved = false;
     hellBeachheadIssued = false;
+    underConstructionSince.clear();
   };
 
   return {
@@ -1155,6 +1164,26 @@ export function createHellInvasionGovernor(options?: GovernorOptions): GovernorP
             hellBeachheadIssued = true;
           }
 
+          // Recover Hell beachhead buildings orphaned in UNDER_CONSTRUCTION (e.g., builder killed mid-job).
+          const seenActiveUc = new Set<number>();
+          for (const b of buildings) {
+            if (b.originZ > p.hellTopZ) continue;
+            if (b.workshopCode !== "FORTIFICATION" && b.workshopCode !== "DOOR_BUILDING") continue;
+            if (b.status === BUILDING_STATUS_UNDER_CONSTRUCTION) {
+              seenActiveUc.add(b.id);
+              const startedAt = underConstructionSince.get(b.id);
+              if (startedAt === undefined) {
+                underConstructionSince.set(b.id, view.tick);
+              } else if (view.tick - startedAt >= 1200) {
+                out.push({ kind: "CancelBuilding", buildingId: b.id });
+                underConstructionSince.delete(b.id);
+              }
+            }
+          }
+          for (const bId of underConstructionSince.keys()) {
+            if (!seenActiveUc.has(bId)) underConstructionSince.delete(bId);
+          }
+
           // Flanking fortifications & gate door on the Hell beachhead.
           for (const fx of [fortLeftX, fortRightX]) {
             if (
@@ -1188,29 +1217,87 @@ export function createHellInvasionGovernor(options?: GovernorOptions): GovernorP
             });
           }
 
-          // Station the steel vanguard right inside the Hell beachhead (z <= 15).
+          let completeForts = 0;
+          let completeDoors = 0;
+          for (const b of buildings) {
+            if (b.originZ <= p.hellTopZ && b.status === BUILDING_STATUS_COMPLETE) {
+              if (b.workshopCode === "FORTIFICATION") completeForts += 1;
+              else if (b.workshopCode === "DOOR_BUILDING") completeDoors += 1;
+            }
+          }
+          let pendingWallPlans = 0;
+          for (let dy = -2; dy <= 2; dy++) {
+            for (let dx = -2; dx <= 2; dx++) {
+              if (Math.abs(dx) !== 2 && Math.abs(dy) !== 2) continue;
+              const wx = p.spireX + dx;
+              const wy = p.spireY + dy;
+              if (!isInInteriorBounds(view, wx, wy, p.hellFloorZ)) continue;
+              if (view.getConstructionPlan(wx, wy, p.hellFloorZ) !== undefined) {
+                pendingWallPlans += 1;
+              }
+            }
+          }
+          const beachheadComplete =
+            completeForts >= 2 && completeDoors >= 1 && pendingWallPlans === 0;
+          const hellThreatActive = view
+            .listUnits()
+            .some(
+              (u) =>
+                u.faction === UNIT_FACTION_HOSTILE &&
+                u.z <= p.hellTopZ &&
+                view.isTileRevealed(u.x, u.y, u.z),
+            );
+
+          // Station the steel vanguard inside the Hell beachhead (z <= 15).
+          // If the beachhead is still unfinished and zero revealed hostiles remain in Hell,
+          // let a depleted vanguard go OFF_DUTY temporarily so survivors finish masonry.
           if (vanguard !== undefined) {
-            const desiredStationZ = p.hellFloorZ;
+            const releaseToBuild = !beachheadComplete && !hellThreatActive && citizens.length <= 2;
+            if (releaseToBuild) {
+              if (vanguard.schedule !== "OFF_DUTY") {
+                out.push({
+                  kind: "SetSquadSchedule",
+                  squadId: vanguard.id,
+                  schedule: "OFF_DUTY",
+                });
+              }
+            } else {
+              const desiredStationIdx =
+                p.hellFloorZ * view.width * view.height + p.spireY * view.width + p.spireX;
+              if (vanguard.schedule !== "STATION" || vanguard.stationTile !== desiredStationIdx) {
+                out.push({
+                  kind: "SetSquadSchedule",
+                  squadId: vanguard.id,
+                  schedule: "STATION",
+                  stationX: p.spireX,
+                  stationY: p.spireY,
+                  stationZ: p.hellFloorZ,
+                });
+              }
+            }
+          }
+
+          if (stage === "HELL_BEACHHEAD" && beachheadComplete) {
+            if (cautiousDisabledForBreach) {
+              out.push({ kind: "SetCautiousExcavation", enabled: true });
+              cautiousDisabledForBreach = false;
+            }
+            stage = "COMPLETE";
+          }
+        } else if (vanguard !== undefined) {
+          // While stairs are still being built through Hell OPEN_SPACE, hold at hellTopZ (z === 15).
+          const holdStationIdx =
+            p.hellTopZ * view.width * view.height + p.spireY * view.width + p.spireX;
+          if (vanguard.schedule !== "STATION" || vanguard.stationTile !== holdStationIdx) {
             out.push({
               kind: "SetSquadSchedule",
               squadId: vanguard.id,
               schedule: "STATION",
               stationX: p.spireX,
               stationY: p.spireY,
-              stationZ: desiredStationZ,
+              stationZ: p.hellTopZ,
             });
           }
-          stage = "COMPLETE";
-        } else if (vanguard !== undefined) {
-          // While stairs are still being built through Hell OPEN_SPACE, hold at hellTopZ (z === 15).
-          out.push({
-            kind: "SetSquadSchedule",
-            squadId: vanguard.id,
-            schedule: "STATION",
-            stationX: p.spireX,
-            stationY: p.spireY,
-            stationZ: p.hellTopZ,
-          });
         }
       }
 

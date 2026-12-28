@@ -63,7 +63,21 @@ export function startIpcServer(options: {
     if (trimmed.length === 0) return;
     let id = 0;
     try {
-      const parsed: unknown = JSON.parse(trimmed);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch (parseErr) {
+        const resp: JsonRpcResponse = {
+          jsonrpc: "2.0",
+          id: 0,
+          error: {
+            code: -32700,
+            message: parseErr instanceof Error ? parseErr.message : String(parseErr),
+          },
+        };
+        socket.write(`${JSON.stringify(resp)}\n`);
+        return;
+      }
       if (
         !isRecord(parsed) ||
         parsed["jsonrpc"] !== "2.0" ||

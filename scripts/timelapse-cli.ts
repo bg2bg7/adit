@@ -77,12 +77,10 @@ function sha256Hex(bytes: Uint8Array): string {
 }
 
 function resolveOutputFormat(
-  outPath: string,
+  _outPath: string,
   explicit: TimelapseOutputFormat | undefined,
 ): TimelapseOutputFormat {
-  if (explicit !== undefined) return explicit;
-  if (outPath.toLowerCase().endsWith(".apng")) return "apng";
-  return "apng";
+  return explicit ?? "apng";
 }
 
 /**

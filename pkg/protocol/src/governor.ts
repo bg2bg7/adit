@@ -1,6 +1,13 @@
 import { computeRawsHash } from "@adit/raws";
 import type { ReadonlyCivView } from "./boundary";
-import type { AditPlugin, Command, ReadonlyWorldView, TickEvent, UnitSnapshot } from "./index";
+import type {
+  AditPlugin,
+  Command,
+  ItemSnapshot,
+  ReadonlyWorldView,
+  TickEvent,
+  UnitSnapshot,
+} from "./index";
 import { validateCommand } from "./index";
 
 export type GovernorArchetype =
@@ -38,6 +45,10 @@ const BUILDING_STATUS_PLANNED_READY = 2;
 const BUILDING_STATUS_COMPLETE = 4;
 const TICKS_PER_YEAR = 100_800;
 const NEED_MAX = 1000;
+const LOCATION_ON_TILE = 1;
+const LOCATION_IN_CONTAINER = 2;
+const LOCATION_HELD_BY_UNIT = 3;
+const LOCATION_EQUIPPED_BY_UNIT = 4;
 
 const FORTRESS_STOCK_CODES: readonly string[] = [
   "DRINK",
@@ -211,13 +222,41 @@ function isTileIndexRevealed(view: ReadonlyWorldView, tileIdx: number): boolean 
   return view.isTileRevealed(x, y, z);
 }
 
+function isItemRevealed(
+  view: ReadonlyWorldView,
+  item: ItemSnapshot,
+  itemsById: ReadonlyMap<number, ItemSnapshot>,
+  unitsById: ReadonlyMap<number, UnitSnapshot>,
+  visited: Set<number>,
+): boolean {
+  if (visited.has(item.id)) return false;
+  visited.add(item.id);
+  switch (item.locationKind) {
+    case LOCATION_ON_TILE:
+      return isTileIndexRevealed(view, item.locationTarget);
+    case LOCATION_HELD_BY_UNIT:
+    case LOCATION_EQUIPPED_BY_UNIT: {
+      const owner = unitsById.get(item.locationTarget);
+      if (owner === undefined) return false;
+      return view.isTileRevealed(owner.x, owner.y, owner.z);
+    }
+    case LOCATION_IN_CONTAINER: {
+      const container = itemsById.get(item.locationTarget);
+      if (container === undefined) return false;
+      return isItemRevealed(view, container, itemsById, unitsById, visited);
+    }
+    default:
+      return false;
+  }
+}
+
 function setObs(out: Float32Array, index: number, value: number): void {
   out[index] = cleanFloat(value);
 }
 
 /**
  * Extracts a fixed-shape 64-float fortress observation strictly respecting Fog-of-War:
- * unit/stratum/breach statistics filter on `view.isTileRevealed`, and the function runs
+ * unit/stratum/item/breach statistics filter on `view.isTileRevealed`, and the function runs
  * in O(U + B + I) without scanning the 3D voxel grid.
  */
 export function extractFortressObservation(view: ReadonlyWorldView): Float32Array {
@@ -302,7 +341,20 @@ export function extractFortressObservation(view: ReadonlyWorldView): Float32Arra
   setObs(out, 19, normRatio(inMagma, citizenCount));
   setObs(out, 20, normRatio(inHell, citizenCount));
 
-  const stocks = view.getItemStockCounts();
+  const unitsById = new Map<number, UnitSnapshot>();
+  for (const u of units) {
+    unitsById.set(u.id, u);
+  }
+  const items = view.listItems();
+  const itemsById = new Map<number, ItemSnapshot>();
+  for (const it of items) {
+    itemsById.set(it.id, it);
+  }
+  const stocks: Record<string, number> = {};
+  for (const it of items) {
+    if (!isItemRevealed(view, it, itemsById, unitsById, new Set<number>())) continue;
+    stocks[it.itemCode] = (stocks[it.itemCode] ?? 0) + it.count;
+  }
   for (let i = 0; i < FORTRESS_STOCK_CODES.length; i++) {
     const code = FORTRESS_STOCK_CODES[i];
     if (code !== undefined) {
@@ -679,8 +731,13 @@ export function extractCivObservation(civView: ReadonlyCivView): Float32Array {
     }
   }
 
-  setObs(out, 17, logNorm(civView.listArmies().length, 20));
-  setObs(out, 18, logNorm(civView.listCaravans().length, 20));
+  const fortressNodeId = civView.fortressNodeId;
+  const visibleArmies = civView.listArmies().filter((a) => a.beaconWarned).length;
+  const visibleCaravans = civView
+    .listCaravans()
+    .filter((c) => c.originNodeId === fortressNodeId || c.targetNodeId === fortressNodeId).length;
+  setObs(out, 17, logNorm(visibleArmies, 20));
+  setObs(out, 18, logNorm(visibleCaravans, 20));
   setObs(out, 19, logNorm(civView.listExpeditions().length, 20));
   setObs(out, 20, logNorm(reportedNodeCount, CIV_MAX_OBS_NODES));
   setObs(out, 21, logNorm(civView.listBeaconWarnings().length, 20));

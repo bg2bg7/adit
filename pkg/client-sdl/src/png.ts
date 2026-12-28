@@ -185,8 +185,8 @@ function normalizeApngTiming(options?: ApngFrameOptions): {
 }
 
 /**
- * Incremental APNG encoder that compresses each RGBA frame immediately so peak memory
- * stays bounded during long timelapse exports.
+ * Incremental APNG encoder that compresses and discards each raw RGBA frame immediately;
+ * compressed chunk buffers are held in memory until `finish()` writes `acTL` ahead of `IDAT`.
  */
 export function createApngStream(
   width: number,
@@ -403,8 +403,11 @@ export function decodeApngInfo(bytes: Uint8Array): ApngDecodedInfo {
   }
 
   let offset = 8;
+  let chunkIndex = 0;
   let width = 0;
   let height = 0;
+  let sawIhdr = false;
+  let sawIend = false;
   let hasAcTL = false;
   let acTLFrames = 0;
   let numPlays = 0;
@@ -412,6 +415,7 @@ export function decodeApngInfo(bytes: Uint8Array): ApngDecodedInfo {
   let fdATCount = 0;
   let expectedSeq = 0;
   let sawIdat = false;
+  let pendingFcTL: { readonly fw: number; readonly fh: number } | null = null;
 
   while (offset + 8 <= bytes.byteLength) {
     const length = readU32Be(bytes, offset);
@@ -433,7 +437,14 @@ export function decodeApngInfo(bytes: Uint8Array): ApngDecodedInfo {
       throw new Error(`PNG CRC mismatch in chunk "${type}"`);
     }
 
+    if (chunkIndex === 0 && type !== "IHDR") {
+      throw new Error(`Invalid PNG: first chunk must be IHDR, got "${type}"`);
+    }
+
     if (type === "IHDR") {
+      if (sawIhdr) {
+        throw new Error("Duplicate PNG IHDR chunk");
+      }
       if (length !== 13) {
         throw new Error(`Invalid IHDR length ${length}`);
       }
@@ -444,9 +455,13 @@ export function decodeApngInfo(bytes: Uint8Array): ApngDecodedInfo {
       if (bitDepth !== 8 || colorType !== 6) {
         throw new Error(`Unsupported PNG format (bitDepth=${bitDepth}, colorType=${colorType})`);
       }
+      sawIhdr = true;
     } else if (type === "acTL") {
       if (hasAcTL) {
         throw new Error("Duplicate APNG acTL chunk");
+      }
+      if (sawIdat) {
+        throw new Error("Invalid APNG: acTL must appear before IDAT");
       }
       if (length !== 8) {
         throw new Error(`Invalid APNG acTL length ${length}`);
@@ -458,6 +473,12 @@ export function decodeApngInfo(bytes: Uint8Array): ApngDecodedInfo {
         throw new Error("Invalid APNG acTL: num_frames must be >= 1");
       }
     } else if (type === "fcTL") {
+      if (!hasAcTL) {
+        throw new Error("Invalid APNG: fcTL chunk present without acTL");
+      }
+      if (pendingFcTL !== null) {
+        throw new Error("Invalid APNG: consecutive fcTL chunks without IDAT/fdAT");
+      }
       if (length !== 26) {
         throw new Error(`Invalid APNG fcTL length ${length}`);
       }
@@ -475,10 +496,23 @@ export function decodeApngInfo(bytes: Uint8Array): ApngDecodedInfo {
           `APNG fcTL frame bounds (${fw}x${fh} at ${xOffset},${yOffset}) exceed IHDR`,
         );
       }
+      pendingFcTL = { fw, fh };
       fcTLCount += 1;
     } else if (type === "IDAT") {
-      sawIdat = true;
+      if (!sawIdat) {
+        pendingFcTL = null;
+        sawIdat = true;
+      }
     } else if (type === "fdAT") {
+      if (!hasAcTL) {
+        throw new Error("Invalid APNG: fdAT chunk present without acTL");
+      }
+      if (!sawIdat) {
+        throw new Error("Invalid APNG: fdAT chunk must appear after IDAT");
+      }
+      if (pendingFcTL === null) {
+        throw new Error("Invalid APNG: fdAT chunk must be preceded by fcTL");
+      }
       if (length < 4) {
         throw new Error(`Invalid APNG fdAT length ${length}`);
       }
@@ -487,20 +521,48 @@ export function decodeApngInfo(bytes: Uint8Array): ApngDecodedInfo {
         throw new Error(`APNG sequence mismatch in fdAT: expected ${expectedSeq}, got ${seq}`);
       }
       expectedSeq += 1;
-      // Validate zlib stream integrity of each animated frame payload.
-      inflateSync(chunkData.subarray(4));
+      // Validate zlib stream integrity, exact scanline length, and PNG row filter bytes.
+      const inflated = inflateSync(chunkData.subarray(4));
+      const stride = pendingFcTL.fw * 4 + 1;
+      const expectedBytes = stride * pendingFcTL.fh;
+      if (inflated.byteLength !== expectedBytes) {
+        throw new Error(
+          `Invalid APNG fdAT payload size: expected ${expectedBytes}, got ${inflated.byteLength}`,
+        );
+      }
+      for (let row = 0; row < pendingFcTL.fh; row++) {
+        const filter = inflated[row * stride];
+        if (filter === undefined || filter > 4) {
+          throw new Error(`Invalid APNG fdAT row ${row} filter byte: ${String(filter)}`);
+        }
+      }
+      pendingFcTL = null;
       fdATCount += 1;
     } else if (type === "IEND") {
+      if (length !== 0) {
+        throw new Error(`Invalid PNG IEND length ${length}`);
+      }
+      if (dataEnd + 4 !== bytes.byteLength) {
+        throw new Error("Invalid PNG: trailing data after IEND");
+      }
+      sawIend = true;
       break;
     }
+    chunkIndex += 1;
     offset = dataEnd + 4;
   }
 
-  if (width === 0 || height === 0) {
+  if (!sawIhdr || width === 0 || height === 0) {
     throw new Error("Invalid PNG: missing IHDR");
   }
   if (!sawIdat) {
     throw new Error("Invalid PNG: missing IDAT");
+  }
+  if (!sawIend) {
+    throw new Error("Invalid PNG: missing IEND");
+  }
+  if (pendingFcTL !== null) {
+    throw new Error("Invalid APNG: trailing fcTL without IDAT/fdAT");
   }
   if (hasAcTL) {
     if (fcTLCount !== acTLFrames) {

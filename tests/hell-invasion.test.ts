@@ -12,6 +12,7 @@ import {
 import { computeRawsHash, createStarterRawRegistry, getMaterialDef } from "@adit/raws";
 import {
   auditWorldInvariants,
+  BuildingStatus,
   generateEmbarkWorld,
   hashWorld,
   indexToZ,
@@ -58,8 +59,100 @@ interface HellRunReport {
   readonly hellFortificationCount: number;
   readonly hellDoorCount: number;
   readonly hellStairReachedZ: number | null;
+  readonly hellStairConnectedFromSurface: boolean;
   readonly stationedSquadAtHellZ: number | null;
   readonly liveCitizenCount: number;
+}
+
+function isPassableForStairBfs(shape: TileShape): boolean {
+  return shape !== TileShape.SOLID_WALL && shape !== TileShape.OPEN_SPACE;
+}
+
+function isSurfaceConnectedToHell(
+  worldView: ReturnType<typeof createReadonlyWorldView>,
+  maxHellZ = 15,
+): boolean {
+  const w = worldView.width;
+  const h = worldView.height;
+  const d = worldView.depth;
+  const area = w * h;
+  const visited = new Uint8Array(area * d);
+  const queue: number[] = [];
+
+  for (let z = d - 1; z >= 80; z--) {
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (!worldView.isTileRevealed(x, y, z)) continue;
+        const shape = worldView.getTileShape(x, y, z);
+        if (shape === TileShape.STAIR_DOWN || shape === TileShape.STAIR_UP_DOWN) {
+          const idx = z * area + y * w + x;
+          if (visited[idx] === 0) {
+            visited[idx] = 1;
+            queue.push(idx);
+          }
+        }
+      }
+    }
+  }
+
+  let head = 0;
+  const horiz = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ] as const;
+  while (head < queue.length) {
+    const idx = queue[head++];
+    if (idx === undefined) break;
+    const z = Math.floor(idx / area);
+    const rem = idx - z * area;
+    const y = Math.floor(rem / w);
+    const x = rem - y * w;
+    if (z <= maxHellZ) return true;
+
+    const shape = worldView.getTileShape(x, y, z);
+    const enqueue = (nx: number, ny: number, nz: number): void => {
+      if (nx < 0 || nx >= w || ny < 0 || ny >= h || nz < 0 || nz >= d) return;
+      const nIdx = nz * area + ny * w + nx;
+      if (visited[nIdx] === 1) return;
+      if (!worldView.isTileRevealed(nx, ny, nz)) return;
+      const nShape = worldView.getTileShape(nx, ny, nz);
+      if (!isPassableForStairBfs(nShape)) return;
+      visited[nIdx] = 1;
+      queue.push(nIdx);
+    };
+
+    for (const [dx, dy] of horiz) {
+      enqueue(x + dx, y + dy, z);
+    }
+    if (shape === TileShape.STAIR_DOWN || shape === TileShape.STAIR_UP_DOWN) {
+      if (z > 0) {
+        const below = worldView.getTileShape(x, y, z - 1);
+        if (
+          below === TileShape.STAIR_UP ||
+          below === TileShape.STAIR_UP_DOWN ||
+          isPassableForStairBfs(below)
+        ) {
+          enqueue(x, y, z - 1);
+        }
+      }
+    }
+    if (shape === TileShape.STAIR_UP || shape === TileShape.STAIR_UP_DOWN) {
+      if (z + 1 < d) {
+        const above = worldView.getTileShape(x, y, z + 1);
+        if (
+          above === TileShape.STAIR_DOWN ||
+          above === TileShape.STAIR_UP_DOWN ||
+          isPassableForStairBfs(above)
+        ) {
+          enqueue(x, y, z + 1);
+        }
+      }
+    }
+  }
+
+  return false;
 }
 
 function hasConstructedHellBeachhead(
@@ -70,6 +163,7 @@ function hasConstructedHellBeachhead(
   fortificationCount: number;
   doorCount: number;
   minStairZ: number | null;
+  stairConnectedFromSurface: boolean;
   stationedHellZ: number | null;
 } {
   let minStairZ: number | null = null;
@@ -93,7 +187,7 @@ function hasConstructedHellBeachhead(
   let fortificationCount = 0;
   let doorCount = 0;
   for (const b of worldView.listBuildings()) {
-    if (b.originZ <= maxHellZ) {
+    if (b.originZ <= maxHellZ && b.status === BuildingStatus.COMPLETE) {
       if (b.workshopCode === "FORTIFICATION") fortificationCount += 1;
       else if (b.workshopCode === "DOOR_BUILDING") doorCount += 1;
     }
@@ -114,6 +208,7 @@ function hasConstructedHellBeachhead(
     fortificationCount,
     doorCount,
     minStairZ,
+    stairConnectedFromSurface: minStairZ !== null && isSurfaceConnectedToHell(worldView, maxHellZ),
     stationedHellZ,
   };
 }
@@ -212,9 +307,15 @@ function executeHellInvasionRun(
 
       if (milestoneTicks.campAndFood === null) {
         const buildings = checkView.listBuildings();
-        const hasFarm = buildings.some((b) => b.workshopCode === "FARM_PLOT");
-        const hasStill = buildings.some((b) => b.workshopCode === "STILL");
-        const hasKitchen = buildings.some((b) => b.workshopCode === "KITCHEN");
+        const hasFarm = buildings.some(
+          (b) => b.workshopCode === "FARM_PLOT" && b.status === BuildingStatus.COMPLETE,
+        );
+        const hasStill = buildings.some(
+          (b) => b.workshopCode === "STILL" && b.status === BuildingStatus.COMPLETE,
+        );
+        const hasKitchen = buildings.some(
+          (b) => b.workshopCode === "KITCHEN" && b.status === BuildingStatus.COMPLETE,
+        );
         const stocks = checkView.getItemStockCounts();
         const hasFoodDrink =
           (stocks["DRINK"] ?? 0) > 0 && ((stocks["PLANT"] ?? 0) > 0 || (stocks["MEAL"] ?? 0) > 0);
@@ -280,8 +381,10 @@ function executeHellInvasionRun(
         if (
           bh.minStairZ !== null &&
           bh.minStairZ <= 15 &&
-          bh.wallCount >= 1 &&
-          bh.fortificationCount >= 1 &&
+          bh.stairConnectedFromSurface &&
+          bh.wallCount >= 12 &&
+          bh.fortificationCount >= 2 &&
+          bh.doorCount >= 1 &&
           bh.stationedHellZ !== null &&
           bh.stationedHellZ <= 15
         ) {
@@ -320,6 +423,7 @@ function executeHellInvasionRun(
     hellFortificationCount: bh.fortificationCount,
     hellDoorCount: bh.doorCount,
     hellStairReachedZ: bh.minStairZ,
+    hellStairConnectedFromSurface: bh.stairConnectedFromSurface,
     stationedSquadAtHellZ: bh.stationedHellZ,
     liveCitizenCount,
   };
@@ -404,7 +508,8 @@ describe("Phase 8 Exit Gate 2 — start-to-Hell reference runs (3 verified 96-Z 
       expect(run1.milestoneTicks.hellBeachhead).not.toBeNull();
       expect(run1.hellStairReachedZ).not.toBeNull();
       expect(run1.hellStairReachedZ ?? 99).toBeLessThanOrEqual(15);
-      expect(run1.hellWallCount).toBeGreaterThanOrEqual(4);
+      expect(run1.hellStairConnectedFromSurface).toBe(true);
+      expect(run1.hellWallCount).toBeGreaterThanOrEqual(12);
       expect(run1.hellFortificationCount).toBeGreaterThanOrEqual(2);
       expect(run1.hellDoorCount).toBeGreaterThanOrEqual(1);
       expect(run1.stationedSquadAtHellZ).not.toBeNull();

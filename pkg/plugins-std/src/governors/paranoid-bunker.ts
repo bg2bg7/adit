@@ -225,15 +225,21 @@ export function createParanoidBunkerGovernor(options?: GovernorOptions): Governo
             if (existingSquad.memberIds.length + 1 >= 2) break;
           }
         }
-        commands.push({
-          kind: "SetSquadDoctrine",
-          squadId: existingSquad.id,
-          leash: "HOLD_LINE",
-          leashRadius: 4,
-          formation: "SHIELD_WALL",
-          facingDx: 0,
-          facingDy: 1,
-        });
+        if (
+          existingSquad.leash !== "HOLD_LINE" ||
+          existingSquad.leashRadius !== 4 ||
+          existingSquad.formation !== "SHIELD_WALL"
+        ) {
+          commands.push({
+            kind: "SetSquadDoctrine",
+            squadId: existingSquad.id,
+            leash: "HOLD_LINE",
+            leashRadius: 4,
+            formation: "SHIELD_WALL",
+            facingDx: 0,
+            facingDy: 1,
+          });
+        }
         if (existingSquad.schedule !== "STATION") {
           commands.push({
             kind: "SetSquadSchedule",

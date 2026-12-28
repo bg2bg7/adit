@@ -12,6 +12,8 @@ import {
   createReadonlyWorldView,
   type GovernorArchetype,
   type GovernorPlugin,
+  isSimCommand,
+  type TickEvent,
   validateCommand,
 } from "@adit/protocol";
 import { computeRawsHash, createStarterRawRegistry } from "@adit/raws";
@@ -39,7 +41,6 @@ const DEBUG_COMMAND_KINDS = new Set([
 
 const TICKS_PER_SEASON = TICKS_PER_YEAR / 4; // 25200
 const REPO_ROOT = path.resolve(import.meta.dir, "..");
-const TEST_SCRATCH_BASE = path.join(REPO_ROOT, ".agents");
 
 function assertNoDebugCommands(
   commands: readonly { readonly kind: string }[],
@@ -138,11 +139,20 @@ describe("farm.toml manifest parsing, serialization, and validation", () => {
     expect(() => parseFarmManifest(base({ embark_size: "[64, 64]" }))).toThrow();
     expect(() => parseFarmManifest(base({ embark_size: "[0, 64, 64]" }))).toThrow();
     expect(() => parseFarmManifest(base({ embark_size: "[8, 64, 64]" }))).toThrow();
+    expect(() => parseFarmManifest(base({ embark_size: "[257, 64, 64]" }))).toThrow();
+    expect(() => parseFarmManifest(base({ embark_size: "[64, 257, 64]" }))).toThrow();
+    expect(() => parseFarmManifest(base({ embark_size: "[64, 64, 129]" }))).toThrow();
+    expect(() => parseFarmManifest(base({ embark_size: "[999999, 999999, 999999]" }))).toThrow();
     expect(() => parseFarmManifest(base({ raws_hash: '"not-hex"' }))).toThrow();
     expect(() => parseFarmManifest(base({ raws_hash: '"1234"' }))).toThrow();
     expect(() => parseFarmManifest(base({ season_hashes: '["BADHASH"]' }))).toThrow();
     expect(() => parseFarmManifest(base({ stop_tick: "0" }))).toThrow();
     expect(() => parseFarmManifest(base({ world_seed: '"not-a-seed"' }))).toThrow();
+    expect(() => parseFarmManifest(base({ world_seed: '"-1"' }))).toThrow();
+    expect(() => parseFarmManifest(base({ world_seed: "-1" }))).toThrow();
+    expect(() => parseFarmManifest(base({ world_seed: '"+42"' }))).toThrow();
+    expect(() => parseFarmManifest(base({ world_seed: '"18446744073709551616"' }))).toThrow();
+    expect(() => parseFarmManifest(base({ world_seed: '"0x10000000000000000"' }))).toThrow();
     expect(() => parseFarmManifest(base({ unknown_key: '"oops"' }))).toThrow();
     expect(() => parseFarmManifest(`${base({})}\n[nested]\nfoo = "bar"\n`)).toThrow();
   });
@@ -191,14 +201,14 @@ describe("scripted archetype governors emit valid non-debug commands", () => {
 
       const runner = createGovernorRunner(gov);
       let totalCommands = 0;
-      let prevEvents: readonly { readonly kind: string }[] = [];
+      let prevEvents: TickEvent[] = [];
 
       for (let t = 0; t <= gov.macroInterval * 4; t++) {
         const view = createReadonlyWorldView(world);
-        const cmds = runner.tick(view, prevEvents as never);
+        const cmds = runner.tick(view, prevEvents);
         assertNoDebugCommands(cmds, c.name);
         totalCommands += cmds.length;
-        prevEvents = stepWorld(world, cmds as never);
+        prevEvents = stepWorld(world, cmds.filter(isSimCommand));
         if (t % 50 === 0 || t === gov.macroInterval * 4) {
           auditWorldInvariants(world);
         }
@@ -334,7 +344,6 @@ describe("Phase 8 Exit Gate 1 — reproducible 1-year governor arena", () => {
 
   test("CLI smoke: `bun run scripts/adit.ts arena run` and `arena compare`", () => {
     const tempDir = makeTempDir(".adit-arena-test-");
-    expect(TEST_SCRATCH_BASE.length).toBeGreaterThan(0);
     try {
       const raws = createStarterRawRegistry();
       const base: FarmManifest = {
@@ -376,6 +385,20 @@ describe("Phase 8 Exit Gate 1 — reproducible 1-year governor arena", () => {
       expect(stdout).toContain("PARANOID_BUNKER");
       expect(stdout).toContain("STRIP_MINING_BOOMTOWN");
       expect(stdout).toContain("diverged");
+
+      // Invalid --audit-every values and unknown --* flags must exit non-zero.
+      for (const badFlag of [
+        "--audit-every=10abc",
+        "--audit-every=10.5",
+        "--audit-every=0",
+        "--bogus",
+      ]) {
+        const badProc = Bun.spawnSync(
+          ["bun", "run", "scripts/adit.ts", "arena", "run", farmAPath, badFlag],
+          { cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe" },
+        );
+        expect(badProc.exitCode, `Expected non-zero exit for ${badFlag}`).not.toBe(0);
+      }
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
