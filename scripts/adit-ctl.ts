@@ -33,7 +33,11 @@ export async function runAditCtl(argv: readonly string[]): Promise<unknown> {
     cmd === "zones" ||
     cmd === "stockpiles" ||
     cmd === "workOrders" ||
-    cmd === "listIdleUnits"
+    cmd === "listIdleUnits" ||
+    cmd === "economy" ||
+    cmd === "artifacts" ||
+    cmd === "civ" ||
+    cmd === "legends"
   ) {
     return sendIpcRequest(socketPath, "query", { kind: cmd });
   }

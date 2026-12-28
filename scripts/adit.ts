@@ -10,9 +10,15 @@ import {
   reloadTileset,
 } from "@adit/client-sdl";
 import {
+  type CivCommand,
+  type CivUiSnapshot,
+  type Command,
   createCommandRingBuffer,
   createDoubleBufferedSnapshot,
+  isCivCommand,
+  isSimCommand,
   readSnapshot,
+  type SimCommand,
   tryPushCommand,
 } from "@adit/protocol";
 import { createStarterRawRegistry } from "@adit/raws";
@@ -25,6 +31,8 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
   const maxFramesIdx = args.indexOf("--frames");
   const maxFrames =
     maxFramesIdx >= 0 ? Number.parseInt(args[maxFramesIdx + 1] ?? "10", 10) : headless ? 10 : 0;
+  const socketIdx = args.indexOf("--socket");
+  const socketPath = socketIdx >= 0 ? args[socketIdx + 1] : undefined;
 
   const raws = createStarterRawRegistry();
   const tilesetMgr = createTilesetManager(ASSETS_DIR);
@@ -36,11 +44,15 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
     : (createSdl3RenderBackend() ?? createHeadlessRenderBackend());
 
   const fortWorker = new Worker(new URL("./workers/fortress-worker.ts", import.meta.url).href);
+  const macroWorker = new Worker(new URL("./workers/macro-world-worker.ts", import.meta.url).href);
   const persistWorker = new Worker(
     new URL("./workers/persistence-worker.ts", import.meta.url).href,
   );
 
+  const seed = 0x0ad17202;
   let nextReq = 1;
+  const pendingIpcRpc = new Map<number, number>(); // worker requestId -> persistWorker rpcId
+
   fortWorker.onmessage = (
     ev: MessageEvent<{
       type: string;
@@ -49,6 +61,10 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
       bytes?: Uint8Array;
       hash?: string;
       tick?: number;
+      dayIndex?: number;
+      civCommands?: readonly CivCommand[];
+      commands?: readonly CivCommand[];
+      result?: unknown;
     }>,
   ) => {
     const msg = ev.data;
@@ -61,12 +77,145 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
         hash: msg.hash ?? "",
         tick: msg.tick ?? 0,
       });
+    } else if (msg.type === "FORT_DAY_BOUNDARY") {
+      macroWorker.postMessage({
+        type: "ADVANCE_DAY",
+        dayIndex: msg.dayIndex,
+        civCommands: msg.civCommands ?? [],
+      });
+    } else if (msg.type === "CIV_COMMANDS_EMITTED" && msg.commands !== undefined) {
+      macroWorker.postMessage({
+        type: "CIV_COMMANDS",
+        commands: msg.commands,
+      });
+    } else if (msg.type === "IPC_QUERY_RESULT" && msg.requestId !== undefined) {
+      const rpcId = pendingIpcRpc.get(msg.requestId);
+      if (rpcId !== undefined) {
+        pendingIpcRpc.delete(msg.requestId);
+        persistWorker.postMessage({ type: "IPC_RESPONSE", rpcId, result: msg.result });
+      }
     }
   };
 
+  macroWorker.onmessage = (
+    ev: MessageEvent<{
+      type: string;
+      requestId?: number;
+      filePath?: string;
+      bytes?: Uint8Array;
+      hash?: string;
+      day?: number;
+      civSnapshot?: CivUiSnapshot;
+      simCommands?: readonly SimCommand[];
+      report?: unknown;
+    }>,
+  ) => {
+    const msg = ev.data;
+    if (msg.type === "READY" || msg.type === "CIV_LOAD_DONE") {
+      fortWorker.postMessage({
+        type: "UPDATE_CIV_SNAPSHOT",
+        civSnapshot: msg.civSnapshot,
+      });
+    } else if (msg.type === "CIV_SNAPSHOT") {
+      const rpcId = msg.requestId !== undefined ? pendingIpcRpc.get(msg.requestId) : undefined;
+      if (rpcId !== undefined && msg.requestId !== undefined) {
+        pendingIpcRpc.delete(msg.requestId);
+        persistWorker.postMessage({ type: "IPC_RESPONSE", rpcId, result: msg.civSnapshot });
+      } else {
+        fortWorker.postMessage({
+          type: "UPDATE_CIV_SNAPSHOT",
+          civSnapshot: msg.civSnapshot,
+        });
+      }
+    } else if (msg.type === "LEGENDS_RESULT" && msg.requestId !== undefined) {
+      const rpcId = pendingIpcRpc.get(msg.requestId);
+      if (rpcId !== undefined) {
+        pendingIpcRpc.delete(msg.requestId);
+        persistWorker.postMessage({ type: "IPC_RESPONSE", rpcId, result: msg.report });
+      }
+    } else if (msg.type === "DAY_STEPPED" || msg.type === "CIV_COMMANDS_DONE") {
+      if (msg.simCommands !== undefined && msg.simCommands.length > 0) {
+        fortWorker.postMessage({
+          type: "APPLY_BOUNDARY_SIM_COMMANDS",
+          commands: msg.simCommands,
+        });
+      }
+      fortWorker.postMessage({
+        type: "UPDATE_CIV_SNAPSHOT",
+        civSnapshot: msg.civSnapshot,
+      });
+    } else if (
+      msg.type === "CIV_SAVE_PAYLOAD" &&
+      msg.bytes !== undefined &&
+      msg.filePath !== undefined
+    ) {
+      persistWorker.postMessage({
+        type: "WRITE_SAVE",
+        requestId: msg.requestId ?? nextReq++,
+        filePath: msg.filePath,
+        bytes: msg.bytes,
+        hash: msg.hash ?? "",
+        tick: msg.day ?? 0,
+      });
+    }
+  };
+
+  persistWorker.onmessage = (
+    ev: MessageEvent<{ type: string; rpcId?: number; kind?: string; payload?: unknown }>,
+  ) => {
+    const msg = ev.data;
+    if (msg.type !== "IPC_REQUEST" || msg.rpcId === undefined) return;
+    const rpcId = msg.rpcId;
+    if (msg.kind === "query") {
+      const qKind = String(msg.payload);
+      const reqId = nextReq++;
+      pendingIpcRpc.set(reqId, rpcId);
+      if (qKind === "legends") {
+        macroWorker.postMessage({ type: "QUERY_LEGENDS", requestId: reqId });
+      } else if (qKind === "civ") {
+        macroWorker.postMessage({ type: "QUERY_CIV_SNAPSHOT", requestId: reqId });
+      } else {
+        fortWorker.postMessage({ type: "IPC_QUERY", requestId: reqId, kind: qKind });
+      }
+    } else if (msg.kind === "dispatch") {
+      const rawCmds = Array.isArray(msg.payload) ? (msg.payload as Command[]) : [];
+      const simCmds = rawCmds.filter(isSimCommand);
+      const civCmds = rawCmds.filter(isCivCommand);
+      if (simCmds.length > 0) {
+        fortWorker.postMessage({ type: "IPC_COMMANDS", requestId: nextReq++, commands: simCmds });
+      }
+      if (civCmds.length > 0) {
+        macroWorker.postMessage({ type: "CIV_COMMANDS", requestId: nextReq++, commands: civCmds });
+      }
+      persistWorker.postMessage({
+        type: "IPC_RESPONSE",
+        rpcId,
+        result: { applied: rawCmds.length },
+      });
+    } else if (msg.kind === "save") {
+      const filePath = String(msg.payload);
+      const reqId = nextReq++;
+      fortWorker.postMessage({ type: "REQUEST_SAVE", requestId: reqId, filePath });
+      macroWorker.postMessage({
+        type: "REQUEST_CIV_SAVE",
+        requestId: reqId + 1,
+        filePath: `${filePath}.adciv`,
+      });
+      persistWorker.postMessage({
+        type: "IPC_RESPONSE",
+        rpcId,
+        result: { saved: true, path: filePath },
+      });
+    }
+  };
+
+  if (socketPath !== undefined) {
+    persistWorker.postMessage({ type: "START_IPC", socketPath });
+  }
+  macroWorker.postMessage({ type: "INIT", seed });
   fortWorker.postMessage({
     type: "INIT",
-    seed: 0x0ad17202,
+    seed,
     width: 64,
     height: 64,
     depth: 64,
@@ -108,10 +257,16 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
         } else if (act.kind === "TOGGLE_PAUSE") {
           fortWorker.postMessage({ type: "SET_PAUSED", paused: !snapshot.meta.paused });
         } else if (act.kind === "REQUEST_SAVE") {
+          const reqId = nextReq++;
           fortWorker.postMessage({
             type: "REQUEST_SAVE",
-            requestId: nextReq++,
+            requestId: reqId,
             filePath: "/tmp/adit-autosave.adiz",
+          });
+          macroWorker.postMessage({
+            type: "REQUEST_CIV_SAVE",
+            requestId: reqId + 1,
+            filePath: "/tmp/adit-autosave.adciv",
           });
         } else if (act.kind === "QUIT") {
           running = false;
@@ -127,8 +282,10 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
 
   backend.destroy();
   fortWorker.postMessage({ type: "STOP" });
+  macroWorker.postMessage({ type: "STOP" });
   persistWorker.postMessage({ type: "STOP" });
   fortWorker.terminate();
+  macroWorker.terminate();
   persistWorker.terminate();
 }
 

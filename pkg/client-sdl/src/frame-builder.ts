@@ -4,7 +4,10 @@ import { ALL_LABOR_TAGS, LABOR_BIT_BY_TAG, type RawRegistry } from "@adit/raws";
 import { glyphUv, WALL_MASK_BASE_GLYPH } from "./atlas";
 import { matchTilesetOverride, type RgbaColor, type TilesetPack } from "./tileset";
 import {
+  CIV_OUTPOST_KINDS,
+  CIV_TREATY_KINDS,
   type ClientUiState,
+  formatCivNodeInspectionBanner,
   formatKeybindHintBar,
   getFilteredItems,
   inspectCursorTile,
@@ -539,6 +542,160 @@ export function buildFrameGeometry(
       if (label === undefined) continue;
       const selected = r === ui.treasuryCursor;
       tLine(9 + r, `${selected ? ">" : " "} ${label}`, selected ? hi : fg);
+    }
+    drawText(uiBatch, formatKeybindHintBar(ui), uw, totalHeightPx - uh - 2, uw, uh, cyan);
+    layerCounts.ui = uiBatch.quadCount;
+  } else if (ui.mode === "CIV_MAP") {
+    pushSolidRect(uiBatch, 0, 0, totalWidthPx, totalHeightPx, bg[0], bg[1], bg[2], 248);
+    const civ = snapshot.meta.civ;
+    const cLine = (rowIdx: number, text: string, color: RgbaColor = fg): void => {
+      if (uh * (rowIdx + 1) > totalHeightPx - uh) return;
+      drawText(uiBatch, text, uw * 2, uh * rowIdx, uw, uh, color);
+    };
+    const maxCols = Math.max(40, Math.floor(totalWidthPx / uw) - 4);
+    if (civ === undefined) {
+      cLine(1, "ADIT REGIONAL WORLD MAP  [Offline / Initializing]", hi);
+      cLine(3, "Waiting for macro-world-worker snapshot...", dim);
+    } else {
+      cLine(
+        1,
+        `ADIT REGIONAL MAP  Day:${civ.day} (${civ.season})  View:${ui.civSubView}  Caravans:${civ.caravanCount} Armies:${civ.armyCount} Rumors:${civ.rumorCount}`,
+        hi,
+      );
+      const latestWarn = civ.beaconWarnings[civ.beaconWarnings.length - 1];
+      if (latestWarn !== undefined) {
+        cLine(
+          2,
+          `[BEACON WARNING] Siege #${latestWarn.armyId} Faction:${latestWarn.factionId} ETA:${latestWarn.etaDays}d Troops:${latestWarn.troopCount} Gear:${latestWarn.weaponTier} Armor:${latestWarn.armorCoveragePct}%`,
+          pal(tileset, 12),
+        );
+      }
+
+      if (ui.civSubView === "MAP") {
+        // Draw compact ASCII node/edge graph on a 44x16 projection.
+        const mapW = 44;
+        const mapH = 16;
+        const grid: string[][] = [];
+        for (let y = 0; y < mapH; y++) {
+          grid.push(new Array<string>(mapW).fill(" "));
+        }
+        const project = (mx: number, my: number): { x: number; y: number } => ({
+          x: Math.max(0, Math.min(mapW - 1, Math.floor((mx / 44) * mapW))),
+          y: Math.max(0, Math.min(mapH - 1, Math.floor((my / 24) * mapH))),
+        });
+        const byId = new Map<number, (typeof civ.nodes)[number]>();
+        for (const n of civ.nodes) byId.set(n.id, n);
+
+        // Plot edges using dots/dashes/X for cut bridges.
+        for (const e of civ.edges) {
+          const a = byId.get(e.fromNodeId);
+          const b = byId.get(e.toNodeId);
+          if (a === undefined || b === undefined) continue;
+          const pa = project(a.mapX, a.mapY);
+          const pb = project(b.mapX, b.mapY);
+          const steps = Math.max(Math.abs(pb.x - pa.x), Math.abs(pb.y - pa.y));
+          for (let s = 1; s < steps; s++) {
+            const px = Math.round(pa.x + ((pb.x - pa.x) * s) / steps);
+            const py = Math.round(pa.y + ((pb.y - pa.y) * s) / steps);
+            const row = grid[py];
+            if (row !== undefined && row[px] === " ") {
+              row[px] = e.bridgeCut ? "x" : e.roadLevel > 0 ? "=" : e.winterImpassable ? "~" : ".";
+            }
+          }
+        }
+        // Plot node glyphs.
+        const selNode = civ.nodes[Math.min(Math.max(0, ui.civNodeCursor), civ.nodes.length - 1)];
+        for (const n of civ.nodes) {
+          const p = project(n.mapX, n.mapY);
+          const row = grid[p.y];
+          if (row === undefined) continue;
+          if (selNode !== undefined && n.id === selNode.id) {
+            row[p.x] = "@";
+          } else if (n.id === civ.fortressNodeId) {
+            row[p.x] = "*";
+          } else if (n.knownKind === 5) {
+            row[p.x] = "G";
+          } else if (n.knownKind === 4) {
+            row[p.x] = "E";
+          } else if (n.knownKind === 3) {
+            row[p.x] = "H";
+          } else if (n.knownKind === 2) {
+            row[p.x] = "M";
+          } else if (n.knownKind >= 9 && n.knownKind <= 12) {
+            row[p.x] = "V";
+          } else if (n.knownKind === 6) {
+            row[p.x] = "r";
+          } else {
+            row[p.x] = "o";
+          }
+        }
+
+        const startRow = latestWarn !== undefined ? 4 : 3;
+        cLine(startRow, `+${"-".repeat(mapW)}+`, dim);
+        for (let y = 0; y < mapH; y++) {
+          const rowText = (grid[y] ?? []).join("");
+          cLine(startRow + 1 + y, `|${rowText}|`, fg);
+        }
+        cLine(startRow + 1 + mapH, `+${"-".repeat(mapW)}+`, dim);
+
+        if (selNode !== undefined) {
+          const banner = formatCivNodeInspectionBanner(selNode).slice(0, maxCols);
+          cLine(startRow + mapH + 2, banner, selNode.stalenessDays > 0 ? hi : cyan);
+          const p = selNode.prices;
+          cLine(
+            startRow + mapH + 3,
+            `Prices: IRON:${p.IRON} GRAIN:${p.GRAIN} TIMBER:${p.TIMBER} CRAFTS:${p.CRAFTS} LUXURY:${p.LUXURY} WEAPONS:${p.WEAPONS}  Beacon:${selNode.beaconLevel}`,
+            fg,
+          );
+          cLine(
+            startRow + mapH + 4,
+            `OutpostKind[1-4]: ${CIV_OUTPOST_KINDS[ui.civOutpostKindIndex] ?? "LOGGING"}  (s:Scout i:Interdict x:CutBridge o:Outpost r:Road n:Canal b:Beacon)`,
+            dim,
+          );
+        }
+      } else if (ui.civSubView === "DIPLOMACY") {
+        const treatyKind = CIV_TREATY_KINDS[ui.civTreatyKindIndex] ?? "OPEN_TRADE";
+        cLine(
+          3,
+          `--- DIPLOMACY  Selected Treaty: [${treatyKind}] (h/l:Cycle Enter:Propose y:Accept x:Cancel) ---`,
+          hi,
+        );
+        for (let fi = 0; fi < civ.diplomacy.length; fi++) {
+          const d = civ.diplomacy[fi];
+          if (d === undefined) continue;
+          const selected = fi === ui.civFactionCursor;
+          cLine(
+            5 + fi * 3,
+            `${selected ? ">" : " "} ${d.factionName.padEnd(7)} Attitude:${d.attitude >= 0 ? "+" : ""}${d.attitude}  Treaties:${d.treaties.map((t) => t.kind).join(",") || "none"}  Proposals:${d.proposals.length}`,
+            selected ? hi : fg,
+          );
+          const modSummary = d.modifiers
+            .map((m) => `${m.label}(${m.delta >= 0 ? "+" : ""}${m.delta})`)
+            .join(" ");
+          cLine(6 + fi * 3, `   Modifiers: ${modSummary || "none"}`.slice(0, maxCols), dim);
+        }
+      } else {
+        cLine(3, "--- ACTIVE EXPEDITIONS & RECENT WORLD HISTORY ---", hi);
+        if (civ.expeditions.length === 0) {
+          cLine(4, "  (No active expeditions)", dim);
+        } else {
+          for (let i = 0; i < Math.min(civ.expeditions.length, 6); i++) {
+            const ex = civ.expeditions[i];
+            if (ex === undefined) continue;
+            cLine(
+              4 + i,
+              `  #${ex.id} ${ex.mission} -> Node #${ex.targetNodeId} Squad:${ex.squadSize} ${ex.outbound ? "OUT" : "RET"} ETA:${ex.daysRemaining}d`,
+              fg,
+            );
+          }
+        }
+        cLine(11, "--- RECENT HISTORY ---", hi);
+        for (let i = 0; i < Math.min(civ.recentHistory.length, 8); i++) {
+          const h = civ.recentHistory[i];
+          if (h === undefined) continue;
+          cLine(12 + i, `  D${h.day} [${h.category}] ${h.summary}`.slice(0, maxCols), dim);
+        }
+      }
     }
     drawText(uiBatch, formatKeybindHintBar(ui), uw, totalHeightPx - uh - 2, uw, uh, cyan);
     layerCounts.ui = uiBatch.quadCount;

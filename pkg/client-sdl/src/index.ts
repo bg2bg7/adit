@@ -49,6 +49,17 @@ export {
 } from "./frame-builder";
 export { decodePngRgba, encodePngRgba, type RgbaImage } from "./png";
 export {
+  createSoundSenseBridge,
+  formatTickEventForSoundSense,
+  parseSoundSenseXml,
+  type SoundPlaybackRequest,
+  type SoundSenseBridge,
+  type SoundSensePack,
+  type SoundSenseRule,
+  type SoundSenseSoundFile,
+  type SoundSink,
+} from "./soundsense";
+export {
   createTilesetManager,
   loadTilesetPack,
   matchTilesetOverride,
@@ -61,10 +72,12 @@ export {
 } from "./tileset";
 export {
   type BoxCorner,
+  type CivSubView,
   type ClientUiState,
   type CursorInspection,
   createClientUiState,
   type FilterableListState,
+  formatCivNodeInspectionBanner,
   formatKeybindHintBar,
   type GhostOverlayTile,
   getFilteredItems,

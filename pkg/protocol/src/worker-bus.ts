@@ -1,4 +1,4 @@
-import type { Command, EconomySnapshot, ReadonlyWorldView } from "./index";
+import type { CivUiSnapshot, Command, EconomySnapshot, ReadonlyWorldView } from "./index";
 import { validateCommand } from "./index";
 
 /**
@@ -115,7 +115,7 @@ export const CELL_STRIDE_U32 = 8;
 // 6: topUnitId | (creatureTypeId << 20) | (unitFaction << 28) | (unitStatus << 30)
 // 7: unitHpPct | (buildingFlags << 8) | (visibleZ << 16)
 
-export const SNAPSHOT_META_BYTES = 16384; // UTF-8 JSON UI metadata per slot (units, stocks, buildings, work orders)
+export const SNAPSHOT_META_BYTES = 32768; // UTF-8 JSON UI metadata per slot (units, stocks, buildings, work orders, civ)
 
 const HEADER_INTS = 8; // frontIndex, generation, viewCols, viewRows, slotU32Stride, zWatchOffsetU32, metaOffsetBytes, slotByteStride
 
@@ -217,6 +217,7 @@ export interface SnapshotMetadata {
   }[];
   readonly economy: EconomySnapshot;
   readonly artifactCount: number;
+  readonly civ?: CivUiSnapshot;
 }
 
 export interface SnapshotFrame {
@@ -287,6 +288,7 @@ export function publishSnapshot(
     readonly camZ: number;
     readonly paused: boolean;
     readonly zWatches?: readonly ZWatchConfig[];
+    readonly civ?: CivUiSnapshot;
   },
 ): number {
   const front = Atomics.load(buf.header, 0);
@@ -475,6 +477,7 @@ export function publishSnapshot(
     })),
     economy: view.getEconomySummary(),
     artifactCount: view.listArtifacts().length,
+    ...(options.civ !== undefined ? { civ: options.civ } : {}),
   };
 
   const metaEncoded = textEncoder.encode(JSON.stringify(meta));

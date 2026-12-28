@@ -1,10 +1,11 @@
-import type { CivCommand, CivEvent, ReadonlyCivWorldState } from "@adit/civ-core";
+import type { CivCommand, CivEvent } from "@adit/civ-core";
 import {
   asBuildingId,
   asItemId,
   asItemTypeId,
   asJobId,
   asMaterialId,
+  asNodeId,
   asReactionId,
   asRegionId,
   asSquadId,
@@ -268,8 +269,6 @@ export interface AditPlugin {
   onTick?(view: ReadonlyWorldView): readonly Command[];
   onEvent?(event: TickEvent, view: ReadonlyWorldView): readonly Command[];
 }
-
-export type ReadonlyCivView = Pick<ReadonlyCivWorldState, "schemaVersion" | "day" | "nodeIds">;
 
 const VALID_DEBUG_ENTITY_KINDS: ReadonlySet<string> = new Set<DebugEntityKind>([
   "DWARF",
@@ -1101,6 +1100,400 @@ export function validateCommand(raw: unknown): Command {
     }
     return { kind: "AdvanceCivDay", dayIndex };
   }
+  const VALID_EXPEDITION_MISSIONS = new Set([
+    "SCOUT",
+    "INTERDICT_SUPPLY",
+    "CUT_BRIDGE",
+    "FOUND_OUTPOST",
+    "BUILD_ROAD",
+    "BUILD_CANAL",
+    "BUILD_BEACON",
+  ]);
+  const VALID_OUTPOST_KINDS = new Set(["LOGGING", "GRANGE", "SALTWORKS", "WATCHTOWER"]);
+  const VALID_WEAPON_TIERS = new Set(["CRUDE", "IRON", "STEEL"]);
+  const VALID_WEAPON_MATS = new Set(["COPPER", "IRON", "STEEL"]);
+  const VALID_TREATY_KINDS = new Set([
+    "OPEN_TRADE",
+    "MUTUAL_DEFENSE",
+    "TIMBER_QUOTA",
+    "TRIBUTE_DEMAND",
+    "SAFE_PASSAGE",
+  ]);
+  const VALID_TREATY_ACTIONS = new Set(["PROPOSE", "ACCEPT", "REJECT", "CANCEL"]);
+
+  if (kind === "SpawnCaravanArrival") {
+    const {
+      caravanId,
+      factionId,
+      originNodeId,
+      ironBars,
+      grainPlants,
+      timberLogs,
+      craftGoods,
+      luxuryGoods,
+      weapons,
+      coinBudget,
+      isVassalWagon,
+    } = raw;
+    if (
+      !isFiniteInt(caravanId) ||
+      !isFiniteInt(factionId) ||
+      !isFiniteInt(originNodeId) ||
+      originNodeId <= 0 ||
+      !isFiniteInt(ironBars) ||
+      !isFiniteInt(grainPlants) ||
+      !isFiniteInt(timberLogs) ||
+      !isFiniteInt(craftGoods) ||
+      !isFiniteInt(luxuryGoods) ||
+      !isFiniteInt(weapons) ||
+      !isFiniteInt(coinBudget)
+    ) {
+      throw new Error("Invalid SpawnCaravanArrival command payload");
+    }
+    if (isVassalWagon !== undefined && typeof isVassalWagon !== "boolean") {
+      throw new Error("SpawnCaravanArrival.isVassalWagon must be boolean");
+    }
+    return {
+      kind: "SpawnCaravanArrival",
+      caravanId,
+      factionId,
+      originNodeId: asNodeId(originNodeId),
+      ironBars,
+      grainPlants,
+      timberLogs,
+      craftGoods,
+      luxuryGoods,
+      weapons,
+      coinBudget,
+      ...(isVassalWagon !== undefined ? { isVassalWagon } : {}),
+    };
+  }
+  if (kind === "MaterializeSiege") {
+    const {
+      armyId,
+      factionId,
+      originNodeId,
+      generalVipId,
+      generalName,
+      generalMartialSkill,
+      generalWeaponMaterial,
+      generalWeaponQuality,
+      generalArmorQuality,
+      troopCount,
+      weaponTier,
+      armorCoveragePct,
+      supplyIntegrityPct,
+    } = raw;
+    if (
+      !isFiniteInt(armyId) ||
+      !isFiniteInt(factionId) ||
+      !isFiniteInt(originNodeId) ||
+      originNodeId <= 0 ||
+      !isFiniteInt(generalVipId) ||
+      typeof generalName !== "string" ||
+      !isFiniteInt(generalMartialSkill) ||
+      typeof generalWeaponMaterial !== "string" ||
+      !VALID_WEAPON_MATS.has(generalWeaponMaterial) ||
+      !isFiniteInt(generalWeaponQuality) ||
+      !isFiniteInt(generalArmorQuality) ||
+      !isFiniteInt(troopCount) ||
+      troopCount < 0 ||
+      typeof weaponTier !== "string" ||
+      !VALID_WEAPON_TIERS.has(weaponTier) ||
+      !isFiniteInt(armorCoveragePct) ||
+      !isFiniteInt(supplyIntegrityPct)
+    ) {
+      throw new Error("Invalid MaterializeSiege command payload");
+    }
+    return {
+      kind: "MaterializeSiege",
+      armyId,
+      factionId,
+      originNodeId: asNodeId(originNodeId),
+      generalVipId,
+      generalName,
+      generalMartialSkill,
+      generalWeaponMaterial: generalWeaponMaterial as "COPPER" | "IRON" | "STEEL",
+      generalWeaponQuality,
+      generalArmorQuality,
+      troopCount,
+      weaponTier: weaponTier as "CRUDE" | "IRON" | "STEEL",
+      armorCoveragePct,
+      supplyIntegrityPct,
+    };
+  }
+  if (kind === "ArriveMigrants") {
+    const { count, originNodeId } = raw;
+    if (!isFiniteInt(count) || count <= 0 || !isFiniteInt(originNodeId) || originNodeId <= 0) {
+      throw new Error("Invalid ArriveMigrants command payload");
+    }
+    return { kind: "ArriveMigrants", count, originNodeId: asNodeId(originNodeId) };
+  }
+  if (kind === "ArriveTavernVisitor") {
+    const { vipId, visitorName, originNodeId } = raw;
+    if (
+      !isFiniteInt(vipId) ||
+      typeof visitorName !== "string" ||
+      !isFiniteInt(originNodeId) ||
+      originNodeId <= 0
+    ) {
+      throw new Error("Invalid ArriveTavernVisitor command payload");
+    }
+    return {
+      kind: "ArriveTavernVisitor",
+      vipId,
+      visitorName,
+      originNodeId: asNodeId(originNodeId),
+    };
+  }
+  if (kind === "DispatchFortExpedition") {
+    const { mission, targetNodeId, targetEdgeId, squadSize, blocksInvested, outpostKind } = raw;
+    if (
+      typeof mission !== "string" ||
+      !VALID_EXPEDITION_MISSIONS.has(mission) ||
+      !isFiniteInt(targetNodeId) ||
+      targetNodeId <= 0 ||
+      !isFiniteInt(squadSize) ||
+      squadSize <= 0
+    ) {
+      throw new Error("Invalid DispatchFortExpedition command payload");
+    }
+    if (targetEdgeId !== undefined && !isFiniteInt(targetEdgeId)) {
+      throw new Error("DispatchFortExpedition.targetEdgeId must be integer");
+    }
+    if (blocksInvested !== undefined && (!isFiniteInt(blocksInvested) || blocksInvested < 0)) {
+      throw new Error("DispatchFortExpedition.blocksInvested must be non-negative int");
+    }
+    if (
+      outpostKind !== undefined &&
+      (typeof outpostKind !== "string" || !VALID_OUTPOST_KINDS.has(outpostKind))
+    ) {
+      throw new Error("Invalid DispatchFortExpedition.outpostKind");
+    }
+    return {
+      kind: "DispatchFortExpedition",
+      mission: mission as
+        | "SCOUT"
+        | "INTERDICT_SUPPLY"
+        | "CUT_BRIDGE"
+        | "FOUND_OUTPOST"
+        | "BUILD_ROAD"
+        | "BUILD_CANAL"
+        | "BUILD_BEACON",
+      targetNodeId: asNodeId(targetNodeId),
+      ...(targetEdgeId !== undefined ? { targetEdgeId } : {}),
+      squadSize,
+      ...(blocksInvested !== undefined ? { blocksInvested } : {}),
+      ...(outpostKind !== undefined
+        ? { outpostKind: outpostKind as "LOGGING" | "GRANGE" | "SALTWORKS" | "WATCHTOWER" }
+        : {}),
+    };
+  }
+  if (kind === "ReceiveExpeditionReturn") {
+    const { expeditionId, targetNodeId, ironOre, timberLogs, grainPlants, roughGems, craftGoods } =
+      raw;
+    if (
+      !isFiniteInt(expeditionId) ||
+      !isFiniteInt(targetNodeId) ||
+      targetNodeId <= 0 ||
+      !isFiniteInt(ironOre) ||
+      !isFiniteInt(timberLogs) ||
+      !isFiniteInt(grainPlants) ||
+      !isFiniteInt(roughGems) ||
+      !isFiniteInt(craftGoods)
+    ) {
+      throw new Error("Invalid ReceiveExpeditionReturn command payload");
+    }
+    return {
+      kind: "ReceiveExpeditionReturn",
+      expeditionId,
+      targetNodeId: asNodeId(targetNodeId),
+      ironOre,
+      timberLogs,
+      grainPlants,
+      roughGems,
+      craftGoods,
+    };
+  }
+  if (kind === "CaravanDeparted") {
+    const { factionId, targetNodeId, exportedGoods, importedValue, vaultCoinsPaid } = raw;
+    if (
+      !isFiniteInt(factionId) ||
+      !isFiniteInt(targetNodeId) ||
+      targetNodeId <= 0 ||
+      !isRecord(exportedGoods) ||
+      !isFiniteInt(importedValue) ||
+      !isFiniteInt(vaultCoinsPaid)
+    ) {
+      throw new Error("Invalid CaravanDeparted command payload");
+    }
+    const bundle: Partial<{
+      IRON: number;
+      GRAIN: number;
+      TIMBER: number;
+      CRAFTS: number;
+      LUXURY: number;
+      WEAPONS: number;
+    }> = {};
+    for (const k of ["IRON", "GRAIN", "TIMBER", "CRAFTS", "LUXURY", "WEAPONS"] as const) {
+      const v = exportedGoods[k];
+      if (v !== undefined) {
+        if (!isFiniteInt(v) || v < 0) {
+          throw new Error(`Invalid CaravanDeparted.exportedGoods.${k}`);
+        }
+        bundle[k] = v;
+      }
+    }
+    return {
+      kind: "CaravanDeparted",
+      factionId,
+      targetNodeId: asNodeId(targetNodeId),
+      exportedGoods: bundle,
+      importedValue,
+      vaultCoinsPaid,
+    };
+  }
+  if (kind === "RaidOutcome") {
+    const { factionId, raidersKilled, citizensLost, generalSlainVipId } = raw;
+    if (
+      !isFiniteInt(factionId) ||
+      !isFiniteInt(raidersKilled) ||
+      raidersKilled < 0 ||
+      !isFiniteInt(citizensLost) ||
+      citizensLost < 0
+    ) {
+      throw new Error("Invalid RaidOutcome command payload");
+    }
+    if (generalSlainVipId !== undefined && !isFiniteInt(generalSlainVipId)) {
+      throw new Error("RaidOutcome.generalSlainVipId must be integer");
+    }
+    return {
+      kind: "RaidOutcome",
+      factionId,
+      raidersKilled,
+      citizensLost,
+      ...(generalSlainVipId !== undefined ? { generalSlainVipId } : {}),
+    };
+  }
+  if (kind === "ArtifactRenownBoost") {
+    const { artifactId, artifactName, renownDelta, totalRenown } = raw;
+    if (
+      !isFiniteInt(artifactId) ||
+      typeof artifactName !== "string" ||
+      !isFiniteInt(renownDelta) ||
+      !isFiniteInt(totalRenown)
+    ) {
+      throw new Error("Invalid ArtifactRenownBoost command payload");
+    }
+    return { kind: "ArtifactRenownBoost", artifactId, artifactName, renownDelta, totalRenown };
+  }
+  if (kind === "ExpeditionDispatched") {
+    const { mission, targetNodeId, targetEdgeId, squadSize, blocksInvested, outpostKind } = raw;
+    if (
+      typeof mission !== "string" ||
+      !VALID_EXPEDITION_MISSIONS.has(mission) ||
+      !isFiniteInt(targetNodeId) ||
+      targetNodeId <= 0 ||
+      !isFiniteInt(squadSize) ||
+      squadSize <= 0
+    ) {
+      throw new Error("Invalid ExpeditionDispatched command payload");
+    }
+    if (targetEdgeId !== undefined && !isFiniteInt(targetEdgeId)) {
+      throw new Error("ExpeditionDispatched.targetEdgeId must be integer");
+    }
+    if (blocksInvested !== undefined && (!isFiniteInt(blocksInvested) || blocksInvested < 0)) {
+      throw new Error("ExpeditionDispatched.blocksInvested must be non-negative int");
+    }
+    if (
+      outpostKind !== undefined &&
+      (typeof outpostKind !== "string" || !VALID_OUTPOST_KINDS.has(outpostKind))
+    ) {
+      throw new Error("Invalid ExpeditionDispatched.outpostKind");
+    }
+    return {
+      kind: "ExpeditionDispatched",
+      mission: mission as
+        | "SCOUT"
+        | "INTERDICT_SUPPLY"
+        | "CUT_BRIDGE"
+        | "FOUND_OUTPOST"
+        | "BUILD_ROAD"
+        | "BUILD_CANAL"
+        | "BUILD_BEACON",
+      targetNodeId: asNodeId(targetNodeId),
+      ...(targetEdgeId !== undefined ? { targetEdgeId } : {}),
+      squadSize,
+      ...(blocksInvested !== undefined ? { blocksInvested } : {}),
+      ...(outpostKind !== undefined
+        ? { outpostKind: outpostKind as "LOGGING" | "GRANGE" | "SALTWORKS" | "WATCHTOWER" }
+        : {}),
+    };
+  }
+  if (kind === "OutpostFounded") {
+    const { targetNodeId, outpostKind, assignedWorkers } = raw;
+    if (
+      !isFiniteInt(targetNodeId) ||
+      targetNodeId <= 0 ||
+      typeof outpostKind !== "string" ||
+      !VALID_OUTPOST_KINDS.has(outpostKind) ||
+      !isFiniteInt(assignedWorkers) ||
+      assignedWorkers < 0
+    ) {
+      throw new Error("Invalid OutpostFounded command payload");
+    }
+    return {
+      kind: "OutpostFounded",
+      targetNodeId: asNodeId(targetNodeId),
+      outpostKind: outpostKind as "LOGGING" | "GRANGE" | "SALTWORKS" | "WATCHTOWER",
+      assignedWorkers,
+    };
+  }
+  if (kind === "TreatyDecision") {
+    const { factionId, treatyKind, action, proposalId } = raw;
+    if (
+      !isFiniteInt(factionId) ||
+      typeof treatyKind !== "string" ||
+      !VALID_TREATY_KINDS.has(treatyKind) ||
+      typeof action !== "string" ||
+      !VALID_TREATY_ACTIONS.has(action)
+    ) {
+      throw new Error("Invalid TreatyDecision command payload");
+    }
+    if (proposalId !== undefined && !isFiniteInt(proposalId)) {
+      throw new Error("TreatyDecision.proposalId must be integer");
+    }
+    return {
+      kind: "TreatyDecision",
+      factionId,
+      treatyKind: treatyKind as
+        | "OPEN_TRADE"
+        | "MUTUAL_DEFENSE"
+        | "TIMBER_QUOTA"
+        | "TRIBUTE_DEMAND"
+        | "SAFE_PASSAGE",
+      action: action as "PROPOSE" | "ACCEPT" | "REJECT" | "CANCEL",
+      ...(proposalId !== undefined ? { proposalId } : {}),
+    };
+  }
+  if (kind === "DomesticDemandSignal") {
+    const { wealthyCitizenCount, totalCitizenWealth, fortressRenown, vaultCoinCount } = raw;
+    if (
+      !isFiniteInt(wealthyCitizenCount) ||
+      !isFiniteInt(totalCitizenWealth) ||
+      !isFiniteInt(fortressRenown) ||
+      !isFiniteInt(vaultCoinCount)
+    ) {
+      throw new Error("Invalid DomesticDemandSignal command payload");
+    }
+    return {
+      kind: "DomesticDemandSignal",
+      wealthyCitizenCount,
+      totalCitizenWealth,
+      fortressRenown,
+      vaultCoinCount,
+    };
+  }
   throw new Error(`Unknown command kind: ${String(kind)}`);
 }
 
@@ -1623,6 +2016,7 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
   });
 }
 
+export * from "./boundary";
 export * from "./ipc";
 export * from "./worker-bus";
 

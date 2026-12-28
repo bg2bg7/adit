@@ -1,8 +1,11 @@
 import type {
+  CivNodeUiEntry,
+  CivTreatyKind,
   Command,
   SnapshotCellView,
   SnapshotFrame,
   StockpilePresetCode,
+  VassalOutpostKind,
   ZWatchConfig,
 } from "@adit/protocol";
 import { decodeSnapshotCell, SNAPSHOT_MAX_ZWATCHES, ZWATCH_SIZE } from "@adit/protocol";
@@ -28,7 +31,25 @@ export type UiMode =
   | "STOCKS"
   | "QUICKFORT"
   | "THERAPIST"
-  | "TREASURY";
+  | "TREASURY"
+  | "CIV_MAP";
+
+export type CivSubView = "MAP" | "DIPLOMACY" | "EXPEDITIONS";
+
+export const CIV_TREATY_KINDS: readonly CivTreatyKind[] = [
+  "OPEN_TRADE",
+  "MUTUAL_DEFENSE",
+  "TIMBER_QUOTA",
+  "TRIBUTE_DEMAND",
+  "SAFE_PASSAGE",
+];
+
+export const CIV_OUTPOST_KINDS: readonly VassalOutpostKind[] = [
+  "LOGGING",
+  "GRANGE",
+  "SALTWORKS",
+  "WATCHTOWER",
+];
 
 export interface FilterableListState {
   readonly title: string;
@@ -96,6 +117,11 @@ export interface ClientUiState {
   therapistSortBy: "ID" | "SKILL";
   therapistDrafts: Map<number, TherapistDraft>;
   treasuryCursor: number;
+  civSubView: CivSubView;
+  civNodeCursor: number;
+  civFactionCursor: number;
+  civTreatyKindIndex: number;
+  civOutpostKindIndex: number;
   paneIndex: number;
   statusMessage: string;
 }
@@ -122,9 +148,28 @@ export function createClientUiState(cameraZ = 0): ClientUiState {
     therapistSortBy: "ID",
     therapistDrafts: new Map(),
     treasuryCursor: 0,
+    civSubView: "MAP",
+    civNodeCursor: 0,
+    civFactionCursor: 0,
+    civTreatyKindIndex: 0,
+    civOutpostKindIndex: 0,
     paneIndex: 0,
     statusMessage: "Ready",
   };
+}
+
+export function formatCivNodeInspectionBanner(node: CivNodeUiEntry): string {
+  const statusLabel =
+    node.knownStatus === "PEACEFUL"
+      ? "Peaceful"
+      : node.knownStatus === "CONQUERED"
+        ? "Conquered"
+        : node.knownStatus === "FAMINE"
+          ? "Famine"
+          : node.knownStatus === "SIEGED"
+            ? "Sieged"
+            : "Boom";
+  return `${node.name} (#${node.id}) Status:${statusLabel} Pop:${node.knownPop} ${node.stalenessTag} — ${node.lastHeadline}`;
 }
 
 export function getFilteredItems(
@@ -241,7 +286,7 @@ export function loadQuickfortPreview(
 export function formatKeybindHintBar(ui: ClientUiState): string {
   switch (ui.mode) {
     case "NORMAL":
-      return "d:Dig b:Build p:Stock i:Zone q:Query k:Look u:Units e:Econ j:Jobs z:Stocks W:ZWatch Tab:Therapist";
+      return "d:Dig b:Build p:Stock i:Zone q:Query k:Look u:Units e:Econ c:Civ j:Jobs z:Stocks W:ZWatch Tab:Therapist";
     case "DESIGNATE":
       return "d:Mine h:Chan u:Up j:Dn i:UD r:Ramp s:Smooth x:Cancel Enter:Corner Esc:Back";
     case "BUILD":
@@ -258,6 +303,8 @@ export function formatKeybindHintBar(ui: ClientUiState): string {
       return "hjkl:Cell Space:Toggle l:Lock s:Sort Enter:Apply Esc:Back";
     case "TREASURY":
       return "j/k:Row Space/Enter:Toggle h/l/-/+:Adjust Esc:Back";
+    case "CIV_MAP":
+      return "Tab:View m:Map t:Dip v:Exp j/k:Sel 1-4:Kind s:Scout i:Raid x:Cut o:Outpost r:Road n:Canal b:Beacon Esc:Back";
     case "QUICKFORT":
       return "Enter:ApplyBlueprint Esc:Cancel";
     case "UNITS":
@@ -427,6 +474,184 @@ export function handleKeyInput(
           break;
       }
       return { commands, actions };
+    }
+    return { commands, actions };
+  }
+
+  // Handle Regional Civ Map, Diplomacy & Expeditions screen.
+  if (ui.mode === "CIV_MAP") {
+    const civ = snapshot.meta.civ;
+    if (key === "Escape") {
+      popMode(ui);
+      return { commands, actions };
+    }
+    if (key === "Tab") {
+      ui.civSubView =
+        ui.civSubView === "MAP"
+          ? "DIPLOMACY"
+          : ui.civSubView === "DIPLOMACY"
+            ? "EXPEDITIONS"
+            : "MAP";
+      return { commands, actions };
+    }
+    if (key === "m") {
+      ui.civSubView = "MAP";
+      return { commands, actions };
+    }
+    if (key === "t") {
+      ui.civSubView = "DIPLOMACY";
+      return { commands, actions };
+    }
+    if (key === "v") {
+      ui.civSubView = "EXPEDITIONS";
+      return { commands, actions };
+    }
+    if (civ === undefined) {
+      return { commands, actions };
+    }
+    if (ui.civSubView === "DIPLOMACY") {
+      const factionCount = Math.max(1, civ.diplomacy.length);
+      if (key === "j" || key === "ArrowDown") {
+        ui.civFactionCursor = Math.min(factionCount - 1, ui.civFactionCursor + 1);
+      } else if (key === "k" || key === "ArrowUp") {
+        ui.civFactionCursor = Math.max(0, ui.civFactionCursor - 1);
+      } else if (key === "h" || key === "ArrowLeft") {
+        ui.civTreatyKindIndex =
+          (ui.civTreatyKindIndex - 1 + CIV_TREATY_KINDS.length) % CIV_TREATY_KINDS.length;
+      } else if (key === "l" || key === "ArrowRight") {
+        ui.civTreatyKindIndex = (ui.civTreatyKindIndex + 1) % CIV_TREATY_KINDS.length;
+      } else {
+        const fac = civ.diplomacy[Math.min(Math.max(0, ui.civFactionCursor), factionCount - 1)];
+        const treatyKind = CIV_TREATY_KINDS[ui.civTreatyKindIndex] ?? "OPEN_TRADE";
+        if (fac !== undefined) {
+          if (key === "Enter") {
+            commands.push({
+              kind: "TreatyDecision",
+              factionId: fac.factionId,
+              treatyKind,
+              action: "PROPOSE",
+            });
+            ui.statusMessage = `Proposed ${treatyKind} to ${fac.factionName}`;
+          } else if (key === "y") {
+            const prop = fac.proposals[0];
+            if (prop !== undefined) {
+              commands.push({
+                kind: "TreatyDecision",
+                factionId: fac.factionId,
+                treatyKind: prop.kind,
+                action: "ACCEPT",
+                proposalId: prop.id,
+              });
+              ui.statusMessage = `Accepted ${prop.kind} from ${fac.factionName}`;
+            }
+          } else if (key === "x") {
+            const active = fac.treaties[0];
+            if (active !== undefined) {
+              commands.push({
+                kind: "TreatyDecision",
+                factionId: fac.factionId,
+                treatyKind: active.kind,
+                action: "CANCEL",
+              });
+              ui.statusMessage = `Cancelled ${active.kind} with ${fac.factionName}`;
+            }
+          }
+        }
+      }
+      return { commands, actions };
+    }
+
+    // MAP & EXPEDITIONS node selection + mission dispatch.
+    const nodeCount = Math.max(1, civ.nodes.length);
+    if (key === "j" || key === "ArrowDown") {
+      ui.civNodeCursor = Math.min(nodeCount - 1, ui.civNodeCursor + 1);
+      return { commands, actions };
+    }
+    if (key === "k" || key === "ArrowUp") {
+      ui.civNodeCursor = Math.max(0, ui.civNodeCursor - 1);
+      return { commands, actions };
+    }
+    if (key === "1" || key === "2" || key === "3" || key === "4") {
+      ui.civOutpostKindIndex = Number.parseInt(key, 10) - 1;
+      ui.statusMessage = `Outpost kind: ${CIV_OUTPOST_KINDS[ui.civOutpostKindIndex] ?? "LOGGING"}`;
+      return { commands, actions };
+    }
+    const selNode = civ.nodes[Math.min(Math.max(0, ui.civNodeCursor), nodeCount - 1)];
+    if (selNode !== undefined) {
+      if (key === "s") {
+        commands.push({
+          kind: "DispatchFortExpedition",
+          mission: "SCOUT",
+          targetNodeId: selNode.id,
+          squadSize: 2,
+        });
+        ui.statusMessage = `Dispatched SCOUT to ${selNode.name}`;
+      } else if (key === "i") {
+        commands.push({
+          kind: "DispatchFortExpedition",
+          mission: "INTERDICT_SUPPLY",
+          targetNodeId: selNode.id,
+          squadSize: 3,
+        });
+        ui.statusMessage = `Dispatched INTERDICT_SUPPLY to ${selNode.name}`;
+      } else if (key === "x") {
+        const edge = civ.edges.find(
+          (e) => e.fromNodeId === selNode.id || e.toNodeId === selNode.id,
+        );
+        commands.push({
+          kind: "DispatchFortExpedition",
+          mission: "CUT_BRIDGE",
+          targetNodeId: selNode.id,
+          ...(edge !== undefined ? { targetEdgeId: edge.id } : {}),
+          squadSize: 2,
+        });
+        ui.statusMessage = `Dispatched CUT_BRIDGE near ${selNode.name}`;
+      } else if (key === "o") {
+        const outpostKind = CIV_OUTPOST_KINDS[ui.civOutpostKindIndex] ?? "LOGGING";
+        commands.push({
+          kind: "DispatchFortExpedition",
+          mission: "FOUND_OUTPOST",
+          targetNodeId: selNode.id,
+          squadSize: 3,
+          outpostKind,
+        });
+        ui.statusMessage = `Dispatched FOUND_OUTPOST (${outpostKind}) to ${selNode.name}`;
+      } else if (key === "r") {
+        const edge = civ.edges.find(
+          (e) => e.fromNodeId === selNode.id || e.toNodeId === selNode.id,
+        );
+        commands.push({
+          kind: "DispatchFortExpedition",
+          mission: "BUILD_ROAD",
+          targetNodeId: selNode.id,
+          ...(edge !== undefined ? { targetEdgeId: edge.id } : {}),
+          squadSize: 2,
+          blocksInvested: 10,
+        });
+        ui.statusMessage = `Dispatched BUILD_ROAD toward ${selNode.name}`;
+      } else if (key === "n") {
+        const edge = civ.edges.find(
+          (e) => e.fromNodeId === selNode.id || e.toNodeId === selNode.id,
+        );
+        commands.push({
+          kind: "DispatchFortExpedition",
+          mission: "BUILD_CANAL",
+          targetNodeId: selNode.id,
+          ...(edge !== undefined ? { targetEdgeId: edge.id } : {}),
+          squadSize: 2,
+          blocksInvested: 12,
+        });
+        ui.statusMessage = `Dispatched BUILD_CANAL toward ${selNode.name}`;
+      } else if (key === "b") {
+        commands.push({
+          kind: "DispatchFortExpedition",
+          mission: "BUILD_BEACON",
+          targetNodeId: selNode.id,
+          squadSize: 2,
+          blocksInvested: 8,
+        });
+        ui.statusMessage = `Dispatched BUILD_BEACON at ${selNode.name}`;
+      }
     }
     return { commands, actions };
   }
@@ -644,6 +869,10 @@ export function handleKeyInput(
     } else if (key === "e") {
       ui.treasuryCursor = 0;
       pushMode(ui, "TREASURY");
+    } else if (key === "c") {
+      ui.civSubView = "MAP";
+      ui.civNodeCursor = 0;
+      pushMode(ui, "CIV_MAP");
     } else if (key === "j") {
       ui.activeList = {
         title: "Work Orders",

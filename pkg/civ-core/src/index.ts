@@ -1,20 +1,87 @@
-import type { NodeId } from "@adit/raws";
-
-export const CIV_SCHEMA_VERSION = 1;
-
-export type CivCommand = {
-  readonly kind: "AdvanceCivDay";
-  readonly dayIndex: number;
-};
-
-export type CivEvent = {
-  readonly kind: "CivDayAdvanced";
-  readonly dayIndex: number;
-  readonly nodeCount: number;
-};
-
-export interface ReadonlyCivWorldState {
-  readonly schemaVersion: number;
-  readonly day: number;
-  readonly nodeIds: readonly NodeId[];
-}
+export { generateCivWorld } from "./generator";
+export {
+  civHashBytes,
+  civHashI32,
+  civHashString,
+  civHashU32,
+  createCivHasher64,
+  finalizeCivHasher64Hex,
+} from "./hash";
+export { deserializeCivWorld, hashCivWorld, serializeCivWorld } from "./persistence";
+export {
+  type CivPrngState,
+  civNextInt,
+  civNextU32,
+  civNextU64,
+  cloneCivPrngFromWords,
+  createCivPrng,
+} from "./prng";
+export {
+  applyCivCommand,
+  applyCivPrices,
+  auditCivInvariants,
+  computeFactionEquipmentVector,
+  conquerNode,
+  evaluateTreatyRoi,
+  findCivGraphPath,
+  getEdgeBetween,
+  getEffectiveEdgeTravelDays,
+  getFactionAttitude,
+  isEdgePassable,
+  launchSiegeFromNode,
+  retireFortressNode,
+  spawnNodeRumor,
+  stepCivDay,
+  triggerRegionalFamine,
+} from "./sim";
+export {
+  type ActiveTreaty,
+  ALL_CIV_COMMODITIES,
+  type ArmyPacket,
+  type AttitudeModifier,
+  type BeaconWarningRecord,
+  type CaravanPacket,
+  CIV_DAYS_PER_SEASON,
+  CIV_DAYS_PER_YEAR,
+  CIV_MAP_HEIGHT,
+  CIV_MAP_WIDTH,
+  CIV_PRICE_MAX,
+  CIV_PRICE_MIN,
+  CIV_PRICE_PAR,
+  CIV_SCHEMA_VERSION,
+  CIV_SEASONS_PER_YEAR,
+  type CivCommand,
+  type CivCommodityCode,
+  CivCommodityIndex,
+  type CivEdge,
+  type CivEvent,
+  CivFactionId,
+  CivNodeKind,
+  type CivNodeStore,
+  type CivSeason,
+  type CivTreatyKind,
+  type CivVipEntry,
+  type CivVipRole,
+  type CivWeaponMaterial,
+  type CivWorldState,
+  type CommodityBundle,
+  commodityIndex,
+  createCivNodeStore,
+  createEmptyBundle,
+  type DomesticDemandState,
+  type EquipmentVector,
+  type ExpeditionMission,
+  type ExpeditionPacket,
+  getBundleAmount,
+  getSeasonForDay,
+  type NodeReportedStatus,
+  NUM_CIV_COMMODITIES,
+  type PendingEnvoyProposal,
+  type PlayerNodeKnowledge,
+  type ReadonlyCivWorldState,
+  type RumorPacket,
+  type TreatyRoiBreakdown,
+  type VassalOutpostKind,
+  type WorldHistoryCategory,
+  type WorldHistoryEntry,
+} from "./types";

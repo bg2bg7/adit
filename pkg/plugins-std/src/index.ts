@@ -2,6 +2,7 @@ import type { AditPlugin, Command, ReadonlyWorldView, TickEvent } from "@adit/pr
 import { createAutolaborPlugin } from "./autolabor";
 
 export { type AutolaborConfig, createAutolaborPlugin } from "./autolabor";
+export { queryLiveLegends } from "./legends";
 export { type ProspectReport, prospectWorld } from "./prospect";
 export {
   parseQuickfortCsv,

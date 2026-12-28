@@ -2,12 +2,18 @@ import { prospectWorld, runPluginTickHooks, STD_PLUGINS } from "@adit/plugins-st
 import {
   attachCommandRingBuffer,
   attachDoubleBufferedSnapshot,
+  type CivCommand,
+  type CivUiSnapshot,
   type Command,
   type CommandRingBuffer,
   createReadonlyWorldView,
   type DoubleBufferedSnapshot,
   drainCommands,
+  isCivCommand,
+  isSimCommand,
   publishSnapshot,
+  type SimCommand,
+  translateSimEventsToCivCommands,
   type ZWatchConfig,
 } from "@adit/protocol";
 import { createStarterRawRegistry } from "@adit/raws";
@@ -17,6 +23,7 @@ import {
   hashWorld,
   serializeWorld,
   stepWorld,
+  TICKS_PER_DAY,
   type WorldState,
 } from "@adit/sim-core";
 
@@ -53,6 +60,8 @@ export type FortressWorkerInboundMsg =
       readonly commands: readonly Command[];
     }
   | { readonly type: "IPC_QUERY"; readonly requestId: number; readonly kind: string }
+  | { readonly type: "UPDATE_CIV_SNAPSHOT"; readonly civSnapshot?: CivUiSnapshot }
+  | { readonly type: "APPLY_BOUNDARY_SIM_COMMANDS"; readonly commands: readonly SimCommand[] }
   | { readonly type: "REQUEST_SAVE"; readonly requestId: number; readonly filePath: string }
   | { readonly type: "LOAD_BYTES"; readonly requestId: number; readonly bytes: Uint8Array }
   | { readonly type: "STOP" };
@@ -68,8 +77,11 @@ let camX = 0;
 let camY = 0;
 let camZ = 0;
 let zWatches: readonly ZWatchConfig[] = [];
+let latestCivSnapshot: CivUiSnapshot | undefined;
 let timer: ReturnType<typeof setInterval> | null = null;
 const pendingIpcCommands: Command[] = [];
+const pendingBoundarySimCommands: SimCommand[] = [];
+const pendingDailyCivCommands: CivCommand[] = [];
 
 function publish(): void {
   if (world === null || snapshotBuf === null) return;
@@ -79,6 +91,7 @@ function publish(): void {
     camZ,
     paused,
     zWatches,
+    ...(latestCivSnapshot !== undefined ? { civ: latestCivSnapshot } : {}),
   });
 }
 
@@ -86,14 +99,37 @@ function advanceOneTick(): void {
   if (world === null || commandRing === null) return;
   const ringCmds = drainCommands(commandRing);
   const ipcCmds = pendingIpcCommands.splice(0, pendingIpcCommands.length);
-  const allCmds = [...ringCmds, ...ipcCmds].filter((c) => c.kind !== "AdvanceCivDay");
-  const events = stepWorld(world, allCmds);
+  const boundaryCmds = pendingBoundarySimCommands.splice(0, pendingBoundarySimCommands.length);
+  const incoming = [...ringCmds, ...ipcCmds];
+
+  const immediateCivCmds = incoming.filter(isCivCommand);
+  const simCmds: SimCommand[] = [...incoming.filter(isSimCommand), ...boundaryCmds];
+
+  const events = stepWorld(world, simCmds);
   const view = createReadonlyWorldView(world);
-  const pluginCmds = runPluginTickHooks(STD_PLUGINS, view, events).filter(
-    (c) => c.kind !== "AdvanceCivDay",
-  );
-  if (pluginCmds.length > 0) {
-    stepWorld(world, pluginCmds);
+  const pluginCmds = runPluginTickHooks(STD_PLUGINS, view, events);
+  const pluginSimCmds = pluginCmds.filter(isSimCommand);
+  const pluginCivCmds = pluginCmds.filter(isCivCommand);
+
+  const allEvents =
+    pluginSimCmds.length > 0 ? [...events, ...stepWorld(world, pluginSimCmds)] : events;
+
+  const isDayBoundary = world.tick > 0 && world.tick % TICKS_PER_DAY === 0;
+  const translatedCiv = translateSimEventsToCivCommands(allEvents, view, isDayBoundary);
+  pendingDailyCivCommands.push(...pluginCivCmds, ...translatedCiv);
+
+  if (immediateCivCmds.length > 0) {
+    self.postMessage({ type: "CIV_COMMANDS_EMITTED", commands: immediateCivCmds });
+  }
+
+  if (isDayBoundary) {
+    const batch = pendingDailyCivCommands.splice(0, pendingDailyCivCommands.length);
+    self.postMessage({
+      type: "FORT_DAY_BOUNDARY",
+      dayIndex: Math.floor(world.tick / TICKS_PER_DAY),
+      tick: world.tick,
+      civCommands: batch,
+    });
   }
 }
 
@@ -151,6 +187,17 @@ self.onmessage = (event: MessageEvent<FortressWorkerInboundMsg>) => {
     return;
   }
 
+  if (msg.type === "UPDATE_CIV_SNAPSHOT") {
+    latestCivSnapshot = msg.civSnapshot;
+    publish();
+    return;
+  }
+
+  if (msg.type === "APPLY_BOUNDARY_SIM_COMMANDS" && world !== null) {
+    pendingBoundarySimCommands.push(...msg.commands);
+    return;
+  }
+
   if (msg.type === "IPC_COMMANDS" && world !== null) {
     pendingIpcCommands.push(...msg.commands);
     advanceOneTick();
@@ -190,6 +237,10 @@ self.onmessage = (event: MessageEvent<FortressWorkerInboundMsg>) => {
       result = view.listIdleUnits();
     } else if (msg.kind === "prospect") {
       result = prospectWorld(view, raws);
+    } else if (msg.kind === "economy") {
+      result = view.getEconomySummary();
+    } else if (msg.kind === "artifacts") {
+      result = view.listArtifacts();
     } else {
       result = { error: `Unknown query kind: ${msg.kind}` };
     }

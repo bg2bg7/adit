@@ -6,7 +6,12 @@ import {
   prospectWorld,
   runPluginTickHooks,
 } from "@adit/plugins-std";
-import { createReadonlyWorldView, sendIpcRequest, startIpcServer } from "@adit/protocol";
+import {
+  createReadonlyWorldView,
+  isSimCommand,
+  sendIpcRequest,
+  startIpcServer,
+} from "@adit/protocol";
 import {
   asUnitId,
   createStarterRawRegistry,
@@ -43,7 +48,7 @@ describe("@adit/plugins-std and local Unix socket IPC", () => {
     expect(parsed.ghosts[2]?.z).toBe(0);
 
     for (const cmd of parsed.commands) {
-      if (cmd.kind !== "AdvanceCivDay") {
+      if (isSimCommand(cmd)) {
         h.dispatch(cmd);
       }
     }
@@ -98,7 +103,7 @@ describe("@adit/plugins-std and local Unix socket IPC", () => {
     expect(cmds.length).toBe(1);
 
     for (const cmd of cmds) {
-      if (cmd.kind !== "AdvanceCivDay") {
+      if (isSimCommand(cmd)) {
         stepWorld(h.world, [cmd]);
       }
     }
@@ -147,7 +152,7 @@ describe("@adit/plugins-std and local Unix socket IPC", () => {
       socketPath,
       handlers: {
         onDispatch(cmds) {
-          const simCmds = cmds.filter((c) => c.kind !== "AdvanceCivDay");
+          const simCmds = cmds.filter(isSimCommand);
           stepWorld(world, simCmds);
           return { applied: simCmds.length, tick: world.tick };
         },

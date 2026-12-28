@@ -44,6 +44,7 @@ import {
   NO_STOCKPILE,
   NO_UNIT,
   NO_WORK_ORDER,
+  type NodeId,
   type RawRegistry,
   type ReactionId,
   type RegionId,
@@ -75,6 +76,7 @@ import {
   createEconomyState,
   type EconomyState,
   getMarketItemPriceBreakdown,
+  ItemStockFlag,
   payJobWage,
   RESTRICTED_SHOP_MASK,
   stepWeeklyEconomyClearing,
@@ -853,6 +855,73 @@ export type SimCommand =
       readonly kind: "TriggerStrangeMood";
       readonly unitId: UnitId;
       readonly materialTags?: readonly string[];
+    }
+  | {
+      readonly kind: "SpawnCaravanArrival";
+      readonly caravanId: number;
+      readonly factionId: number;
+      readonly originNodeId: NodeId;
+      readonly ironBars: number;
+      readonly grainPlants: number;
+      readonly timberLogs: number;
+      readonly craftGoods: number;
+      readonly luxuryGoods: number;
+      readonly weapons: number;
+      readonly coinBudget: number;
+      readonly isVassalWagon?: boolean;
+    }
+  | {
+      readonly kind: "MaterializeSiege";
+      readonly armyId: number;
+      readonly factionId: number;
+      readonly originNodeId: NodeId;
+      readonly generalVipId: number;
+      readonly generalName: string;
+      readonly generalMartialSkill: number;
+      readonly generalWeaponMaterial: "COPPER" | "IRON" | "STEEL";
+      readonly generalWeaponQuality: number;
+      readonly generalArmorQuality: number;
+      readonly troopCount: number;
+      readonly weaponTier: "CRUDE" | "IRON" | "STEEL";
+      readonly armorCoveragePct: number;
+      readonly supplyIntegrityPct: number;
+    }
+  | {
+      readonly kind: "ArriveMigrants";
+      readonly count: number;
+      readonly originNodeId: NodeId;
+    }
+  | {
+      readonly kind: "ArriveTavernVisitor";
+      readonly vipId: number;
+      readonly visitorName: string;
+      readonly originNodeId: NodeId;
+    }
+  | {
+      readonly kind: "DispatchFortExpedition";
+      readonly mission:
+        | "SCOUT"
+        | "INTERDICT_SUPPLY"
+        | "CUT_BRIDGE"
+        | "FOUND_OUTPOST"
+        | "BUILD_ROAD"
+        | "BUILD_CANAL"
+        | "BUILD_BEACON";
+      readonly targetNodeId: NodeId;
+      readonly targetEdgeId?: number;
+      readonly squadSize: number;
+      readonly blocksInvested?: number;
+      readonly outpostKind?: "LOGGING" | "GRANGE" | "SALTWORKS" | "WATCHTOWER";
+    }
+  | {
+      readonly kind: "ReceiveExpeditionReturn";
+      readonly expeditionId: number;
+      readonly targetNodeId: NodeId;
+      readonly ironOre: number;
+      readonly timberLogs: number;
+      readonly grainPlants: number;
+      readonly roughGems: number;
+      readonly craftGoods: number;
     };
 
 export type SimEvent =
@@ -986,6 +1055,67 @@ export type SimEvent =
       readonly name: string;
       readonly renownValue: number;
       readonly totalRenown: number;
+    }
+  | {
+      readonly kind: "FortCaravanSettled";
+      readonly tick: number;
+      readonly caravanId: number;
+      readonly factionId: number;
+      readonly originNodeId: NodeId;
+      readonly exportedCrafts: number;
+      readonly exportedWeapons: number;
+      readonly exportedTimber: number;
+      readonly exportedIron: number;
+      readonly exportedLuxury: number;
+      readonly exportedValue: number;
+      readonly importedValue: number;
+    }
+  | {
+      readonly kind: "SiegeMaterialized";
+      readonly tick: number;
+      readonly armyId: number;
+      readonly factionId: number;
+      readonly originNodeId: NodeId;
+      readonly generalUnitId: UnitId;
+      readonly generalVipId: number;
+      readonly troopCount: number;
+      readonly weaponTier: "CRUDE" | "IRON" | "STEEL";
+    }
+  | {
+      readonly kind: "MigrantsArrived";
+      readonly tick: number;
+      readonly count: number;
+      readonly originNodeId: NodeId;
+    }
+  | {
+      readonly kind: "VisitorArrived";
+      readonly tick: number;
+      readonly vipId: number;
+      readonly visitorName: string;
+      readonly originNodeId: NodeId;
+    }
+  | {
+      readonly kind: "FortExpeditionLaunched";
+      readonly tick: number;
+      readonly mission:
+        | "SCOUT"
+        | "INTERDICT_SUPPLY"
+        | "CUT_BRIDGE"
+        | "FOUND_OUTPOST"
+        | "BUILD_ROAD"
+        | "BUILD_CANAL"
+        | "BUILD_BEACON";
+      readonly targetNodeId: NodeId;
+      readonly targetEdgeId?: number;
+      readonly squadSize: number;
+      readonly blocksInvested: number;
+      readonly outpostKind?: "LOGGING" | "GRANGE" | "SALTWORKS" | "WATCHTOWER";
+    }
+  | {
+      readonly kind: "ExpeditionLootReceived";
+      readonly tick: number;
+      readonly expeditionId: number;
+      readonly targetNodeId: NodeId;
     };
 
 export function createWorld(options: {
@@ -2637,6 +2767,506 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
       break;
     }
 
+    case "SpawnCaravanArrival": {
+      // Find a MARKET zone tile, or fallback to any walkable tile near center.
+      let destTile: TileIndex | null = null;
+      for (const [zId, tiles] of world.zones.tilesByZone) {
+        if (!isZoneAlive(world.zones, zId)) continue;
+        if (getU8(world.zones.columns.role, zId) !== ZoneRole.MARKET) continue;
+        const first = tiles.values().next().value;
+        if (first !== undefined && isTileWalkableAt(world.grid, first)) {
+          destTile = first;
+          break;
+        }
+      }
+      if (destTile === null) {
+        for (let z = world.grid.depth - 1; z >= 0 && destTile === null; z--) {
+          for (let y = 0; y < world.grid.height && destTile === null; y++) {
+            for (let x = 0; x < world.grid.width; x++) {
+              if (isTileWalkable(world.grid, x, y, z)) {
+                destTile = coordsToIndex(world.grid, x, y, z);
+                break;
+              }
+            }
+          }
+        }
+      }
+      if (destTile === null) break;
+      const dx = indexToX(world.grid, destTile);
+      const dy = indexToY(world.grid, destTile);
+      const dz = indexToZ(world.grid, destTile);
+
+      const barType = requireItemTypeId(world.raws, "BAR");
+      const logType = requireItemTypeId(world.raws, "LOG");
+      const swordType = requireItemTypeId(world.raws, "SWORD");
+      const ironMat = requireMaterialId(world.raws, "IRON");
+      const plantMat = requireMaterialId(world.raws, "PLUMP_HELMET");
+      const woodMat = requireMaterialId(world.raws, "OAK_WOOD");
+      const graniteMat = requireMaterialId(world.raws, "GRANITE");
+
+      if (cmd.ironBars > 0) {
+        spawnOrMergeItemOnTile(world, barType, ironMat, cmd.ironBars, dx, dy, dz);
+      }
+      if (cmd.grainPlants > 0) {
+        spawnOrMergeItemOnTile(world, world.plantItemTypeId, plantMat, cmd.grainPlants, dx, dy, dz);
+      }
+      if (cmd.timberLogs > 0) {
+        spawnOrMergeItemOnTile(world, logType, woodMat, cmd.timberLogs, dx, dy, dz);
+      }
+      for (let i = 0; i < cmd.craftGoods; i++) {
+        spawnOrMergeItemOnTile(world, world.craftGoodItemTypeId, graniteMat, 1, dx, dy, dz);
+      }
+      for (let i = 0; i < cmd.luxuryGoods; i++) {
+        spawnOrMergeItemOnTile(
+          world,
+          world.fineTunicItemTypeId,
+          world.woolMaterialId,
+          1,
+          dx,
+          dy,
+          dz,
+        );
+      }
+      for (let i = 0; i < cmd.weapons; i++) {
+        spawnOrMergeItemOnTile(world, swordType, ironMat, 1, dx, dy, dz);
+      }
+
+      let exportedCrafts = 0;
+      let exportedWeapons = 0;
+      let exportedTimber = 0;
+      let exportedIron = 0;
+      let exportedLuxury = 0;
+      let exportedValue = 0;
+      const importedValue =
+        cmd.ironBars * 12 +
+        cmd.grainPlants * 5 +
+        cmd.timberLogs * 6 +
+        cmd.craftGoods * 16 +
+        cmd.luxuryGoods * 22 +
+        cmd.weapons * 28;
+
+      if (!cmd.isVassalWagon) {
+        const toConsume: { itemId: ItemId; count: number }[] = [];
+        for (let rawId = 1; rawId < world.items.nextId; rawId++) {
+          const itemId = asItemId(rawId);
+          if (getU8(world.items.columns.alive, itemId) === 0) continue;
+          if (getU16(world.items.columns.artifactId, itemId) !== 0) continue;
+          if (getItemLocationKind(world.placement, itemId) !== LocationKind.ON_TILE) continue;
+          if (isResourceReserved(world.reservations, ResourceKind.ITEM, itemId)) continue;
+          if ((getU8(world.items.columns.stockFlags, itemId) & ItemStockFlag.FOR_EXPORT) === 0) {
+            continue;
+          }
+          const cnt = getU32(world.items.columns.count, itemId);
+          const code = getItemTypeDef(
+            world.raws,
+            asItemTypeId(getU16(world.items.columns.itemTypeId, itemId)),
+          ).code;
+          if (code === "CRAFT_GOOD" || code === "GLASS_GOODS" || code === "STATUE") {
+            exportedCrafts += cnt;
+            exportedValue += cnt * 16;
+          } else if (code === "SWORD" || code === "WAR_HAMMER") {
+            exportedWeapons += cnt;
+            exportedValue += cnt * 28;
+          } else if (code === "LOG" || code === "BLOCK") {
+            exportedTimber += cnt;
+            exportedValue += cnt * 6;
+          } else if (code === "BAR" || code === "BOULDER") {
+            exportedIron += cnt;
+            exportedValue += cnt * 12;
+          } else {
+            exportedLuxury += cnt;
+            exportedValue += cnt * 18;
+          }
+          toConsume.push({ itemId, count: cnt });
+        }
+        for (const entry of toConsume) {
+          consumeItem(world, entry.itemId, entry.count);
+        }
+        const delta = Math.min(cmd.coinBudget, exportedValue) - Math.floor(importedValue * 0.5);
+        world.economy.fortressTreasury = Math.max(0, world.economy.fortressTreasury + delta);
+      }
+
+      events.push({
+        kind: "FortCaravanSettled",
+        tick: world.tick,
+        caravanId: cmd.caravanId,
+        factionId: cmd.factionId,
+        originNodeId: cmd.originNodeId,
+        exportedCrafts,
+        exportedWeapons,
+        exportedTimber,
+        exportedIron,
+        exportedLuxury,
+        exportedValue,
+        importedValue,
+      });
+      break;
+    }
+
+    case "MaterializeSiege": {
+      const candidates: { x: number; y: number; z: number }[] = [];
+      for (let z = world.grid.depth - 1; z >= 0 && candidates.length === 0; z--) {
+        for (let x = 0; x < world.grid.width; x++) {
+          if (isTileWalkable(world.grid, x, 0, z)) candidates.push({ x, y: 0, z });
+        }
+        for (let y = 1; y < world.grid.height - 1; y++) {
+          if (isTileWalkable(world.grid, 0, y, z)) candidates.push({ x: 0, y, z });
+        }
+      }
+      if (candidates.length === 0) {
+        for (let z = world.grid.depth - 1; z >= 0 && candidates.length === 0; z--) {
+          for (let y = 0; y < world.grid.height && candidates.length < 8; y++) {
+            for (let x = 0; x < world.grid.width && candidates.length < 8; x++) {
+              if (isTileWalkable(world.grid, x, y, z)) candidates.push({ x, y, z });
+            }
+          }
+        }
+      }
+      if (candidates.length === 0) break;
+
+      const swordType = requireItemTypeId(world.raws, "SWORD");
+      const helmType = requireItemTypeId(world.raws, "HELM");
+      const chestType = requireItemTypeId(world.raws, "BREASTPLATE");
+      const matCode =
+        cmd.weaponTier === "STEEL" ? "STEEL" : cmd.weaponTier === "IRON" ? "IRON" : "COPPER";
+      const troopMat = requireMaterialId(world.raws, matCode);
+      const genMat = requireMaterialId(world.raws, cmd.generalWeaponMaterial);
+      const equipUnit = (
+        uId: UnitId,
+        itemType: ItemTypeId,
+        matId: MaterialId,
+        quality: number,
+        px: number,
+        py: number,
+        pz: number,
+      ): void => {
+        const itId = spawnOrMergeItemOnTile(world, itemType, matId, 1, px, py, pz, quality);
+        const reg = getTileRegion(world.regions, coordsToIndex(world.grid, px, py, pz));
+        placeItemEquippedByUnit(world.placement, itId, itemType, uId, reg);
+      };
+
+      const troopCount = Math.max(1, cmd.troopCount | 0);
+      for (let i = 0; i < troopCount; i++) {
+        const pos = candidates[nextInt(world.prng, candidates.length)];
+        if (pos === undefined) continue;
+        const uId = spawnUnit(
+          world,
+          world.raiderCreatureTypeId,
+          pos.x,
+          pos.y,
+          pos.z,
+          LABOR_BIT_COMBAT,
+          {
+            faction: UnitFaction.HOSTILE,
+          },
+        );
+        if (cmd.supplyIntegrityPct >= 30) {
+          equipUnit(
+            uId,
+            swordType,
+            troopMat,
+            cmd.weaponTier === "STEEL" ? 2 : 0,
+            pos.x,
+            pos.y,
+            pos.z,
+          );
+        }
+        if (cmd.armorCoveragePct >= 50) {
+          equipUnit(
+            uId,
+            helmType,
+            troopMat,
+            cmd.weaponTier === "STEEL" ? 2 : 0,
+            pos.x,
+            pos.y,
+            pos.z,
+          );
+        }
+        if (cmd.armorCoveragePct >= 75) {
+          equipUnit(
+            uId,
+            chestType,
+            troopMat,
+            cmd.weaponTier === "STEEL" ? 2 : 0,
+            pos.x,
+            pos.y,
+            pos.z,
+          );
+        }
+      }
+
+      const gPos = candidates[0];
+      let generalUnitId: UnitId = NO_UNIT;
+      if (gPos !== undefined) {
+        generalUnitId = spawnUnit(
+          world,
+          world.raiderCreatureTypeId,
+          gPos.x,
+          gPos.y,
+          gPos.z,
+          LABOR_BIT_COMBAT,
+          { faction: UnitFaction.HOSTILE },
+        );
+        world.units.columns.hp[generalUnitId] = 180;
+        world.units.columns.maxHp[generalUnitId] = 180;
+        world.units.columns.skillCombat[generalUnitId] = Math.min(20, cmd.generalMartialSkill);
+        equipUnit(
+          generalUnitId,
+          swordType,
+          genMat,
+          cmd.generalWeaponQuality,
+          gPos.x,
+          gPos.y,
+          gPos.z,
+        );
+        equipUnit(
+          generalUnitId,
+          chestType,
+          genMat,
+          cmd.generalArmorQuality,
+          gPos.x,
+          gPos.y,
+          gPos.z,
+        );
+        equipUnit(generalUnitId, helmType, genMat, cmd.generalArmorQuality, gPos.x, gPos.y, gPos.z);
+      }
+
+      events.push({
+        kind: "SiegeMaterialized",
+        tick: world.tick,
+        armyId: cmd.armyId,
+        factionId: cmd.factionId,
+        originNodeId: cmd.originNodeId,
+        generalUnitId,
+        generalVipId: cmd.generalVipId,
+        troopCount,
+        weaponTier: cmd.weaponTier,
+      });
+      break;
+    }
+
+    case "ArriveMigrants": {
+      let spawnTile: TileIndex | null = null;
+      for (let z = world.grid.depth - 1; z >= 0 && spawnTile === null; z--) {
+        for (let y = 0; y < world.grid.height && spawnTile === null; y++) {
+          for (let x = 0; x < world.grid.width; x++) {
+            if (isTileWalkable(world.grid, x, y, z)) {
+              spawnTile = coordsToIndex(world.grid, x, y, z);
+              break;
+            }
+          }
+        }
+      }
+      if (spawnTile === null) break;
+      const sx = indexToX(world.grid, spawnTile);
+      const sy = indexToY(world.grid, spawnTile);
+      const sz = indexToZ(world.grid, spawnTile);
+      const count = Math.max(1, Math.min(12, cmd.count | 0));
+      for (let i = 0; i < count; i++) {
+        spawnUnit(
+          world,
+          world.dwarfCreatureTypeId,
+          sx,
+          sy,
+          sz,
+          LABOR_BIT_HAULING | LABOR_BIT_CONSTRUCTION,
+        );
+      }
+      events.push({
+        kind: "MigrantsArrived",
+        tick: world.tick,
+        count,
+        originNodeId: cmd.originNodeId,
+      });
+      break;
+    }
+
+    case "ArriveTavernVisitor": {
+      let spawnTile: TileIndex | null = null;
+      for (const [zId, tiles] of world.zones.tilesByZone) {
+        if (!isZoneAlive(world.zones, zId)) continue;
+        if (getU8(world.zones.columns.role, zId) !== ZoneRole.TAVERN) continue;
+        for (const tIdx of tiles) {
+          if (
+            isTileWalkable(
+              world.grid,
+              indexToX(world.grid, tIdx),
+              indexToY(world.grid, tIdx),
+              indexToZ(world.grid, tIdx),
+            )
+          ) {
+            spawnTile = tIdx;
+            break;
+          }
+        }
+        if (spawnTile !== null) break;
+      }
+      if (spawnTile === null) {
+        for (let z = world.grid.depth - 1; z >= 0 && spawnTile === null; z--) {
+          for (let y = 0; y < world.grid.height && spawnTile === null; y++) {
+            for (let x = 0; x < world.grid.width; x++) {
+              if (isTileWalkable(world.grid, x, y, z)) {
+                spawnTile = coordsToIndex(world.grid, x, y, z);
+                break;
+              }
+            }
+          }
+        }
+      }
+      if (spawnTile !== null) {
+        const vx = indexToX(world.grid, spawnTile);
+        const vy = indexToY(world.grid, spawnTile);
+        const vz = indexToZ(world.grid, spawnTile);
+        const vId = spawnUnit(world, world.dwarfCreatureTypeId, vx, vy, vz, 0);
+        recordThought(world, vId, ThoughtKind.TAVERN_ROUND, 10, 1600);
+      }
+      let cheered = 0;
+      for (let rawId = 1; rawId < world.units.nextId && cheered < 3; rawId++) {
+        const uId = asUnitId(rawId);
+        if (getU8(world.units.columns.alive, uId) === 0) continue;
+        if (getU8(world.units.columns.faction, uId) !== UnitFaction.CITIZEN) continue;
+        recordThought(world, uId, ThoughtKind.TAVERN_ROUND, 10, 1600);
+        cheered++;
+      }
+      events.push({
+        kind: "VisitorArrived",
+        tick: world.tick,
+        vipId: cmd.vipId,
+        visitorName: cmd.visitorName,
+        originNodeId: cmd.originNodeId,
+      });
+      break;
+    }
+
+    case "DispatchFortExpedition": {
+      const needed = Math.max(0, cmd.blocksInvested ?? 0);
+      if (needed > 0) {
+        const blockType = requireItemTypeId(world.raws, "BLOCK");
+        const boulderType = requireItemTypeId(world.raws, "BOULDER");
+        let remaining = needed;
+        const consumeList: { itemId: ItemId; take: number }[] = [];
+        for (let rawId = 1; rawId < world.items.nextId && remaining > 0; rawId++) {
+          const itemId = asItemId(rawId);
+          if (getU8(world.items.columns.alive, itemId) === 0) continue;
+          if (getItemLocationKind(world.placement, itemId) !== LocationKind.ON_TILE) continue;
+          if (isResourceReserved(world.reservations, ResourceKind.ITEM, itemId)) continue;
+          const itType = getU16(world.items.columns.itemTypeId, itemId);
+          if (itType !== blockType && itType !== boulderType) continue;
+          const cnt = getU32(world.items.columns.count, itemId);
+          const take = Math.min(cnt, remaining);
+          consumeList.push({ itemId, take });
+          remaining -= take;
+        }
+        if (remaining > 0) break;
+        for (const c of consumeList) {
+          consumeItem(world, c.itemId, c.take);
+        }
+      }
+      events.push({
+        kind: "FortExpeditionLaunched",
+        tick: world.tick,
+        mission: cmd.mission,
+        targetNodeId: cmd.targetNodeId,
+        ...(cmd.targetEdgeId !== undefined ? { targetEdgeId: cmd.targetEdgeId } : {}),
+        squadSize: Math.max(1, cmd.squadSize),
+        blocksInvested: needed,
+        ...(cmd.outpostKind !== undefined ? { outpostKind: cmd.outpostKind } : {}),
+      });
+      break;
+    }
+
+    case "ReceiveExpeditionReturn": {
+      let destTile: TileIndex | null = null;
+      for (const [zId, tiles] of world.zones.tilesByZone) {
+        if (!isZoneAlive(world.zones, zId)) continue;
+        if (getU8(world.zones.columns.role, zId) !== ZoneRole.MARKET) continue;
+        const first = tiles.values().next().value;
+        if (first !== undefined && isTileWalkableAt(world.grid, first)) {
+          destTile = first;
+          break;
+        }
+      }
+      if (destTile === null) {
+        for (let z = world.grid.depth - 1; z >= 0 && destTile === null; z--) {
+          for (let y = 0; y < world.grid.height && destTile === null; y++) {
+            for (let x = 0; x < world.grid.width; x++) {
+              if (isTileWalkable(world.grid, x, y, z)) {
+                destTile = coordsToIndex(world.grid, x, y, z);
+                break;
+              }
+            }
+          }
+        }
+      }
+      if (destTile !== null) {
+        const dx = indexToX(world.grid, destTile);
+        const dy = indexToY(world.grid, destTile);
+        const dz = indexToZ(world.grid, destTile);
+        if (cmd.ironOre > 0) {
+          spawnOrMergeItemOnTile(
+            world,
+            requireItemTypeId(world.raws, "BOULDER"),
+            requireMaterialId(world.raws, "HEMATITE"),
+            cmd.ironOre,
+            dx,
+            dy,
+            dz,
+          );
+        }
+        if (cmd.timberLogs > 0) {
+          spawnOrMergeItemOnTile(
+            world,
+            requireItemTypeId(world.raws, "LOG"),
+            requireMaterialId(world.raws, "OAK_WOOD"),
+            cmd.timberLogs,
+            dx,
+            dy,
+            dz,
+          );
+        }
+        if (cmd.grainPlants > 0) {
+          spawnOrMergeItemOnTile(
+            world,
+            world.plantItemTypeId,
+            requireMaterialId(world.raws, "PLUMP_HELMET"),
+            cmd.grainPlants,
+            dx,
+            dy,
+            dz,
+          );
+        }
+        if (cmd.roughGems > 0) {
+          spawnOrMergeItemOnTile(
+            world,
+            requireItemTypeId(world.raws, "ROUGH_GEM"),
+            requireMaterialId(world.raws, "EMERALD"),
+            cmd.roughGems,
+            dx,
+            dy,
+            dz,
+          );
+        }
+        for (let i = 0; i < cmd.craftGoods; i++) {
+          spawnOrMergeItemOnTile(
+            world,
+            world.craftGoodItemTypeId,
+            requireMaterialId(world.raws, "GRANITE"),
+            1,
+            dx,
+            dy,
+            dz,
+          );
+        }
+      }
+      events.push({
+        kind: "ExpeditionLootReceived",
+        tick: world.tick,
+        expeditionId: cmd.expeditionId,
+        targetNodeId: cmd.targetNodeId,
+      });
+      break;
+    }
+
     default:
       assertNever(cmd);
   }
@@ -3238,6 +3868,7 @@ function findHospitalChestDestination(
 
 function isMarketGoodItem(world: WorldState, itemId: ItemId): boolean {
   if (getU8(world.items.columns.alive, itemId) === 0) return false;
+  if (getU16(world.items.columns.artifactId, itemId) !== 0) return false;
   if ((getU8(world.items.columns.stockFlags, itemId) & RESTRICTED_SHOP_MASK) !== 0) return false;
   const itemTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, itemId));
   if (itemTypeId === world.glassGoodsItemTypeId) return true;
@@ -4072,6 +4703,7 @@ function tryAssignStrangeMood(
       const itId = asItemId(rawItem);
       if (used.has(itId)) continue;
       if (getU8(world.items.columns.alive, itId) === 0) continue;
+      if (getU16(world.items.columns.artifactId, itId) !== 0) continue;
       if (isResourceReserved(world.reservations, ResourceKind.ITEM, itId)) continue;
       if (getItemLocationKind(world.placement, itId) !== LocationKind.ON_TILE) continue;
       const itTile = asTileIndex(getItemLocationTarget(world.placement, itId));
