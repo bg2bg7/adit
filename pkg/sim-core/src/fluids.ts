@@ -14,19 +14,25 @@ import {
   type UnitId,
 } from "@adit/raws";
 import {
+  AquiferKind,
   CHUNK_SIZE,
   coordsToIndex,
+  getTileAquiferAt,
   getTileFlags,
+  getTileFlagsAt,
   getTileLiquid,
   getTileLiquidAt,
   getTileLiquidKind,
   getTileLiquidKindAt,
   getTileShape,
+  getTileShapeAt,
   getTileTemperatureAt,
   inBounds,
   indexToX,
   indexToY,
   indexToZ,
+  isTileRevealed,
+  isTileRevealedAt,
   LiquidKind,
   setTileLiquid,
   setTileTemperatureAt,
@@ -129,6 +135,148 @@ export function wakeTempAround(world: WorldState, x: number, y: number, z: numbe
   }
 }
 
+const AQUIFER_LIGHT_INTERVAL = 50;
+const AQUIFER_HEAVY_INTERVAL = 4;
+
+interface AquiferReceiver {
+  readonly idx: TileIndex;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly depth: number;
+  readonly kind: LiquidKind;
+}
+
+function isAquiferWallEligible(world: WorldState, tileIdx: TileIndex): boolean {
+  const { grid } = world;
+  if (!isTileRevealedAt(grid, tileIdx)) return false;
+  if (getTileShapeAt(grid, tileIdx) !== TileShape.SOLID_WALL) return false;
+  const flags = getTileFlagsAt(grid, tileIdx);
+  if ((flags & TileFlag.NATURAL) === 0) return false;
+  if ((flags & TileFlag.SMOOTHED) !== 0) return false;
+  return getTileAquiferAt(grid, tileIdx) !== AquiferKind.NONE;
+}
+
+function collectAquiferReceivers(
+  world: WorldState,
+  ax: number,
+  ay: number,
+  az: number,
+): AquiferReceiver[] {
+  const { grid } = world;
+  const receivers: AquiferReceiver[] = [];
+  const tryAdd = (nx: number, ny: number, nz: number): void => {
+    if (!inBounds(grid, nx, ny, nz)) return;
+    const nIdx = coordsToIndex(grid, nx, ny, nz);
+    if (!isTileRevealedAt(grid, nIdx)) return;
+    const nShape = getTileShapeAt(grid, nIdx);
+    if (nShape !== TileShape.FLOOR && nShape !== TileShape.OPEN_SPACE) return;
+    if (!canTileHoldFluid(world, nx, ny, nz)) return;
+    const nKind = getTileLiquidKindAt(grid, nIdx);
+    const nDepth = getTileLiquidAt(grid, nIdx);
+    if (nKind === LiquidKind.MAGMA && nDepth > 0) return;
+    receivers.push({ idx: nIdx, x: nx, y: ny, z: nz, depth: nDepth, kind: nKind });
+  };
+  for (const [dx, dy] of CARDINAL_DIRS) {
+    tryAdd(ax + dx, ay + dy, az);
+  }
+  if (az > 0) {
+    tryAdd(ax, ay, az - 1);
+  }
+  return receivers;
+}
+
+function isAdjacentToActiveAquifer(world: WorldState, x: number, y: number, z: number): boolean {
+  if (world.activeAquiferTiles.size === 0) return false;
+  const { grid, activeAquiferTiles } = world;
+  for (const [dx, dy] of CARDINAL_DIRS) {
+    const nx = x + dx;
+    const ny = y + dy;
+    if (inBounds(grid, nx, ny, z) && activeAquiferTiles.has(coordsToIndex(grid, nx, ny, z))) {
+      return true;
+    }
+  }
+  if (z + 1 < grid.depth && activeAquiferTiles.has(coordsToIndex(grid, x, y, z + 1))) {
+    return true;
+  }
+  return false;
+}
+
+export function wakeAdjacentAquifers(world: WorldState, x: number, y: number, z: number): void {
+  const { grid, activeAquiferTiles } = world;
+  const tryWake = (tx: number, ty: number, tz: number): void => {
+    if (!inBounds(grid, tx, ty, tz)) return;
+    const tileIdx = coordsToIndex(grid, tx, ty, tz);
+    if (!isAquiferWallEligible(world, tileIdx)) return;
+    const receivers = collectAquiferReceivers(world, tx, ty, tz);
+    if (receivers.some((r) => r.depth < 7)) {
+      activeAquiferTiles.add(tileIdx);
+    }
+  };
+
+  tryWake(x, y, z);
+  for (const [dx, dy, dz] of DIRS_6) {
+    tryWake(x + dx, y + dy, z + dz);
+  }
+}
+
+export function stepAquifers(world: WorldState): void {
+  if (world.activeAquiferTiles.size === 0) return;
+
+  const { grid, activeAquiferTiles } = world;
+  const activeBatch = [...activeAquiferTiles].sort((a, b) => a - b);
+
+  for (const tileIdx of activeBatch) {
+    if (!isAquiferWallEligible(world, tileIdx)) {
+      activeAquiferTiles.delete(tileIdx);
+      continue;
+    }
+
+    const ax = indexToX(grid, tileIdx);
+    const ay = indexToY(grid, tileIdx);
+    const az = indexToZ(grid, tileIdx);
+    const receivers = collectAquiferReceivers(world, ax, ay, az);
+
+    let best: AquiferReceiver | null = null;
+    for (const r of receivers) {
+      if (r.kind === LiquidKind.WATER && r.depth >= 7) continue;
+      if (best === null || r.depth < best.depth || (r.depth === best.depth && r.idx < best.idx)) {
+        best = r;
+      }
+    }
+
+    if (best === null) {
+      activeAquiferTiles.delete(tileIdx);
+      continue;
+    }
+
+    const aquifer = getTileAquiferAt(grid, tileIdx);
+    if (aquifer === AquiferKind.LIGHT) {
+      if ((world.tick + tileIdx) % AQUIFER_LIGHT_INTERVAL === 0) {
+        setWorldLiquid(
+          world,
+          best.x,
+          best.y,
+          best.z,
+          Math.min(7, best.depth + 1),
+          LiquidKind.WATER,
+        );
+      }
+    } else if (aquifer === AquiferKind.HEAVY) {
+      if ((world.tick + tileIdx) % AQUIFER_HEAVY_INTERVAL === 0) {
+        setWorldLiquid(
+          world,
+          best.x,
+          best.y,
+          best.z,
+          Math.min(7, best.depth + 2),
+          LiquidKind.WATER,
+        );
+      }
+    }
+  }
+}
+
 export function setWorldLiquid(
   world: WorldState,
   x: number,
@@ -151,6 +299,9 @@ export function setWorldLiquid(
         setTileTemperatureAt(world.grid, idx, TEMP_MAGMA);
       }
       wakeTempAround(world, x, y, z);
+    }
+    if (prevKind === LiquidKind.WATER && (nextKind !== LiquidKind.WATER || nextDepth < prevDepth)) {
+      wakeAdjacentAquifers(world, x, y, z);
     }
   }
 }
@@ -375,6 +526,7 @@ function tryUBendPressureTransfer(
 function stepFluidEndpoints(world: WorldState): void {
   if (world.fluidEndpoints.size === 0) return;
   for (const [tileIdx, ep] of world.fluidEndpoints) {
+    if (!isTileRevealedAt(world.grid, tileIdx)) continue;
     const x = indexToX(world.grid, tileIdx);
     const y = indexToY(world.grid, tileIdx);
     const z = indexToZ(world.grid, tileIdx);
@@ -406,6 +558,7 @@ function stepScrewPumps(world: WorldState, events: SimEvent[], callbacks: FluidC
     const oy = getU16(bc.originY, bId);
     const oz = getU16(bc.originZ, bId);
     if (oz <= 0) continue;
+    if (!isTileRevealed(world.grid, ox, oy, oz)) continue;
     const dir = getU8(bc.direction, bId) & 3;
     const dVec = CARDINAL_DIRS[dir] ?? CARDINAL_DIRS[0];
     const outX = ox + dVec[0];
@@ -557,13 +710,15 @@ export function stepFluids(world: WorldState, events: SimEvent[], callbacks: Flu
             if (depth === 0) continue;
           }
 
-          // 6. Depth-1 water evaporation (stays awake until evaporated).
+          // 6. Depth-1 water evaporation (stays awake until evaporated; skipped beside active aquifers).
           if (kind === LiquidKind.WATER && depth === 1) {
-            const tileIdx = coordsToIndex(grid, x, y, z);
-            if ((world.tick + tileIdx) % 8 === 0) {
-              setWorldLiquid(world, x, y, z, 0, LiquidKind.NONE);
-            } else {
-              world.activeFluidChunks.add(chunkIdx);
+            if (!isAdjacentToActiveAquifer(world, x, y, z)) {
+              const tileIdx = coordsToIndex(grid, x, y, z);
+              if ((world.tick + tileIdx) % 8 === 0) {
+                setWorldLiquid(world, x, y, z, 0, LiquidKind.NONE);
+              } else {
+                world.activeFluidChunks.add(chunkIdx);
+              }
             }
           }
         }

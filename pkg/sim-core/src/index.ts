@@ -32,6 +32,8 @@ export {
   type FluidEndpoint,
   getEffectiveItemTemperature,
   setWorldLiquid,
+  stepAquifers,
+  wakeAdjacentAquifers,
   wakeFluidAt,
 } from "./fluids";
 export {

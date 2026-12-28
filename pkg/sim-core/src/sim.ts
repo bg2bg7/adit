@@ -89,15 +89,19 @@ import {
   type FluidCallbacks,
   type FluidEndpoint,
   setWorldLiquid,
+  stepAquifers,
   stepFluids,
   stepTemperatures,
+  wakeAdjacentAquifers,
   wakeFluidAt,
   wakeTempAround,
 } from "./fluids";
 import {
+  AquiferKind,
   coordsToIndex,
   createVoxelGrid,
   DesignationFlag,
+  getTileAquiferAt,
   getTileDesignationAt,
   getTileFlagsAt,
   getTileLiquid,
@@ -116,6 +120,7 @@ import {
   isTileWalkableAt,
   LiquidKind,
   SpatterFlag,
+  setTileAquiferAt,
   setTileDesignationAt,
   setTileFlagsAt,
   setTileGeometry,
@@ -1790,7 +1795,7 @@ function canDesignateTile(
     case DesignationFlag.RAMP:
       return shape === TileShape.SOLID_WALL || shape === TileShape.FLOOR;
     case DesignationFlag.SMOOTH: {
-      if (shape !== TileShape.FLOOR) return false;
+      if (shape !== TileShape.FLOOR && shape !== TileShape.SOLID_WALL) return false;
       const flags = getTileFlagsAt(world.grid, coordsToIndex(world.grid, x, y, z));
       return (flags & TileFlag.SMOOTHED) === 0;
     }
@@ -2617,6 +2622,7 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
       if (jobId !== NO_JOB && getU8(world.jobs.columns.kind, jobId) === JobKind.CONSTRUCT_TERRAIN) {
         cancelJob(world, jobId, "DESIGNATION_CANCELLED", events);
       }
+      wakeAdjacentAquifers(world, cmd.x, cmd.y, cmd.z);
       break;
     }
 
@@ -5841,10 +5847,18 @@ function assignJobs(world: WorldState): void {
     // 3c. Domestic luxury shopping at Market zones (strictly excludes restricted stock tags)
     if (tryAssignShopLuxury(world, unitId, unitTile, unitRegion)) continue;
 
+    // 3d. Hard preemption for PRIORITY_SEAL terrain constructions (even if mining skill >> masonry skill)
+    if (
+      prioritySealTargets.length > 0 &&
+      canUnitTakeLabor(world, unitId, LABOR_BIT_MASONRY) >= 0 &&
+      tryAssignTerrainConstruction(world, unitId, unitTile, unitRegion, prioritySealTargets)
+    ) {
+      continue;
+    }
+
     // 4. Score available work categories via hybrid labor matching
     const candidates: {
       category:
-        | "PRIORITY_SEAL"
         | "MINE"
         | "SMOOTH"
         | "CONSTRUCT"
@@ -5857,11 +5871,6 @@ function assignJobs(world: WorldState): void {
         | "MEDICAL";
       score: number;
     }[] = [];
-    const prioritySealScore =
-      prioritySealTargets.length > 0 ? canUnitTakeLabor(world, unitId, LABOR_BIT_MASONRY) : -1;
-    if (prioritySealScore >= 0) {
-      candidates.push({ category: "PRIORITY_SEAL", score: prioritySealScore + 10 });
-    }
     const rescueScore =
       rescuePatients.length > 0
         ? Math.max(
@@ -5915,15 +5924,7 @@ function assignJobs(world: WorldState): void {
     for (const cand of candidates) {
       if (assigned) break;
 
-      if (cand.category === "PRIORITY_SEAL") {
-        assigned = tryAssignTerrainConstruction(
-          world,
-          unitId,
-          unitTile,
-          unitRegion,
-          prioritySealTargets,
-        );
-      } else if (cand.category === "RESCUE") {
+      if (cand.category === "RESCUE") {
         assigned = tryAssignPatientRescue(world, unitId, unitTile, unitRegion, rescuePatients);
       } else if (cand.category === "MEDICAL") {
         assigned = tryAssignMedicalTreatment(world, unitId, unitTile, unitRegion, admittedPatients);
@@ -6052,11 +6053,15 @@ function tryAssignSmoothing(
   smoothTargets: TileIndex[],
 ): boolean {
   const ordered = smoothTargets
-    .filter(
-      (t) =>
-        getTileRegion(world.regions, t) === unitRegion &&
-        !isResourceReserved(world.reservations, ResourceKind.TILE, t),
-    )
+    .filter((t) => {
+      if (isResourceReserved(world.reservations, ResourceKind.TILE, t)) return false;
+      if (getTileShapeAt(world.grid, t) === TileShape.SOLID_WALL) {
+        return findMiningWorkTiles(world.grid, t).some(
+          (wt) => getTileRegion(world.regions, wt) === unitRegion,
+        );
+      }
+      return getTileRegion(world.regions, t) === unitRegion;
+    })
     .map((t) => ({ tile: t, dist: manhattan3D(world.grid, unitTile, t) }))
     .sort((a, b) => a.dist - b.dist || a.tile - b.tile);
 
@@ -6065,8 +6070,23 @@ function tryAssignSmoothing(
     const entry = ordered[i];
     if (entry === undefined) continue;
     const targetTile = entry.tile;
-    const path = findPath3D(world.grid, world.regions, unitTile, targetTile, world.pathScratch);
-    if (path === null) continue;
+    const isWall = getTileShapeAt(world.grid, targetTile) === TileShape.SOLID_WALL;
+    let workTile = targetTile;
+    let path: TileIndex[] | null = null;
+    if (isWall) {
+      const choice = chooseReachableWorkTile(world, unitTile, targetTile);
+      if (choice === null) continue;
+      workTile = choice.workTile;
+      path = choice.path;
+    } else {
+      path = findPath3D(world.grid, world.regions, unitTile, targetTile, world.pathScratch);
+      if (path === null) {
+        const choice = chooseReachableWorkTile(world, unitTile, targetTile);
+        if (choice === null) continue;
+        workTile = choice.workTile;
+        path = choice.path;
+      }
+    }
     const jobId = allocateJob(world);
     if (!reserveResource(world.reservations, jobId, ResourceKind.TILE, targetTile)) {
       world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
@@ -6077,7 +6097,7 @@ function tryAssignSmoothing(
     jc.step[jobId] = path.length === 0 ? JobStep.WORK : JobStep.MOVE_TO_WORK;
     jc.unitId[jobId] = unitId;
     jc.targetTile[jobId] = targetTile;
-    jc.workTile[jobId] = targetTile;
+    jc.workTile[jobId] = workTile;
     jc.designation[jobId] = DesignationFlag.SMOOTH;
     jc.laborBit[jobId] = LABOR_BIT_MASONRY;
     jc.ticksRemaining[jobId] = applySkillSpeedup(
@@ -6607,10 +6627,18 @@ function executeMiningCompletion(
       assertNever(designation);
   }
 
+  if (getTileAquiferAt(world.grid, targetTile) !== AquiferKind.NONE) {
+    setTileAquiferAt(world.grid, targetTile, AquiferKind.NONE);
+    world.activeAquiferTiles.delete(targetTile);
+  }
   applyTileGeometryAndUpdateRegions(world, changes);
   wakeFluidAt(world, tx, ty, tz);
+  wakeAdjacentAquifers(world, tx, ty, tz);
   if (tz > 0) {
     wakeFluidAt(world, tx, ty, tz - 1);
+    if (designation === DesignationFlag.CHANNEL) {
+      wakeAdjacentAquifers(world, tx, ty, tz - 1);
+    }
   }
 
   if (designation === DesignationFlag.CHANNEL) {
@@ -7262,18 +7290,26 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           });
           events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
         } else if (kind === JobKind.SMOOTH) {
+          const sx = indexToX(world.grid, targetTile);
+          const sy = indexToY(world.grid, targetTile);
+          const sz = indexToZ(world.grid, targetTile);
           setTileDesignationAt(world.grid, targetTile, DesignationFlag.NONE);
           world.designatedTiles.delete(targetTile);
           const flags = getTileFlagsAt(world.grid, targetTile);
           setTileFlagsAt(world.grid, targetTile, flags | TileFlag.SMOOTHED);
+          if (getTileAquiferAt(world.grid, targetTile) === AquiferKind.LIGHT) {
+            setTileAquiferAt(world.grid, targetTile, AquiferKind.NONE);
+            world.activeAquiferTiles.delete(targetTile);
+            wakeFluidAt(world, sx, sy, sz);
+          }
           completeJobCleanup(world, jobId, unitId);
           events.push({
             kind: "TileSmoothed",
             tick: world.tick,
             tileIndex: targetTile,
-            x: indexToX(world.grid, targetTile),
-            y: indexToY(world.grid, targetTile),
-            z: indexToZ(world.grid, targetTile),
+            x: sx,
+            y: sy,
+            z: sz,
           });
           events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
         } else if (kind === JobKind.CONSTRUCT) {
@@ -7370,6 +7406,7 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           wakeFluidAt(world, tx, ty, tz);
           if (tz > 0) wakeFluidAt(world, tx, ty, tz - 1);
           wakeTempAround(world, tx, ty, tz);
+          wakeAdjacentAquifers(world, tx, ty, tz);
 
           completeJobCleanup(world, jobId, unitId);
           events.push({
@@ -7767,6 +7804,8 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
               removeBuildingRecord(world.buildings, world.grid, bId);
               // Force tile walkable after barrier rammed down
               if (getTileShapeAt(world.grid, targetTile) === TileShape.SOLID_WALL) {
+                setTileAquiferAt(world.grid, targetTile, AquiferKind.NONE);
+                world.activeAquiferTiles.delete(targetTile);
                 applyTileGeometryAndUpdateRegions(world, [
                   {
                     x: bx,
@@ -7777,9 +7816,12 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
                     naturalFlag: false,
                   },
                 ]);
+                wakeAdjacentAquifers(world, bx, by, bz);
               }
             }
           } else if (getTileShapeAt(world.grid, targetTile) === TileShape.SOLID_WALL) {
+            setTileAquiferAt(world.grid, targetTile, AquiferKind.NONE);
+            world.activeAquiferTiles.delete(targetTile);
             applyTileGeometryAndUpdateRegions(world, [
               {
                 x: bx,
@@ -7790,6 +7832,7 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
                 naturalFlag: false,
               },
             ]);
+            wakeAdjacentAquifers(world, bx, by, bz);
           }
           const siege = findSiegeForUnit(world, unitId);
           events.push({
@@ -7825,6 +7868,7 @@ export function stepWorld(world: WorldState, commands: readonly SimCommand[]): S
   const fluidCallbacks = makeFluidCallbacks();
   stepMechanicalLinks(world, events);
   stepPressurePlatesAndTraps(world, events);
+  stepAquifers(world);
   stepFluids(world, events, fluidCallbacks);
   stepTemperatures(world, events, fluidCallbacks);
   stepFarmCropGrowth(world);
