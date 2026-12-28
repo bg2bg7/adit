@@ -1,9 +1,11 @@
 import type { GovernorArchetype, GovernorPlugin } from "@adit/protocol";
+import { createHellInvasionGovernor } from "./hell-invasion";
 import { createLuxuryTradeHubGovernor } from "./luxury-trade-hub";
 import { createParanoidBunkerGovernor } from "./paranoid-bunker";
 import type { GovernorOptions } from "./shared";
 import { createStripMiningBoomtownGovernor } from "./strip-mining-boomtown";
 
+export { createHellInvasionGovernor } from "./hell-invasion";
 export { createLuxuryTradeHubGovernor } from "./luxury-trade-hub";
 export { createParanoidBunkerGovernor } from "./paranoid-bunker";
 export type { GovernorOptions } from "./shared";
@@ -15,8 +17,7 @@ function assertNever(value: never): never {
 
 /**
  * Factory resolving scripted governor archetypes by name.
- * `HELL_INVASION` is wired in Slice 8.3; `EXTERNAL_POLICY` requires an adapter via
- * `createExternalPolicyGovernor`.
+ * `EXTERNAL_POLICY` requires an adapter via `createExternalPolicyGovernor`.
  */
 export function createGovernorByArchetype(
   archetype: GovernorArchetype,
@@ -30,7 +31,7 @@ export function createGovernorByArchetype(
     case "LUXURY_TRADE_HUB":
       return createLuxuryTradeHubGovernor(options);
     case "HELL_INVASION":
-      throw new Error("HELL_INVASION governor is not yet implemented (planned for Slice 8.3)");
+      return createHellInvasionGovernor(options);
     case "EXTERNAL_POLICY":
       throw new Error(
         "EXTERNAL_POLICY requires an ExternalPolicyAdapter via createExternalPolicyGovernor()",

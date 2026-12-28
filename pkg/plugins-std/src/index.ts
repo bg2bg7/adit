@@ -4,6 +4,7 @@ import { createAutolaborPlugin } from "./autolabor";
 export { type AutolaborConfig, createAutolaborPlugin } from "./autolabor";
 export {
   createGovernorByArchetype,
+  createHellInvasionGovernor,
   createLuxuryTradeHubGovernor,
   createParanoidBunkerGovernor,
   createStripMiningBoomtownGovernor,

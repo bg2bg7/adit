@@ -218,7 +218,7 @@ describe("scripted archetype governors emit valid non-debug commands", () => {
     );
     expect(createGovernorByArchetype("LUXURY_TRADE_HUB").archetype).toBe("LUXURY_TRADE_HUB");
     expect(() => createGovernorByArchetype("EXTERNAL_POLICY")).toThrow();
-    expect(() => createGovernorByArchetype("HELL_INVASION")).toThrow();
+    expect(createGovernorByArchetype("HELL_INVASION").archetype).toBe("HELL_INVASION");
   });
 });
 
