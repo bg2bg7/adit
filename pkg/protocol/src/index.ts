@@ -44,6 +44,7 @@ import {
 } from "@adit/raws";
 import type {
   AlertAction,
+  AquiferKind,
   BuildingStatus,
   DebugEntityKind,
   DesignationFlag,
@@ -65,6 +66,7 @@ import type {
   SpatterFlag,
   SquadSchedule,
   StockpilePresetCode,
+  StratumLayer,
   ThoughtKind,
   TileShape,
   UnitFaction,
@@ -272,6 +274,10 @@ export interface ReadonlyWorldView {
   getTileShape(x: number, y: number, z: number): TileShape;
   getTileMaterial(x: number, y: number, z: number): MaterialId;
   getTileFlags(x: number, y: number, z: number): number;
+  getTileMeta(x: number, y: number, z: number): number;
+  isTileRevealed(x: number, y: number, z: number): boolean;
+  getTileAquifer(x: number, y: number, z: number): AquiferKind;
+  getTileStratumLayer(x: number, y: number, z: number): StratumLayer;
   getTileLiquid(x: number, y: number, z: number): number;
   getTileLiquidKind(x: number, y: number, z: number): LiquidKind;
   getTileTemperature(x: number, y: number, z: number): number;
@@ -1909,6 +1915,22 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
       const { chunk, offset } = resolveTile(x, y, z);
       return chunk.tileFlags[offset] ?? 0;
     },
+    getTileMeta(x: number, y: number, z: number): number {
+      const { chunk, offset } = resolveTile(x, y, z);
+      return chunk.tileMeta[offset] ?? 0;
+    },
+    isTileRevealed(x: number, y: number, z: number): boolean {
+      const { chunk, offset } = resolveTile(x, y, z);
+      return ((chunk.tileMeta[offset] ?? 0) & 0x01) !== 0;
+    },
+    getTileAquifer(x: number, y: number, z: number): AquiferKind {
+      const { chunk, offset } = resolveTile(x, y, z);
+      return (((chunk.tileMeta[offset] ?? 0) >>> 1) & 0x03) as AquiferKind;
+    },
+    getTileStratumLayer(x: number, y: number, z: number): StratumLayer {
+      const { chunk, offset } = resolveTile(x, y, z);
+      return (((chunk.tileMeta[offset] ?? 0) >>> 4) & 0x07) as StratumLayer;
+    },
     getTileLiquid(x: number, y: number, z: number): number {
       const { chunk, offset } = resolveTile(x, y, z);
       return chunk.liquidDepth[offset] ?? 0;
@@ -2383,6 +2405,7 @@ export * from "./worker-bus";
 
 export type {
   AlertAction,
+  AquiferKind,
   BuildingStatus,
   CivCommand,
   CivEvent,
@@ -2405,6 +2428,7 @@ export type {
   SpatterFlag,
   SquadSchedule,
   StockpilePresetCode,
+  StratumLayer,
   ThoughtKind,
   TileShape,
   UnitFaction,

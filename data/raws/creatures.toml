@@ -37,3 +37,27 @@ glyph = "p"
 moveTicks = 4
 defaultLabors = []
 tags = ["LIVESTOCK", "PRODUCES_EGG"]
+
+[[creature]]
+id = "CAVE_STALKER"
+name = "Cave Stalker"
+glyph = "k"
+moveTicks = 3
+defaultLabors = ["COMBAT"]
+tags = ["HOSTILE", "SUBTERRANEAN", "AMBUSH"]
+
+[[creature]]
+id = "CAVERN_MEGABEAST"
+name = "Cavern Megabeast"
+glyph = "M"
+moveTicks = 4
+defaultLabors = ["COMBAT"]
+tags = ["HOSTILE", "SUBTERRANEAN", "MEGABEAST"]
+
+[[creature]]
+id = "HELL_DEMON"
+name = "Hell Demon"
+glyph = "D"
+moveTicks = 2
+defaultLabors = ["COMBAT"]
+tags = ["HOSTILE", "HELL", "DEMON", "MAGMA_IMMUNE"]

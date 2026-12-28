@@ -782,3 +782,131 @@ export function getReactionsForWorkshop(
   }
   return Object.freeze(out);
 }
+
+const FNV_OFFSET_BASIS_64 = 0xcbf29ce484222325n;
+const FNV_PRIME_64 = 0x100000001b3n;
+const MASK_64 = 0xffffffffffffffffn;
+
+/**
+ * Computes a deterministic 16-char lowercase hex FNV-1a 64-bit digest over a compiled RawRegistry.
+ * Self-contained pure BigInt implementation (zero internal imports or Node crypto).
+ */
+export function computeRawsHash(raws: RawRegistry): string {
+  let h = FNV_OFFSET_BASIS_64;
+
+  const mixByte = (byte: number): void => {
+    h = ((h ^ BigInt(byte & 0xff)) * FNV_PRIME_64) & MASK_64;
+  };
+  const mixU32 = (value: number): void => {
+    const v = value >>> 0;
+    mixByte(v & 0xff);
+    mixByte((v >>> 8) & 0xff);
+    mixByte((v >>> 16) & 0xff);
+    mixByte((v >>> 24) & 0xff);
+  };
+  const mixBool = (value: boolean): void => {
+    mixByte(value ? 1 : 0);
+  };
+  const mixString = (text: string): void => {
+    mixU32(text.length);
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      mixByte(code & 0xff);
+      mixByte((code >>> 8) & 0xff);
+    }
+  };
+  const mixStringList = (list: readonly string[]): void => {
+    mixU32(list.length);
+    for (const s of list) mixString(s);
+  };
+  const mixNumberList = (list: readonly number[]): void => {
+    mixU32(list.length);
+    for (const n of list) mixU32(n);
+  };
+
+  mixString("ADIT_RAWS_V1");
+
+  mixU32(raws.materialsById.length);
+  for (let i = 1; i < raws.materialsById.length; i++) {
+    const m = raws.materialsById[i];
+    if (m === undefined) continue;
+    mixU32(m.id);
+    mixString(m.code);
+    mixString(m.name);
+    mixString(m.materialClass);
+    mixU32(m.digTicks);
+    mixU32(m.hardness);
+    mixU32(m.mineDropItemTypeId);
+  }
+
+  mixU32(raws.itemTypesById.length);
+  for (let i = 1; i < raws.itemTypesById.length; i++) {
+    const it = raws.itemTypesById[i];
+    if (it === undefined) continue;
+    mixU32(it.id);
+    mixString(it.code);
+    mixString(it.name);
+    mixBool(it.stackable);
+    mixU32(it.maxStack);
+    mixStringList(it.tags);
+    mixBool(it.isMiningTool);
+  }
+
+  mixU32(raws.creatureTypesById.length);
+  for (let i = 1; i < raws.creatureTypesById.length; i++) {
+    const c = raws.creatureTypesById[i];
+    if (c === undefined) continue;
+    mixU32(c.id);
+    mixString(c.code);
+    mixString(c.name);
+    mixString(c.glyph);
+    mixU32(c.moveTicks);
+    mixU32(c.defaultLaborMask);
+    mixStringList(c.defaultLabors);
+    mixStringList(c.tags);
+  }
+
+  mixU32(raws.workshopTypesById.length);
+  for (let i = 1; i < raws.workshopTypesById.length; i++) {
+    const w = raws.workshopTypesById[i];
+    if (w === undefined) continue;
+    mixU32(w.id);
+    mixString(w.code);
+    mixString(w.name);
+    mixString(w.kind);
+    mixU32(w.width);
+    mixU32(w.height);
+    mixString(w.glyph);
+    mixU32(w.buildTicks);
+    mixNumberList(w.buildItemTypeIds);
+    mixU32(w.buildItemCount);
+    mixBool(w.requiresSoilOrMud);
+    mixBool(w.requiresSmoothedFloor);
+    mixBool(w.blocksMovement);
+    mixBool(w.isDoor);
+    mixString(w.labor);
+    mixU32(w.laborBit);
+  }
+
+  mixU32(raws.reactionsById.length);
+  for (let i = 1; i < raws.reactionsById.length; i++) {
+    const r = raws.reactionsById[i];
+    if (r === undefined) continue;
+    mixU32(r.id);
+    mixString(r.code);
+    mixString(r.name);
+    mixU32(r.workshopTypeId);
+    mixString(r.labor);
+    mixU32(r.laborBit);
+    mixU32(r.workTicks);
+    mixNumberList(r.inputItemTypeIds);
+    mixNumberList(r.inputCounts);
+    mixStringList(r.inputMaterialFilters);
+    mixNumberList(r.outputItemTypeIds);
+    mixNumberList(r.outputCounts);
+    mixStringList(r.outputMaterialCodes);
+    mixU32(r.growTicks);
+  }
+
+  return h.toString(16).padStart(16, "0");
+}

@@ -120,6 +120,7 @@ import {
   setTileGeometry,
   setTileLiquid,
   TileFlag,
+  TileMetaFlag,
   TileShape,
   type VoxelGrid,
 } from "./grid";
@@ -295,7 +296,7 @@ import {
   unitHasReachWeapon,
 } from "./tactics";
 
-export const SIM_SCHEMA_VERSION = 5;
+export const SIM_SCHEMA_VERSION = 6;
 export const HAUL_BATCH_SIZE = 10;
 export const WORK_ORDER_EVAL_INTERVAL = 20;
 export const THIRST_THRESHOLD = 400;
@@ -476,6 +477,13 @@ export interface JobStore {
   readonly extraInputs: Map<JobId, ItemId[]>;
 }
 
+export type TerrainConstructKind = "WALL" | "FLOOR" | "STAIR_UP" | "STAIR_DOWN" | "STAIR_UP_DOWN";
+
+export interface ConstructionPlan {
+  readonly kind: TerrainConstructKind;
+  readonly prioritySeal: boolean;
+}
+
 export interface WorldState {
   readonly schemaVersion: number;
   tick: number;
@@ -502,10 +510,13 @@ export interface WorldState {
   fortressRenown: number;
   readonly activeFluidChunks: Set<number>;
   readonly activeTempTiles: Set<TileIndex>;
+  readonly activeAquiferTiles: Set<TileIndex>;
   readonly fluidEndpoints: Map<TileIndex, FluidEndpoint>;
   surfaceFreezeActive: boolean;
   /** Deterministic sorted set of designated tile indices awaiting or undergoing mining/smoothing. */
   readonly designatedTiles: Set<TileIndex>;
+  /** Pending terrain construction designations (`WALL`, `FLOOR`, stairs). */
+  readonly constructions: Map<TileIndex, ConstructionPlan>;
   /** Transient reusable A* scratch buffer (not serialized or hashed). */
   readonly pathScratch: PathScratch;
   /** Convenience cached raw IDs. */
@@ -569,9 +580,11 @@ export type ReadonlyWorldState = {
   readonly fortressRenown: number;
   readonly activeFluidChunks: ReadonlySet<number>;
   readonly activeTempTiles: ReadonlySet<TileIndex>;
+  readonly activeAquiferTiles: ReadonlySet<TileIndex>;
   readonly fluidEndpoints: ReadonlyMap<TileIndex, FluidEndpoint>;
   readonly surfaceFreezeActive: boolean;
   readonly designatedTiles: ReadonlySet<TileIndex>;
+  readonly constructions: ReadonlyMap<TileIndex, ConstructionPlan>;
 };
 
 export type DebugEntityKind =
@@ -1285,6 +1298,9 @@ export function createWorld(options: {
       }
     }
   }
+  for (const chunk of grid.chunks) {
+    chunk.tileMeta.fill(TileMetaFlag.REVEALED);
+  }
   rebuildAllRegions(grid, regions);
 
   const initialUnitCap = 64;
@@ -1331,9 +1347,11 @@ export function createWorld(options: {
     fortressRenown: 0,
     activeFluidChunks: new Set<number>(),
     activeTempTiles: new Set<TileIndex>(),
+    activeAquiferTiles: new Set<TileIndex>(),
     fluidEndpoints: new Map<TileIndex, FluidEndpoint>(),
     surfaceFreezeActive: false,
     designatedTiles: new Set<TileIndex>(),
+    constructions: new Map<TileIndex, ConstructionPlan>(),
     pathScratch: createPathScratch(grid.tileCount),
     pickItemTypeId: requireItemTypeId(raws, "PICK"),
     dwarfCreatureTypeId: requireCreatureTypeId(raws, "DWARF"),

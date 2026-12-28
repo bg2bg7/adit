@@ -35,6 +35,7 @@ import {
   indexToY,
   indexToZ,
   isTileWalkable,
+  type StratumLayer,
   TileFlag,
   TileShape,
 } from "./grid";
@@ -100,9 +101,21 @@ export interface SiegeGroup {
   readonly lostContactTiles: TileIndex[];
 }
 
+export interface BreachObjective {
+  readonly id: number;
+  readonly tile: TileIndex;
+  readonly layer: StratumLayer;
+  readonly fortRegionId: RegionId;
+  readonly wildSeedTile: TileIndex;
+  squadId: SquadId | null;
+  active: boolean;
+}
+
 export interface TacticalState extends InfluenceGridState {
   nextSiegeId: number;
   readonly sieges: Map<number, SiegeGroup>;
+  nextBreachId: number;
+  readonly breachObjectives: Map<number, BreachObjective>;
   /** Transient alert cooldowns by relationId (not required for core parity, reset deterministically). */
 }
 
@@ -114,6 +127,8 @@ export function createTacticalState(): TacticalState {
     hazardMemoryByFaction: new Map<number, Map<TileIndex, number>>(),
     nextSiegeId: 1,
     sieges: new Map<number, SiegeGroup>(),
+    nextBreachId: 1,
+    breachObjectives: new Map<number, BreachObjective>(),
   };
 }
 

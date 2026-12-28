@@ -39,6 +39,38 @@ export const TileFlag = {
   BRIDGE_FLOOR: 1 << 7,
 } as const;
 
+/** Bit layout for dedicated `tileMeta: u8` chunk column (bits 0..7). */
+export const TileMetaFlag = {
+  REVEALED: 1 << 0,
+  PRIORITY_SEAL: 1 << 3,
+  FORT_OWNED: 1 << 7,
+} as const;
+
+/** 2-bit aquifer kind stored in `tileMeta` bits 1..2. */
+export const AquiferKind = {
+  NONE: 0,
+  LIGHT: 1,
+  HEAVY: 2,
+} as const;
+export type AquiferKind = (typeof AquiferKind)[keyof typeof AquiferKind];
+
+/** 3-bit stratum layer stored in `tileMeta` bits 4..6. */
+export const StratumLayer = {
+  SURFACE: 0,
+  AQUIFER: 1,
+  UPPER_CAVES: 2,
+  CAVERN_1: 3,
+  CAVERN_2: 4,
+  MAGMA_SEA: 5,
+  HELL: 6,
+} as const;
+export type StratumLayer = (typeof StratumLayer)[keyof typeof StratumLayer];
+
+const TILE_META_AQUIFER_SHIFT = 1;
+const TILE_META_AQUIFER_MASK = 0x03 << TILE_META_AQUIFER_SHIFT;
+const TILE_META_STRATUM_SHIFT = 4;
+const TILE_META_STRATUM_MASK = 0x07 << TILE_META_STRATUM_SHIFT;
+
 export const LiquidKind = {
   NONE: 0,
   WATER: 1,
@@ -69,6 +101,7 @@ export const CHUNK_COLUMN_SPECS = [
   { name: "designationFlags", dtype: "u8" },
   { name: "tileFlags", dtype: "u8" },
   { name: "spatterFlag", dtype: "u8" },
+  { name: "tileMeta", dtype: "u8" },
 ] as const satisfies readonly ColumnSpec[];
 
 export type ChunkColumns = ColumnsFromSpecs<typeof CHUNK_COLUMN_SPECS>;
@@ -240,6 +273,178 @@ export function getTileFlagsAt(grid: VoxelGrid, idx: TileIndex): number {
 export function setTileFlagsAt(grid: VoxelGrid, idx: TileIndex, flags: number): void {
   const { chunk, offset } = resolveByIndex(grid, idx);
   chunk.tileFlags[offset] = flags & 0xff;
+}
+
+export function getTileMeta(grid: VoxelGrid, x: number, y: number, z: number): number {
+  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
+  return getU8(chunk.tileMeta, offset);
+}
+
+export function getTileMetaAt(grid: VoxelGrid, idx: TileIndex): number {
+  const { chunk, offset } = resolveByIndex(grid, idx);
+  return getU8(chunk.tileMeta, offset);
+}
+
+export function setTileMetaAt(grid: VoxelGrid, idx: TileIndex, meta: number): void {
+  const { chunk, offset } = resolveByIndex(grid, idx);
+  chunk.tileMeta[offset] = meta & 0xff;
+}
+
+export function isTileRevealed(grid: VoxelGrid, x: number, y: number, z: number): boolean {
+  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
+  return (getU8(chunk.tileMeta, offset) & TileMetaFlag.REVEALED) !== 0;
+}
+
+export function isTileRevealedAt(grid: VoxelGrid, idx: TileIndex): boolean {
+  const { chunk, offset } = resolveByIndex(grid, idx);
+  return (getU8(chunk.tileMeta, offset) & TileMetaFlag.REVEALED) !== 0;
+}
+
+export function setTileRevealed(
+  grid: VoxelGrid,
+  x: number,
+  y: number,
+  z: number,
+  revealed: boolean,
+): void {
+  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
+  const cur = getU8(chunk.tileMeta, offset);
+  chunk.tileMeta[offset] = revealed ? cur | TileMetaFlag.REVEALED : cur & ~TileMetaFlag.REVEALED;
+}
+
+export function setTileRevealedAt(grid: VoxelGrid, idx: TileIndex, revealed: boolean): void {
+  const { chunk, offset } = resolveByIndex(grid, idx);
+  const cur = getU8(chunk.tileMeta, offset);
+  chunk.tileMeta[offset] = revealed ? cur | TileMetaFlag.REVEALED : cur & ~TileMetaFlag.REVEALED;
+}
+
+export function getTileAquifer(grid: VoxelGrid, x: number, y: number, z: number): AquiferKind {
+  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
+  return ((getU8(chunk.tileMeta, offset) & TILE_META_AQUIFER_MASK) >>>
+    TILE_META_AQUIFER_SHIFT) as AquiferKind;
+}
+
+export function getTileAquiferAt(grid: VoxelGrid, idx: TileIndex): AquiferKind {
+  const { chunk, offset } = resolveByIndex(grid, idx);
+  return ((getU8(chunk.tileMeta, offset) & TILE_META_AQUIFER_MASK) >>>
+    TILE_META_AQUIFER_SHIFT) as AquiferKind;
+}
+
+export function setTileAquifer(
+  grid: VoxelGrid,
+  x: number,
+  y: number,
+  z: number,
+  kind: AquiferKind,
+): void {
+  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
+  const cur = getU8(chunk.tileMeta, offset);
+  chunk.tileMeta[offset] =
+    (cur & ~TILE_META_AQUIFER_MASK) | ((kind & 0x03) << TILE_META_AQUIFER_SHIFT);
+}
+
+export function setTileAquiferAt(grid: VoxelGrid, idx: TileIndex, kind: AquiferKind): void {
+  const { chunk, offset } = resolveByIndex(grid, idx);
+  const cur = getU8(chunk.tileMeta, offset);
+  chunk.tileMeta[offset] =
+    (cur & ~TILE_META_AQUIFER_MASK) | ((kind & 0x03) << TILE_META_AQUIFER_SHIFT);
+}
+
+export function isTilePrioritySeal(grid: VoxelGrid, x: number, y: number, z: number): boolean {
+  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
+  return (getU8(chunk.tileMeta, offset) & TileMetaFlag.PRIORITY_SEAL) !== 0;
+}
+
+export function isTilePrioritySealAt(grid: VoxelGrid, idx: TileIndex): boolean {
+  const { chunk, offset } = resolveByIndex(grid, idx);
+  return (getU8(chunk.tileMeta, offset) & TileMetaFlag.PRIORITY_SEAL) !== 0;
+}
+
+export function setTilePrioritySeal(
+  grid: VoxelGrid,
+  x: number,
+  y: number,
+  z: number,
+  priority: boolean,
+): void {
+  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
+  const cur = getU8(chunk.tileMeta, offset);
+  chunk.tileMeta[offset] = priority
+    ? cur | TileMetaFlag.PRIORITY_SEAL
+    : cur & ~TileMetaFlag.PRIORITY_SEAL;
+}
+
+export function setTilePrioritySealAt(grid: VoxelGrid, idx: TileIndex, priority: boolean): void {
+  const { chunk, offset } = resolveByIndex(grid, idx);
+  const cur = getU8(chunk.tileMeta, offset);
+  chunk.tileMeta[offset] = priority
+    ? cur | TileMetaFlag.PRIORITY_SEAL
+    : cur & ~TileMetaFlag.PRIORITY_SEAL;
+}
+
+export function getTileStratumLayer(
+  grid: VoxelGrid,
+  x: number,
+  y: number,
+  z: number,
+): StratumLayer {
+  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
+  return ((getU8(chunk.tileMeta, offset) & TILE_META_STRATUM_MASK) >>>
+    TILE_META_STRATUM_SHIFT) as StratumLayer;
+}
+
+export function getTileStratumLayerAt(grid: VoxelGrid, idx: TileIndex): StratumLayer {
+  const { chunk, offset } = resolveByIndex(grid, idx);
+  return ((getU8(chunk.tileMeta, offset) & TILE_META_STRATUM_MASK) >>>
+    TILE_META_STRATUM_SHIFT) as StratumLayer;
+}
+
+export function setTileStratumLayer(
+  grid: VoxelGrid,
+  x: number,
+  y: number,
+  z: number,
+  layer: StratumLayer,
+): void {
+  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
+  const cur = getU8(chunk.tileMeta, offset);
+  chunk.tileMeta[offset] =
+    (cur & ~TILE_META_STRATUM_MASK) | ((layer & 0x07) << TILE_META_STRATUM_SHIFT);
+}
+
+export function setTileStratumLayerAt(grid: VoxelGrid, idx: TileIndex, layer: StratumLayer): void {
+  const { chunk, offset } = resolveByIndex(grid, idx);
+  const cur = getU8(chunk.tileMeta, offset);
+  chunk.tileMeta[offset] =
+    (cur & ~TILE_META_STRATUM_MASK) | ((layer & 0x07) << TILE_META_STRATUM_SHIFT);
+}
+
+export function isTileFortOwned(grid: VoxelGrid, x: number, y: number, z: number): boolean {
+  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
+  return (getU8(chunk.tileMeta, offset) & TileMetaFlag.FORT_OWNED) !== 0;
+}
+
+export function isTileFortOwnedAt(grid: VoxelGrid, idx: TileIndex): boolean {
+  const { chunk, offset } = resolveByIndex(grid, idx);
+  return (getU8(chunk.tileMeta, offset) & TileMetaFlag.FORT_OWNED) !== 0;
+}
+
+export function setTileFortOwned(
+  grid: VoxelGrid,
+  x: number,
+  y: number,
+  z: number,
+  owned: boolean,
+): void {
+  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
+  const cur = getU8(chunk.tileMeta, offset);
+  chunk.tileMeta[offset] = owned ? cur | TileMetaFlag.FORT_OWNED : cur & ~TileMetaFlag.FORT_OWNED;
+}
+
+export function setTileFortOwnedAt(grid: VoxelGrid, idx: TileIndex, owned: boolean): void {
+  const { chunk, offset } = resolveByIndex(grid, idx);
+  const cur = getU8(chunk.tileMeta, offset);
+  chunk.tileMeta[offset] = owned ? cur | TileMetaFlag.FORT_OWNED : cur & ~TileMetaFlag.FORT_OWNED;
 }
 
 export function getTileSpatter(grid: VoxelGrid, x: number, y: number, z: number): SpatterFlag {

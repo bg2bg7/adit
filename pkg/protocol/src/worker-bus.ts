@@ -113,7 +113,7 @@ export const CELL_STRIDE_U32 = 8;
 // 4: topItemTypeId | (topItemMatId << 16)
 // 5: topItemCount | (topItemReserved << 24)
 // 6: topUnitId | (creatureTypeId << 20) | (unitFaction << 28) | (unitStatus << 30)
-// 7: unitHpPct | (buildingFlags << 8) | (visibleZ << 16)
+// 7: unitHpPct | (buildingFlags << 8) | ((visibleZ & 0xff) << 16) | ((tileMeta & 0xff) << 24)
 
 export const SNAPSHOT_META_BYTES = 65536; // UTF-8 JSON UI metadata per slot (units, stocks, buildings, work orders, relations, squads, civ)
 
@@ -155,6 +155,7 @@ export interface SnapshotCellView {
   readonly topUnitFaction: number;
   readonly topUnitStatus: number;
   readonly topUnitHpPct: number;
+  readonly tileMeta: number;
 }
 
 export interface ZWatchConfig {
@@ -418,7 +419,12 @@ export function publishSnapshot(
             ((topUnit.faction & 0x3) << 28) |
             ((topUnit.status & 0x3) << 30)
           : 0;
-      cells[base + 7] = (hpPct & 0xff) | ((bFlags & 0xff) << 8) | ((visibleZ & 0xffff) << 16);
+      const tileMeta = view.getTileMeta(wx, wy, visibleZ);
+      cells[base + 7] =
+        (hpPct & 0xff) |
+        ((bFlags & 0xff) << 8) |
+        ((visibleZ & 0xff) << 16) |
+        ((tileMeta & 0xff) << 24);
     }
   }
 
@@ -676,6 +682,7 @@ export function decodeSnapshotCell(
     topUnitFaction: (w6 >>> 28) & 0x3,
     topUnitStatus: (w6 >>> 30) & 0x3,
     topUnitHpPct: w7 & 0xff,
-    visibleZ: (w7 >>> 16) & 0xffff,
+    visibleZ: (w7 >>> 16) & 0xff,
+    tileMeta: (w7 >>> 24) & 0xff,
   };
 }

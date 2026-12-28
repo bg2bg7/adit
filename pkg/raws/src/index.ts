@@ -56,6 +56,7 @@ export {
   ALL_LABOR_TAGS,
   type CreatureTypeDef,
   compileRawRegistry,
+  computeRawsHash,
   createStarterRawRegistry,
   getCreatureTypeDef,
   getItemTypeDef,
