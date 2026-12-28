@@ -1,15 +1,18 @@
-import { asBuildingId, createStarterRawRegistry } from "@adit/raws";
+import { asBuildingId, createStarterRawRegistry, requireMaterialId } from "@adit/raws";
 import {
+  applyTileGeometryAndUpdateRegions,
   auditWorldInvariants,
   DesignationFlag,
   generateEmbarkWorld,
+  LiquidKind,
   type SimCommand,
   stepWorld,
+  TileShape,
   ZoneRole,
 } from "@adit/sim-core";
 
 const TICKS = 500;
-const BUDGET_MS_PER_TICK = 4.0;
+const BUDGET_MS_PER_TICK = 4.5;
 
 const raws = createStarterRawRegistry();
 const world = generateEmbarkWorld({
@@ -26,8 +29,60 @@ const surfaceZ = Math.max(8, Math.min(60, Math.floor(64 * 0.72)));
 const cx = 32;
 const cy = Math.floor(64 * 0.62);
 
-// Seed ~150 active mining/hauling/crafting jobs on the 64x64x64 embark.
+// Carve one flowing underground river channel crossing all 4 X-chunks at riverZ = 8.
+const riverZ = 8;
+const limestoneMat = requireMaterialId(raws, "LIMESTONE");
+const riverTiles: {
+  x: number;
+  y: number;
+  z: number;
+  shape: TileShape;
+  materialId: typeof limestoneMat;
+  naturalFlag: boolean;
+}[] = [];
+for (let y = 20; y <= 21; y++) {
+  for (let x = 0; x < 64; x++) {
+    riverTiles.push({
+      x,
+      y,
+      z: riverZ,
+      shape: TileShape.FLOOR,
+      materialId: limestoneMat,
+      naturalFlag: true,
+    });
+  }
+}
+applyTileGeometryAndUpdateRegions(world, riverTiles);
+
+// Seed ~150 active mining/hauling/crafting jobs on the 64x64x64 embark + active underground river.
 const setupCmds: SimCommand[] = [];
+for (let y = 20; y <= 21; y++) {
+  for (let x = 0; x < 63; x++) {
+    setupCmds.push({
+      kind: "SpawnLiquid",
+      x,
+      y,
+      z: riverZ,
+      depth: 5,
+      liquidKind: LiquidKind.WATER,
+    });
+  }
+  setupCmds.push({
+    kind: "ConfigureFluidEndpoint",
+    x: 0,
+    y,
+    z: riverZ,
+    mode: "SOURCE",
+    liquidKind: LiquidKind.WATER,
+  });
+  setupCmds.push({
+    kind: "ConfigureFluidEndpoint",
+    x: 63,
+    y,
+    z: riverZ,
+    mode: "DRAIN",
+  });
+}
 // Extra picks & materials for 45 dwarves.
 for (let i = 0; i < 20; i++) {
   setupCmds.push({

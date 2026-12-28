@@ -2173,8 +2173,8 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
     }
 
     case "SetSurfaceFreeze": {
-      world.surfaceFreezeActive = cmd.active;
-      if (cmd.active) {
+      if (world.surfaceFreezeActive !== cmd.active) {
+        world.surfaceFreezeActive = cmd.active;
         for (let z = 0; z < world.grid.depth; z++) {
           for (let y = 0; y < world.grid.height; y++) {
             for (let x = 0; x < world.grid.width; x++) {

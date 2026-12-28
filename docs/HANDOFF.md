@@ -6,41 +6,44 @@
 
 ## Current Status
 
-- **Active Phase:** `Phase 3 (docs/PHASE_3_ENGINEERING_WAR.md)` — Ready to start
-- **Last Completed Milestone:** Phase 2A + 2B complete (`docs/PHASE_2_FORT_AND_UI.md` — all Hard Exit Gates passing)
-- **Branch / Commit:** `main` (Phase 2A + 2B committed)
+- **Active Phase:** `Phase 4 (docs/PHASE_4_SOCIETY_ECONOMY.md)` — Ready to start
+- **Last Completed Milestone:** Phase 3 complete (`docs/PHASE_3_ENGINEERING_WAR.md` — all 4 Hard Exit Gates passing)
+- **Branch / Commit:** `main` (Phase 3 merged from `phase-3/engineering-war`)
 
 ## Passing Checks & Exit Gates
 
 - [x] `bun run typecheck` (strict-plus TS 5.9.x across all 6 workspaces + `scripts/`)
-- [x] `bun run lint` (Biome 2.6.x, zero errors/warnings/infos across 82 files)
-- [x] `bun test` (30 tests / 11 files, 1,066 assertions: AST boundaries + negative injections, raws parity, 250-mutation 3D BFS oracle, 150-topology room flood-fill oracle, embark generator + aquifer, Phase 2A fortress loop, 1,000-tick replay & save/reload parity, plugins + Unix socket IPC + `adit-ctl`, client-sdl PNG/atlas/compositor/UI/Therapist/mouse, 3-thread worker Zstd autosave stutter & parity)
-- [x] `bun run bench:fort` (`64x64x64`, 45 dwarves, 500 ticks: **0.881 ms/tick avg**, p95 **1.274 ms/tick**, budget < 4.0 ms/tick)
+- [x] `bun run lint` (Biome 2.6.x, zero errors/warnings/infos across 89 files)
+- [x] `bun test` (41 tests / 14 files, 1,423 assertions: all Phase 1–2 suites + Phase 3 Gate 1 `fluids-mechanisms`, Gate 2 `bridges-oracle`, Gate 3 `combat-hospital` incl. 400-tick replay & tick-200 save/reload parity)
+- [x] `bun run bench:fort` (`64x64x64`, 45 dwarves + flowing underground river across 4 chunks, 500 ticks: **1.071 ms/tick avg**, p95 **1.464 ms/tick**, budget < 4.5 ms/tick)
 
 ## Guardrails & Architectural Seams Established
 
 - **6-Package DAG (unchanged from `00_CONTRACT.md`):** `@adit/raws` -> `@adit/{sim-core,civ-core}` -> `@adit/protocol` (`import type` only, hides `WorldState`) -> `@adit/{plugins-std,client-sdl}`.
-- **Phase 2 Raws:** 5 TOML files (`materials`, `items`, `creatures`, `workshops`, `reactions`) byte-synced with `pkg/raws/src/starter.ts`. 9 labors with bitmasks & indices, workshops/farms/furniture, and `GOBLIN_RAIDER`.
-- **Phase 2A `sim-core` (`SIM_SCHEMA_VERSION = 2`):** `StockpileStore`, `ZoneStore` (overlapping + bounded 4-connected `floodFillRoom`), unified `BuildingStore` (`buildingplan` auto-suspend/unsuspend), `WorkOrderStore` (`workflow` stock conditions), split-on-pickup/merge-on-drop hauling, hybrid labor + specialist lock, needs preemption, melee raids, generation-stamped flat TypedArray `PathScratch` A*, deterministic `generateEmbarkWorld`.
-- **Native DFHack Bus & Plugins:** Expanded `ReadonlyWorldView` + exhaustive `validateCommand`, NDJSON Unix socket JSON-RPC (`pkg/protocol/src/ipc.ts` + `scripts/adit-ctl.ts`), lock-free SPSC `CommandRingBuffer` + `DoubleBufferedSnapshot` (`pkg/protocol/src/worker-bus.ts`), `quickfort` / `autolabor` / `prospect` in `@adit/plugins-std`.
-- **Milestone 2B `client-sdl` & Workers:** Pure-TS RGBA PNG codec + clean-room `18x18` CP437 & `9x18` UI atlases in `data/assets/`, external tileset loader (`F5` hot-reload), 5-layer `FrameInstanceBuilder` (15-z depth dim, `1px` cliff contours, `N/7` fluids, `2x2` pips, ghosts, `20x20` Z-Watch PiP), `FilterableList`, 0.47 verbs, `Tab` Therapist matrix, mouse mapping, lazy `libSDL3.so.0` FFI in `pkg/client-sdl/src/ffi.ts` + `HeadlessRenderBackend`, and 3-thread `scripts/workers/{fortress,persistence}-worker.ts` with Zstd `"ADIZ"` saves + `scripts/adit.ts`.
+- **Phase 3 Raws & Labors:** 5 TOML files byte-synced with `pkg/raws/src/starter.ts`. 12 labors (added `MECHANICS`, `MEDICAL`, `METALCRAFT`), `SquadId`, `inputMaterialFilters` on `ReactionDef`, Tier-2 Steel (`BURN_CHARCOAL`, `MAKE_COKE`, `SMELT_IRON`, `MAKE_PIG_IRON`, `MAKE_STEEL`, `FORGE_*`), Soap (`MAKE_ASH`, `MAKE_LYE`, `MAKE_SOAP`), Glass (`MAKE_GREEN_GLASS_*`, `MAKE_CLEAR_GLASS_*`), triggers/barriers/traps/pump, and hospital furniture/supplies.
+- **Phase 3 `sim-core` (`SIM_SCHEMA_VERSION = 3`, `ADIT_WORLD_V3`):**
+  - **Fluids & Temp (`fluids.ts`, `grid.ts`):** `LiquidKind` (`WATER=1`, `MAGMA=2`), sparse `ActiveChunkSet` (0–7 equalization, magma odd-tick viscosity, bounded-64 U-bend water pressure, depth-1 evaporation, 6-neighbor obsidian casting, `SCREW_PUMP` multi-z lifting, `SOURCE`/`DRAIN` endpoints), event-driven `ActiveTempSet` (`TEMP_FREEZE=900..TEMP_MAGMA=2500`, flammable item burning, `SetSurfaceFreeze` wake on freeze/unfreeze).
+  - **Mechanisms & Barriers (`tables/links.ts`, `buildings.ts`, `regions.ts`):** `LinkTable` (`TriggerId -> TargetId[]`, `MECHANICAL_DELAY_TICKS = 3`), `LEVER` pull job, `PRESSURE_PLATE` (unit weight / fluid depth / hostile-only), `WEAPON_TRAP` & `CAGE_TRAP`, `DRAWBRIDGE` (`activeState=0` lowered `BRIDGE_FLOOR`, `1` raised `BLOCKS_SIGHT`), `FLOODGATE` (`0` closed), `VERTICAL_BARS` (move-only), `DOOR_BUILDING` (`1` locked), `FLOOR_HATCH` (blocks downward drain).
+  - **Combat, Squads & Hospitals (`combat.ts`, `stores/squads.ts`, `zones.ts`, `sim.ts`):** 4-zone armored combat (`HEAD/TORSO/ARMS/LEGS`, `WoundFlag`, `ItemQuality`, blood spatter), `SquadStore` (`OFF_DUTY/TRAIN/STATION/KILL`, uniform equip via `ReservationTable`), `ZoneRole.HOSPITAL` (`4`) & `BARRACKS` (`5`), rescue/diagnose/suture/set/wash/care-needs medical loop with clean recovery and zero dangling reservations.
+  - **Persistence & Protocol:** TLV sections `FLUIDS_AND_TEMP=16`, `LINKS=17`, `SQUADS=18`; `jobs.extraInputs`; `protocol` validates all 11 new commands & 23 debug kinds; `worker-bus` packs `liquidDepth`/`liquidKind` nibbles into word 1 & Z-Watch; `client-sdl` renders magma vs water `N/7` fill, Hospital/Barracks zone tints, and `QUERY` `p`/`l` verbs.
 
 ## Intentional Contract Amendments (If Any)
 
 - None.
 
-## Next Concrete Tasks (Start Here Next Session — Phase 3)
+## Next Concrete Tasks (Start Here Next Session — Phase 4)
 
-1. Read `AGENTS.md`, `docs/00_CONTRACT.md`, `docs/HANDOFF.md`, and `docs/PHASE_3_ENGINEERING_WAR.md` only.
-2. Add bounded-radius cellular automata water/magma + pressure solver, bridges/floodgates/levers, and mechanics/traps.
-3. Upgrade basic melee raid to 4-zone armored combat, squads, training/patrol orders, and tactical wounds/spatter.
-4. Keep `bun run bench:fort` < 4.0 ms/tick and preserve full TLV save/reload + replay hash parity.
+1. Read `AGENTS.md`, `docs/00_CONTRACT.md`, `docs/HANDOFF.md`, and `docs/PHASE_4_SOCIETY_ECONOMY.md` only.
+2. Implement Phase 4 features strictly within the existing DAG and `Command`/`TickEvent` protocol seam.
+3. Preserve `SIM_SCHEMA_VERSION` TLV save/reload + deterministic replay parity and `bun run bench:fort` budget.
 
 ## Known Pitfalls / Open Notes
 
-- Keep `typescript` pinned to `^5.9.3` (TS 7.x native binary lacks the JS AST API used by `tests/boundaries.test.ts`).
+- `MECHANISM`, `SWORD`, `CAGE`, and armor have `maxStack = 1`; spawn them one call per item in tests.
+- `DRAWBRIDGE` uses `activeState=0` (lowered/`BRIDGE_FLOOR`) and `1` (raised/`BLOCKS_SIGHT`); `FLOODGATE`/`VERTICAL_BARS` use `0` (closed) and `1` (open); `DOOR_BUILDING` uses `0` (unlocked) and `1` (locked).
+- Keep `typescript` pinned to `^5.9.3` (TS 7.x lacks the JS AST API used by `tests/boundaries.test.ts`).
 - `biome.json` sets `complexity.useLiteralKeys: "off"` because `tsconfig.base.json` enables `noPropertyAccessFromIndexSignature: true`.
-- `pkg/client-sdl/src/ffi.ts` is the sole allowlisted path for `as unknown as` casts (`bun:ffi` SDL3 bindings). `libSDL3.so.0` is not in Ubuntu 24.04 apt, so VM tests use `HeadlessRenderBackend`.
+- `pkg/client-sdl/src/ffi.ts` is the sole allowlisted path for `as unknown as` casts (`bun:ffi` SDL3 bindings).
 - In `deserializeWorld`, copy slices into aligned `Uint8Array` buffers before creating `Uint32Array` views (Bun Zstd decompress can return unaligned `byteOffset`).
 - `.agents/scripts/stop-verify.sh` runs `bun run check` on every normal turn stop (`NO_TOOL_CALL`).
 - Do not copy external DF tileset PNGs or Bay12 raw files into the repo; keep defaults clean-room.
