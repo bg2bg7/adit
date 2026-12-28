@@ -62,7 +62,12 @@ import { BuildingStatus, getBuildingAtTile } from "./stores/buildings";
 import type { SquadEntry, SquadRole } from "./stores/squads";
 import { isStockpileAlive, itemMatchesStockpile } from "./stores/stockpiles";
 import { isZoneAlive, ZoneRole } from "./stores/zones";
-import { getItemLocationKind, getItemLocationTarget, LocationKind } from "./tables/placement";
+import {
+  getItemLocationKind,
+  getItemLocationTarget,
+  LocationKind,
+  removeFreeItemFromIndex,
+} from "./tables/placement";
 import { getBuddyUnitId, getRelationsForActor, type RelationEntry } from "./tables/relations";
 import { isResourceReserved, ResourceKind, reserveResource } from "./tables/reservation";
 
@@ -1151,6 +1156,8 @@ export function tryAssignRelationJob(
         world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
         continue;
       }
+      const debrisTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, debris));
+      removeFreeItemFromIndex(world.placement, debris, debrisTypeId, unitRegion);
       const jc = world.jobs.columns;
       jc.kind[jobId] = JobKind.SUPPLY_FEED;
       jc.step[jobId] = JobStep.FETCH_ITEM;
@@ -1382,7 +1389,7 @@ function findSapperBreachTarget(
       const bt = coordsToIndex(world.grid, bx, by, bz);
       if ((getTileFlags(world.grid, bx, by, bz) & TileFlag.BARRIER_BLOCKS_MOVE) === 0) continue;
       const d = Math.abs(bx - hx) + Math.abs(by - hy);
-      if (d > 14) continue;
+      if (d > 24) continue;
       for (const [dx, dy] of [
         [-1, 0],
         [1, 0],
@@ -1408,8 +1415,8 @@ function findSapperBreachTarget(
 
   // 2. Find soft natural wall (SOIL/CLAY/SEDIMENTARY preferred, else any non-obsidian wall) bordering another walkable tile.
   let bestWall: { wallTile: TileIndex; standTile: TileIndex; score: number } | null = null;
-  for (let dy = -12; dy <= 12; dy++) {
-    for (let dx = -12; dx <= 12; dx++) {
+  for (let dy = -20; dy <= 20; dy++) {
+    for (let dx = -20; dx <= 20; dx++) {
       const wx = hx + dx;
       const wy = hy + dy;
       if (wx <= 0 || wy <= 0 || wx >= world.grid.width - 1 || wy >= world.grid.height - 1) continue;
@@ -1479,15 +1486,12 @@ export function tryAssignHostileTacticalJob(
   const siege = findSiegeForUnit(world, hId);
   const hazardCost = (t: TileIndex): number => {
     const hz = getFactionHazardAt(world.tactical, UnitFaction.HOSTILE, t);
-    return hz > 0 ? hz * 100 : 0;
+    return hz > 0 ? hz * 1000 : 0;
   };
 
   if (siege !== undefined) {
     // Phase 4: Cohesive Retreat to map edge.
     if (siege.phase === "COHESIVE_RETREAT") {
-      if (manhattan3DLocal(world, hTile, siege.retreatTile) <= 1) {
-        return false; // handled in stepSiegeControllers/stepActiveUnits exit
-      }
       const retreatPath = findPath3D(
         world.grid,
         world.regions,
@@ -1495,7 +1499,7 @@ export function tryAssignHostileTacticalJob(
         siege.retreatTile,
         world.pathScratch,
         4096,
-        (t) => getCitizenThreatAt(world.tactical, world.grid, t) * 40 + hazardCost(t),
+        (t) => getCitizenThreatAt(world.tactical, world.grid, t) * 400 + hazardCost(t),
       );
       if (retreatPath !== null) {
         const jobId = cb.allocateJob(world);

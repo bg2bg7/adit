@@ -237,4 +237,76 @@ describe("@adit/client-sdl clean-room atlases, compositor, UI, and backend", () 
     );
     expect(dragEnd.commands[0]?.kind).toBe("DesignateBox");
   });
+
+  test("RELATIONS modal ('r') emits AddRelation/RemoveRelation and LOOK ('k') renders tether highlights", () => {
+    const raws = createStarterRawRegistry();
+    const h = loadDiorama({
+      raws,
+      layers: [["########", "#......#", "#......#", "#......#", "########"]],
+    });
+    h.dispatch({ kind: "SpawnDebugEntity", entityKind: "DWARF", x: 1, y: 1, z: 0 });
+    h.dispatch({ kind: "SpawnDebugEntity", entityKind: "DWARF", x: 5, y: 1, z: 0 });
+    h.runTicks(1);
+
+    const view0 = createReadonlyWorldView(h.world);
+    const units0 = view0.listUnits();
+    const actor = units0[0];
+    const target = units0[1];
+    expect(actor).toBeDefined();
+    expect(target).toBeDefined();
+    if (actor === undefined || target === undefined) return;
+
+    h.dispatch({
+      kind: "AddRelation",
+      relationKind: "ESCORT",
+      actorUnitId: actor.id,
+      target: { kind: "UNIT", unitId: target.id },
+      leashTiles: 3,
+    });
+    h.runTicks(1);
+
+    const snapBuf = createDoubleBufferedSnapshot(8, 5);
+    publishSnapshot(snapBuf, createReadonlyWorldView(h.world), {
+      camX: 0,
+      camY: 0,
+      camZ: 0,
+      paused: false,
+    });
+    const frame = readSnapshot(snapBuf);
+    expect(frame.meta.relations.length).toBeGreaterThanOrEqual(1);
+
+    const ui = createClientUiState(0);
+    const actorSnap = frame.meta.units.find((u) => u.id === actor.id);
+    expect(actorSnap).toBeDefined();
+    ui.cursorX = actorSnap?.x ?? 1;
+    ui.cursorY = actorSnap?.y ?? 1;
+    const tileset = createTilesetManager(ASSETS_DIR).current;
+
+    const normalGeom = buildFrameGeometry(frame, ui, tileset, raws);
+    // Enter LOOK mode over the escort unit -> Layer 5 overlays increase from tether highlight quads.
+    handleKeyInput(ui, { key: "k" }, frame, raws);
+    expect(ui.mode).toBe("LOOK");
+    const lookGeom = buildFrameGeometry(frame, ui, tileset, raws);
+    expect(lookGeom.layerCounts.overlays).toBeGreaterThan(normalGeom.layerCounts.overlays);
+
+    // Return to NORMAL and open RELATIONS modal with 'r'.
+    handleKeyInput(ui, { key: "Escape" }, frame, raws);
+    expect(ui.mode).toBe("NORMAL");
+    handleKeyInput(ui, { key: "r" }, frame, raws);
+    expect(ui.mode).toBe("RELATIONS");
+
+    // Cycle relation kind with 'l', emit AddRelation with 'a', RemoveRelation with 'x', Esc back.
+    const prevKindIdx = ui.relationKindIndex;
+    handleKeyInput(ui, { key: "l" }, frame, raws);
+    expect(ui.relationKindIndex).not.toBe(prevKindIdx);
+
+    const addRes = handleKeyInput(ui, { key: "a" }, frame, raws);
+    expect(addRes.commands[0]?.kind).toBe("AddRelation");
+
+    const remRes = handleKeyInput(ui, { key: "x" }, frame, raws);
+    expect(remRes.commands[0]?.kind).toBe("RemoveRelation");
+
+    handleKeyInput(ui, { key: "Escape" }, frame, raws);
+    expect(ui.mode).toBe("NORMAL");
+  });
 });

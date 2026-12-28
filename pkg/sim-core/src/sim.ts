@@ -2846,7 +2846,16 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
     }
 
     case "SpawnRaid": {
-      spawnRaidOnEdge(world, Math.max(1, cmd.count | 0), cmd.edge ?? "NORTH", cmd.z);
+      const opts: SpawnRaidOptions = {
+        ...(cmd.objective !== undefined ? { objective: cmd.objective } : {}),
+        ...(cmd.sapperCount !== undefined ? { sapperCount: cmd.sapperCount } : {}),
+        ...(cmd.weaponTier !== undefined ? { weaponTier: cmd.weaponTier } : {}),
+        ...(cmd.armorCoveragePct !== undefined ? { armorCoveragePct: cmd.armorCoveragePct } : {}),
+        ...(cmd.supplyIntegrityPct !== undefined
+          ? { supplyIntegrityPct: cmd.supplyIntegrityPct }
+          : {}),
+      };
+      spawnRaidOnEdge(world, Math.max(1, cmd.count | 0), cmd.edge ?? "NORTH", cmd.z, opts);
       break;
     }
 
@@ -5019,8 +5028,10 @@ function tryAssignCombatForUnit(
   const uc = world.units.columns;
   const sqId = getU16(uc.squadId, unitId) as SquadId;
   const squad = sqId !== NO_SQUAD ? world.squads.entries.get(sqId) : undefined;
-  const isSquadKill = Boolean(squad?.alive && squad.schedule === "KILL");
-  const score = isSquadKill ? 2000 : canUnitTakeLabor(world, unitId, LABOR_BIT_COMBAT);
+  const isSquadActive = Boolean(
+    squad?.alive && (squad.schedule === "KILL" || squad.schedule === "STATION"),
+  );
+  const score = isSquadActive ? 2000 : canUnitTakeLabor(world, unitId, LABOR_BIT_COMBAT);
   if (score < 0) return false;
 
   const hasRanged = unitHasRangedWeapon(world, unitId);
@@ -5042,7 +5053,7 @@ function tryAssignCombatForUnit(
       return true;
     }
     if (cheb <= 1 && dz === 0) return true;
-    if (!isSquadKill || squad === undefined) {
+    if (!isSquadActive || squad === undefined) {
       return score >= 1000 || manhattan3D(world.grid, unitTile, hTile) <= 8;
     }
     if (squad.leash === "HOLD_LINE") {
@@ -5057,14 +5068,17 @@ function tryAssignCombatForUnit(
   let targetHostile: UnitId = NO_UNIT;
   // Prefer squad focus-fire target if within engagement envelope.
   if (
-    isSquadKill &&
+    isSquadActive &&
     squad !== undefined &&
     squad.focusTargetId !== NO_UNIT &&
     getU8(uc.alive, squad.focusTargetId) === 1 &&
     getU8(uc.faction, squad.focusTargetId) === UnitFaction.HOSTILE
   ) {
     const fTile = asTileIndex(getU32(uc.tileIndex, squad.focusTargetId));
-    if (getTileRegion(world.regions, fTile) === unitRegion && inEngagementEnvelope(fTile)) {
+    if (
+      (hasRanged || getTileRegion(world.regions, fTile) === unitRegion) &&
+      inEngagementEnvelope(fTile)
+    ) {
       targetHostile = squad.focusTargetId;
     }
   }
@@ -5073,7 +5087,7 @@ function tryAssignCombatForUnit(
     let bestDist = 0x7fffffff;
     for (const hId of hostiles) {
       const hTile = asTileIndex(getU32(uc.tileIndex, hId));
-      if (getTileRegion(world.regions, hTile) !== unitRegion) continue;
+      if (!hasRanged && getTileRegion(world.regions, hTile) !== unitRegion) continue;
       if (!inEngagementEnvelope(hTile)) continue;
       const d = manhattan3D(world.grid, unitTile, hTile);
       if (d < bestDist) {
@@ -6510,13 +6524,13 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
         hasLineOfSight(world.grid, mx, my, mz, tx, ty, tz);
 
       // Leash check for squads: HOLD_LINE never chases off its slot; DEFEND_ZONE stays within radius.
-      const isHoldLine = squad?.alive && squad.leash === "HOLD_LINE" && squad.schedule === "KILL";
+      const isSquadActive = Boolean(
+        squad?.alive && (squad.schedule === "KILL" || squad.schedule === "STATION"),
+      );
+      const isHoldLine = isSquadActive && squad?.leash === "HOLD_LINE";
       const isDefendZone =
-        squad?.alive &&
-        squad.leash === "DEFEND_ZONE" &&
-        squad.schedule === "KILL" &&
-        squad.stationTile !== null;
-      const isSkirmish = squad?.alive && squad.leash === "SKIRMISH" && squad.schedule === "KILL";
+        isSquadActive && squad?.leash === "DEFEND_ZONE" && squad.stationTile !== null;
+      const isSkirmish = isSquadActive && squad?.leash === "SKIRMISH";
 
       if (inRangedRange && (!inMeleeRange || isSkirmish)) {
         if (getU16(uc.attackCooldown, unitId) === 0) {
@@ -6635,7 +6649,7 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
             world.pathScratch,
             4096,
             hasHazard
-              ? (ti) => getFactionHazardAt(world.tactical, UnitFaction.HOSTILE, ti) * 100
+              ? (ti) => getFactionHazardAt(world.tactical, UnitFaction.HOSTILE, ti) * 1000
               : undefined,
           );
           if (repath === null) {
