@@ -1,4 +1,5 @@
 export { type DioramaHarness, type DioramaSpec, loadDiorama } from "./diorama";
+export { type EmbarkOptions, generateEmbarkWorld } from "./embark";
 export {
   CHUNK_COLUMN_SPECS,
   CHUNK_SIZE,
@@ -12,11 +13,13 @@ export {
   getTileFlags,
   getTileFlagsAt,
   getTileLiquid,
+  getTileLiquidAt,
   getTileMaterial,
   getTileMaterialAt,
   getTileShape,
   getTileShapeAt,
   getTileSpatter,
+  getTileSpatterAt,
   hasStairDown,
   hasStairUp,
   inBounds,
@@ -30,11 +33,18 @@ export {
   setTileDesignationAt,
   setTileFlagsAt,
   setTileGeometry,
+  setTileLiquid,
+  setTileSpatter,
   TileFlag,
   TileShape,
   type VoxelGrid,
 } from "./grid";
-export { findMiningWorkTiles, findPath3D } from "./pathfinding";
+export {
+  createPathScratch,
+  findMiningWorkTiles,
+  findPath3D,
+  type PathScratch,
+} from "./pathfinding";
 export { deserializeWorld, hashWorld, serializeWorld } from "./persistence";
 export { clonePrngFromWords, createPrng, nextInt, nextU32, nextU64, type PrngState } from "./prng";
 export {
@@ -50,26 +60,37 @@ export {
 export {
   applyTileGeometryAndUpdateRegions,
   auditWorldInvariants,
+  consumeItem,
   createWorld,
+  type DebugEntityKind,
+  FATIGUE_THRESHOLD,
   getUnitTile,
+  HAUL_BATCH_SIZE,
+  HUNGER_THRESHOLD,
   ITEM_COLUMN_SPECS,
   type ItemStore,
   isItemAlive,
   isUnitAlive,
   JOB_COLUMN_SPECS,
+  JobKind,
   JobStatus,
   JobStep,
   type JobStore,
+  mergeOrPlaceItemOnTile,
   type ReadonlyWorldState,
   SIM_SCHEMA_VERSION,
   type SimCommand,
   type SimEvent,
   spawnOrMergeItemOnTile,
   spawnUnit,
+  splitItemStack,
   stepWorld,
+  THIRST_THRESHOLD,
   UNIT_COLUMN_SPECS,
+  UnitFaction,
   UnitStatus,
   type UnitStore,
+  WORK_ORDER_EVAL_INTERVAL,
   type WorldState,
 } from "./sim";
 export { getI32, getU8, getU16, getU32 } from "./soa/access";
@@ -82,6 +103,39 @@ export {
   growColumnArray,
   growColumnsFromSpecs,
 } from "./soa/schema";
+export {
+  BUILDING_COLUMN_SPECS,
+  BuildingStatus,
+  type BuildingStore,
+  getBuildingAtTile,
+  getBuildingCenterTile,
+  isBuildingAlive,
+  isDoorBuildingTile,
+  type WorkshopReactionTask,
+} from "./stores/buildings";
+export {
+  getStockpileAtTile,
+  isStockpileAlive,
+  itemMatchesStockpile,
+  STOCKPILE_COLUMN_SPECS,
+  type StockpileFilter,
+  type StockpilePresetCode,
+  type StockpileStore,
+} from "./stores/stockpiles";
+export type {
+  WorkOrderCondition,
+  WorkOrderConditionOp,
+  WorkOrderEntry,
+  WorkOrderStore,
+} from "./stores/workorders";
+export {
+  computeReferenceFloodFillRoom,
+  floodFillRoom,
+  isZoneAlive,
+  ZONE_COLUMN_SPECS,
+  ZoneRole,
+  type ZoneStore,
+} from "./stores/zones";
 export {
   findFirstFreeItemInRegion,
   getFreeItemsInRegion,

@@ -24,6 +24,7 @@ export const DesignationFlag = {
   STAIR_DOWN: 4,
   STAIR_UP_DOWN: 5,
   RAMP: 6,
+  SMOOTH: 7,
 } as const;
 export type DesignationFlag = (typeof DesignationFlag)[keyof typeof DesignationFlag];
 
@@ -224,6 +225,44 @@ export function setTileFlagsAt(grid: VoxelGrid, idx: TileIndex, flags: number): 
 export function getTileSpatter(grid: VoxelGrid, x: number, y: number, z: number): SpatterFlag {
   const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
   return getU8(chunk.spatterFlag, offset) as SpatterFlag;
+}
+
+export function getTileSpatterAt(grid: VoxelGrid, idx: TileIndex): SpatterFlag {
+  const { chunk, offset } = resolveByIndex(grid, idx);
+  return getU8(chunk.spatterFlag, offset) as SpatterFlag;
+}
+
+export function setTileSpatter(
+  grid: VoxelGrid,
+  x: number,
+  y: number,
+  z: number,
+  spatter: SpatterFlag,
+): void {
+  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
+  chunk.spatterFlag[offset] = spatter;
+}
+
+export function setTileLiquid(
+  grid: VoxelGrid,
+  x: number,
+  y: number,
+  z: number,
+  depth: number,
+): void {
+  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
+  const shape = getU8(chunk.tileShape, offset) as TileShape;
+  if (shape === TileShape.SOLID_WALL) {
+    chunk.liquidDepth[offset] = 0;
+    return;
+  }
+  const clamped = Math.max(0, Math.min(7, depth | 0));
+  chunk.liquidDepth[offset] = clamped;
+}
+
+export function getTileLiquidAt(grid: VoxelGrid, idx: TileIndex): number {
+  const { chunk, offset } = resolveByIndex(grid, idx);
+  return getU8(chunk.liquidDepth, offset);
 }
 
 export function isWalkableShape(shape: TileShape): boolean {

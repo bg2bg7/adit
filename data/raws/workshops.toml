@@ -1,0 +1,143 @@
+[[workshop]]
+id = "CARPENTER"
+name = "Carpenter's Workshop"
+kind = "WORKSHOP"
+width = 3
+height = 3
+glyph = "C"
+buildTicks = 12
+buildItemCodes = ["LOG", "BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CARPENTRY"
+
+[[workshop]]
+id = "MASON"
+name = "Mason's Workshop"
+kind = "WORKSHOP"
+width = 3
+height = 3
+glyph = "M"
+buildTicks = 12
+buildItemCodes = ["BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "MASONRY"
+
+[[workshop]]
+id = "STILL"
+name = "Still"
+kind = "WORKSHOP"
+width = 3
+height = 3
+glyph = "S"
+buildTicks = 12
+buildItemCodes = ["LOG", "BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "BREWING"
+
+[[workshop]]
+id = "KITCHEN"
+name = "Kitchen"
+kind = "WORKSHOP"
+width = 3
+height = 3
+glyph = "K"
+buildTicks = 12
+buildItemCodes = ["BOULDER", "LOG"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "COOKING"
+
+[[workshop]]
+id = "FARM_PLOT"
+name = "Farm Plot"
+kind = "FARM_PLOT"
+width = 1
+height = 1
+glyph = "="
+buildTicks = 8
+buildItemCodes = []
+buildItemCount = 0
+requiresSoilOrMud = true
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "FARMING"
+
+[[workshop]]
+id = "BED_BUILDING"
+name = "Bed"
+kind = "FURNITURE"
+width = 1
+height = 1
+glyph = "b"
+buildTicks = 6
+buildItemCodes = ["BED"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "TABLE_BUILDING"
+name = "Table"
+kind = "FURNITURE"
+width = 1
+height = 1
+glyph = "T"
+buildTicks = 6
+buildItemCodes = ["TABLE"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "CHAIR_BUILDING"
+name = "Chair"
+kind = "FURNITURE"
+width = 1
+height = 1
+glyph = "h"
+buildTicks = 6
+buildItemCodes = ["CHAIR"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "DOOR_BUILDING"
+name = "Door"
+kind = "FURNITURE"
+width = 1
+height = 1
+glyph = "+"
+buildTicks = 6
+buildItemCodes = ["DOOR"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = true
+labor = "CONSTRUCTION"

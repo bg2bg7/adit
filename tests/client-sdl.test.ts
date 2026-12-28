@@ -1,0 +1,240 @@
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import {
+  buildFrameGeometry,
+  createClientUiState,
+  createHeadlessRenderBackend,
+  createTilesetManager,
+  decodePngRgba,
+  encodePngRgba,
+  getFilteredItems,
+  handleKeyInput,
+  handleMouseInput,
+  inspectCursorTile,
+  loadQuickfortPreview,
+  matchTilesetOverride,
+  reloadTileset,
+  SDL3_REQUIRED_SYMBOLS,
+} from "@adit/client-sdl";
+import { parseQuickfortCsv } from "@adit/plugins-std";
+import {
+  createDoubleBufferedSnapshot,
+  createReadonlyWorldView,
+  publishSnapshot,
+  readSnapshot,
+} from "@adit/protocol";
+import { createStarterRawRegistry, LABOR_BIT_MINING } from "@adit/raws";
+import { loadDiorama, SpatterFlag, setTileLiquid, setTileSpatter } from "@adit/sim-core";
+
+const ASSETS_DIR = path.resolve(import.meta.dir, "..", "data", "assets");
+
+describe("@adit/client-sdl clean-room atlases, compositor, UI, and backend", () => {
+  test("PNG codec round-trips RGBA data and generated 18x18 / 9x18 atlases are valid", () => {
+    const sample = new Uint8Array([
+      255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 255, 255, 255, 0,
+    ]);
+    const encoded = encodePngRgba(2, 2, sample);
+    const decoded = decodePngRgba(encoded);
+    expect(decoded.width).toBe(2);
+    expect(decoded.height).toBe(2);
+    expect(decoded.rgba).toEqual(sample);
+
+    const mapAtlas = decodePngRgba(readFileSync(path.join(ASSETS_DIR, "cp437_18x18.png")));
+    const uiAtlas = decodePngRgba(readFileSync(path.join(ASSETS_DIR, "ui_9x18.png")));
+    expect(mapAtlas.width).toBe(16 * 18);
+    expect(mapAtlas.height).toBe(16 * 18);
+    expect(uiAtlas.width).toBe(16 * 9);
+    expect(uiAtlas.height).toBe(16 * 18);
+    expect(SDL3_REQUIRED_SYMBOLS.includes("SDL_RenderGeometryRaw")).toBe(true);
+  });
+
+  test("external tileset pack overrides and F5 hot-reload bump generation", () => {
+    const tmpDir = `/tmp/adit-tileset-test-${process.pid}-${Date.now()}`;
+    mkdirSync(tmpDir, { recursive: true });
+    try {
+      writeFileSync(
+        path.join(tmpDir, "tileset.toml"),
+        `[tileset]\nname = "custom-pack"\ntileWidth = 18\ntileHeight = 18\nuiWidth = 9\nuiHeight = 18\n`,
+      );
+      writeFileSync(path.join(tmpDir, "colors.toml"), `[palette]\nc14 = [255, 100, 0]\n`);
+      writeFileSync(
+        path.join(tmpDir, "overrides.toml"),
+        `[[override]]\nentityTag = "DWARF"\nglyphCode = 2\ncolorIndex = 14\n`,
+      );
+
+      const mgr = createTilesetManager(ASSETS_DIR, tmpDir);
+      expect(mgr.current.name).toBe("custom-pack");
+      expect(mgr.current.generation).toBe(1);
+      expect(mgr.current.palette[14]).toEqual([255, 100, 0, 255]);
+      expect(matchTilesetOverride(mgr.current, { entityTag: "DWARF" })?.glyphCode).toBe(2);
+
+      // Modify override file and hot-reload.
+      writeFileSync(
+        path.join(tmpDir, "overrides.toml"),
+        `[[override]]\nentityTag = "DWARF"\nglyphCode = 64\ncolorIndex = 10\n`,
+      );
+      const reloaded = reloadTileset(mgr);
+      expect(reloaded.generation).toBe(2);
+      expect(matchTilesetOverride(reloaded, { entityTag: "DWARF" })?.glyphCode).toBe(64);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("5-layer compositor renders terrain, depth dimming, cliff edges, fluids, pips, ghosts, and Z-Watch PiP", () => {
+    const raws = createStarterRawRegistry();
+    const h = loadDiorama({
+      raws,
+      layers: [
+        ["##########", "#........#", "#........#", "#........#", "##########"],
+        ["##########", "#..____..#", "#..____..#", "#........#", "##########"],
+      ],
+    });
+    h.dispatch({ kind: "SpawnDebugEntity", entityKind: "DWARF", x: 1, y: 1, z: 1 });
+    h.dispatch({ kind: "SpawnDebugEntity", entityKind: "BOULDER", x: 1, y: 2, z: 1, count: 5 });
+    h.dispatch({
+      kind: "CreateStockpile",
+      x0: 1,
+      y0: 2,
+      z0: 1,
+      x1: 2,
+      y1: 2,
+      z1: 1,
+      presetCode: "ALL",
+    });
+    h.dispatch({
+      kind: "PlaceBuilding",
+      workshopCode: "BED_BUILDING",
+      x: 7,
+      y: 2,
+      z: 1,
+    });
+    h.dispatch({
+      kind: "DesignateBox",
+      x0: 0,
+      y0: 0,
+      z0: 1,
+      x1: 1,
+      y1: 0,
+      z1: 1,
+      designation: 1,
+    });
+    setTileLiquid(h.world.grid, 3, 3, 1, 4);
+    setTileSpatter(h.world.grid, 4, 3, 1, SpatterFlag.BLOOD);
+    h.runTicks(1);
+
+    const snapBuf = createDoubleBufferedSnapshot(10, 5);
+    publishSnapshot(snapBuf, createReadonlyWorldView(h.world), {
+      camX: 0,
+      camY: 0,
+      camZ: 1,
+      paused: false,
+      zWatches: [{ x: 0, y: 0, z: 0 }],
+    });
+    const frame = readSnapshot(snapBuf);
+    const ui = createClientUiState(1);
+    const qf = parseQuickfortCsv("#dig\nd,d\n", 1, 1, 1);
+    loadQuickfortPreview(ui, qf.commands, qf.ghosts);
+
+    // Cross-z cursor snap looking down through open space at (3,1) sees z=0 with [Z-1] tag.
+    const insp = inspectCursorTile(frame, 3, 1, raws);
+    expect(insp.depthOffset).toBe(1);
+    expect(insp.depthTag).toBe("[Z-1]");
+
+    const tileset = createTilesetManager(ASSETS_DIR).current;
+    const geom = buildFrameGeometry(frame, ui, tileset, raws);
+    expect(geom.layerCounts.terrain).toBeGreaterThan(100);
+    expect(geom.layerCounts.fluid).toBeGreaterThanOrEqual(2);
+    expect(geom.layerCounts.structures).toBeGreaterThanOrEqual(5);
+    expect(geom.layerCounts.items).toBeGreaterThanOrEqual(2); // boulder + 2x2 stack pip
+    expect(geom.layerCounts.units).toBeGreaterThanOrEqual(2); // dwarf + 1px status bar
+    expect(geom.layerCounts.overlays).toBeGreaterThanOrEqual(4); // designations + ghosts + cursor
+    expect(geom.layerCounts.zWatch).toBe(20 * 20);
+
+    const backend = createHeadlessRenderBackend();
+    expect(backend.init("Adit", geom.totalWidthPx, geom.totalHeightPx)).toBe(true);
+    backend.uploadAtlas(tileset);
+    backend.presentFrame(geom);
+    expect(backend.state.frameCount).toBe(1);
+    expect(backend.state.lastTextureGeneration).toBe(1);
+  });
+
+  test("FilterableList, 0.47 modal verbs, Therapist batched SetUnitLabor, and mouse mapping work end-to-end", () => {
+    const raws = createStarterRawRegistry();
+    const h = loadDiorama({
+      raws,
+      layers: [["########", "#......#", "#......#", "#......#", "########"]],
+    });
+    h.dispatch({ kind: "SpawnDebugEntity", entityKind: "DWARF", x: 1, y: 1, z: 0 });
+    h.runTicks(1);
+
+    const snapBuf = createDoubleBufferedSnapshot(8, 5);
+    publishSnapshot(snapBuf, createReadonlyWorldView(h.world), {
+      camX: 0,
+      camY: 0,
+      camZ: 0,
+      paused: false,
+    });
+    const frame = readSnapshot(snapBuf);
+    const ui = createClientUiState(0);
+
+    // Open Build list, fuzzy filter for "Still", Esc exits filter, Enter picks workshop, Enter places.
+    handleKeyInput(ui, { key: "b" }, frame, raws);
+    expect(ui.mode).toBe("BUILD");
+    handleKeyInput(ui, { key: "/" }, frame, raws);
+    for (const ch of "stl") handleKeyInput(ui, { key: ch }, frame, raws);
+    expect(ui.activeList).not.toBeNull();
+    if (ui.activeList !== null) {
+      expect(getFilteredItems(ui.activeList).some((it) => it.id === "STILL")).toBe(true);
+    }
+    handleKeyInput(ui, { key: "Escape" }, frame, raws); // exit filter
+    handleKeyInput(ui, { key: "Enter" }, frame, raws); // select STILL
+    const placeRes = handleKeyInput(ui, { key: "Enter" }, frame, raws); // place at cursor
+    expect(placeRes.commands[0]?.kind).toBe("PlaceBuilding");
+
+    // Zone 1-key flood-fill.
+    handleKeyInput(ui, { key: "i" }, frame, raws);
+    const ffRes = handleKeyInput(ui, { key: "f" }, frame, raws);
+    expect(ffRes.commands[0]?.kind).toBe("FloodFillZone");
+
+    // Tab Therapist matrix: toggle MINING off and lock specialist, apply batched SetUnitLabor.
+    handleKeyInput(ui, { key: "Tab" }, frame, raws);
+    expect(ui.mode).toBe("THERAPIST");
+    handleKeyInput(ui, { key: " " }, frame, raws); // toggle col 0 (MINING)
+    handleKeyInput(ui, { key: "L", shift: true }, frame, raws); // toggle specialist lock
+    const labRes = handleKeyInput(ui, { key: "Enter" }, frame, raws);
+    expect(labRes.commands.length).toBe(1);
+    const cmd = labRes.commands[0];
+    expect(cmd?.kind).toBe("SetUnitLabor");
+    if (cmd?.kind === "SetUnitLabor") {
+      expect((cmd.updates[0]?.laborMask ?? 0) & LABOR_BIT_MINING).toBe(0);
+      expect(cmd.updates[0]?.onlyAssignedLabors).toBe(true);
+    }
+
+    // F5 tileset reload action.
+    const reloadRes = handleKeyInput(ui, { key: "F5" }, frame, raws);
+    expect(reloadRes.actions[0]?.kind).toBe("RELOAD_TILESET");
+
+    // Mouse mapping: wheel changes z-level, click moves cursor & emits Enter in designate mode.
+    const wheelRes = handleMouseInput(
+      ui,
+      { kind: "WHEEL", pixelX: 36, pixelY: 36, deltaY: -1 },
+      18,
+      frame,
+      raws,
+    );
+    expect(wheelRes.actions[0]?.kind).toBe("MOVE_CAMERA_Z");
+    handleKeyInput(ui, { key: "d" }, frame, raws);
+    handleKeyInput(ui, { key: "Enter" }, frame, raws); // pick Mine
+    handleMouseInput(ui, { kind: "DRAG_START", pixelX: 18, pixelY: 18 }, 18, frame, raws);
+    const dragEnd = handleMouseInput(
+      ui,
+      { kind: "DRAG_END", pixelX: 54, pixelY: 36 },
+      18,
+      frame,
+      raws,
+    );
+    expect(dragEnd.commands[0]?.kind).toBe("DesignateBox");
+  });
+});

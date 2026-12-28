@@ -24,3 +24,57 @@ export function describeViewport(view: ReadonlyWorldView, cameraZ: number): Clie
     uiFontHeightPx: UI_FONT_HEIGHT_PX,
   };
 }
+
+export {
+  ATLAS_GRID_COLS,
+  ATLAS_GRID_ROWS,
+  generateCp437Atlas18x18,
+  generateUiFont9x18,
+  glyphUv,
+  WALL_MASK_BASE_GLYPH,
+} from "./atlas";
+export {
+  type BackendInputEvent,
+  createHeadlessRenderBackend,
+  createSdl3RenderBackend,
+  type HeadlessBackendState,
+  type RenderBackend,
+} from "./backend";
+export { isSdl3Available, SDL3_REQUIRED_SYMBOLS } from "./ffi";
+export {
+  buildFrameGeometry,
+  type FrameGeometry,
+  type LayerQuadCounts,
+  SIDEBAR_UI_COLS,
+} from "./frame-builder";
+export { decodePngRgba, encodePngRgba, type RgbaImage } from "./png";
+export {
+  createTilesetManager,
+  loadTilesetPack,
+  matchTilesetOverride,
+  type RgbaColor,
+  reloadTileset,
+  resolveUserTilesetDir,
+  type TilesetManager,
+  type TilesetOverrideRule,
+  type TilesetPack,
+} from "./tileset";
+export {
+  type BoxCorner,
+  type ClientUiState,
+  type CursorInspection,
+  createClientUiState,
+  type FilterableListState,
+  formatKeybindHintBar,
+  type GhostOverlayTile,
+  getFilteredItems,
+  handleKeyInput,
+  handleMouseInput,
+  inspectCursorTile,
+  type KeyInputEvent,
+  loadQuickfortPreview,
+  type MouseInputEvent,
+  type TherapistDraft,
+  type UiAction,
+  type UiMode,
+} from "./ui";

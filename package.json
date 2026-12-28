@@ -12,7 +12,11 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "test": "bun test",
-    "check": "bun run typecheck && bun run lint && bun test"
+    "check": "bun run typecheck && bun run lint && bun test",
+    "bench:fort": "bun run scripts/bench-fort.ts",
+    "gen:atlas": "bun run scripts/generate-atlas.ts",
+    "adit": "bun run scripts/adit.ts",
+    "adit-ctl": "bun run scripts/adit-ctl.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.12",

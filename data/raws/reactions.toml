@@ -1,0 +1,142 @@
+[[reaction]]
+id = "MAKE_BED"
+name = "Construct Bed"
+workshopCode = "CARPENTER"
+labor = "CARPENTRY"
+workTicks = 12
+inputItemCodes = ["LOG"]
+inputCounts = [1]
+outputItemCodes = ["BED"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_TABLE"
+name = "Construct Wooden Table"
+workshopCode = "CARPENTER"
+labor = "CARPENTRY"
+workTicks = 10
+inputItemCodes = ["LOG"]
+inputCounts = [1]
+outputItemCodes = ["TABLE"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_CHAIR"
+name = "Construct Wooden Chair"
+workshopCode = "CARPENTER"
+labor = "CARPENTRY"
+workTicks = 10
+inputItemCodes = ["LOG"]
+inputCounts = [1]
+outputItemCodes = ["CHAIR"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_DOOR"
+name = "Construct Wooden Door"
+workshopCode = "CARPENTER"
+labor = "CARPENTRY"
+workTicks = 10
+inputItemCodes = ["LOG"]
+inputCounts = [1]
+outputItemCodes = ["DOOR"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_BARREL"
+name = "Construct Barrel"
+workshopCode = "CARPENTER"
+labor = "CARPENTRY"
+workTicks = 10
+inputItemCodes = ["LOG"]
+inputCounts = [1]
+outputItemCodes = ["BARREL"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_BLOCKS"
+name = "Make Stone Blocks"
+workshopCode = "MASON"
+labor = "MASONRY"
+workTicks = 10
+inputItemCodes = ["BOULDER"]
+inputCounts = [1]
+outputItemCodes = ["BLOCK"]
+outputCounts = [4]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_STONE_TABLE"
+name = "Construct Stone Table"
+workshopCode = "MASON"
+labor = "MASONRY"
+workTicks = 12
+inputItemCodes = ["BOULDER"]
+inputCounts = [1]
+outputItemCodes = ["TABLE"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_STONE_DOOR"
+name = "Construct Stone Door"
+workshopCode = "MASON"
+labor = "MASONRY"
+workTicks = 12
+inputItemCodes = ["BOULDER"]
+inputCounts = [1]
+outputItemCodes = ["DOOR"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "BREW_DRINK"
+name = "Brew Drink from Plant"
+workshopCode = "STILL"
+labor = "BREWING"
+workTicks = 10
+inputItemCodes = ["PLANT"]
+inputCounts = [1]
+outputItemCodes = ["DRINK", "SEED"]
+outputCounts = [5, 1]
+outputMaterialCodes = ["DWARVEN_WINE", "PLUMP_HELMET"]
+growTicks = 0
+
+[[reaction]]
+id = "COOK_MEAL"
+name = "Prepare Simple Meal"
+workshopCode = "KITCHEN"
+labor = "COOKING"
+workTicks = 10
+inputItemCodes = ["PLANT"]
+inputCounts = [1]
+outputItemCodes = ["MEAL"]
+outputCounts = [2]
+outputMaterialCodes = ["MUSHROOM_STEW"]
+growTicks = 0
+
+[[reaction]]
+id = "PLANT_CROPS"
+name = "Plant Plump Helmets"
+workshopCode = "FARM_PLOT"
+labor = "FARMING"
+workTicks = 8
+inputItemCodes = ["SEED"]
+inputCounts = [1]
+outputItemCodes = ["PLANT", "SEED"]
+outputCounts = [3, 1]
+outputMaterialCodes = ["PLUMP_HELMET", "PLUMP_HELMET"]
+growTicks = 60

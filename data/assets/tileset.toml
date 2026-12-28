@@ -1,0 +1,8 @@
+[tileset]
+name = "cleanroom-default"
+mapAtlas = "cp437_18x18.png"
+uiAtlas = "ui_9x18.png"
+tileWidth = 18
+tileHeight = 18
+uiWidth = 9
+uiHeight = 18

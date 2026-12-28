@@ -1,0 +1,9 @@
+[[override]]
+entityTag = "DWARF"
+glyphCode = 1
+colorIndex = 14
+
+[[override]]
+entityTag = "RAIDER"
+glyphCode = 103
+colorIndex = 10

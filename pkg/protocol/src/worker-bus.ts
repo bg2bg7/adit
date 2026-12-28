@@ -1,0 +1,558 @@
+import type { Command, ReadonlyWorldView } from "./index";
+import { validateCommand } from "./index";
+
+/**
+ * Lock-free Single-Producer Single-Consumer (SPSC) UTF-8 JSON command ring buffer
+ * backed by a SharedArrayBuffer. Main thread pushes Commands; Fortress Worker drains.
+ */
+export const RING_HEADER_BYTES = 16; // head:i32, tail:i32, capacity:i32, reserved:i32
+export const DEFAULT_RING_PAYLOAD_BYTES = 256 * 1024;
+
+export interface CommandRingBuffer {
+  readonly sab: SharedArrayBuffer;
+  readonly header: Int32Array;
+  readonly payload: Uint8Array;
+  readonly capacity: number;
+}
+
+export function createCommandRingBuffer(
+  payloadBytes = DEFAULT_RING_PAYLOAD_BYTES,
+): CommandRingBuffer {
+  const sab = new SharedArrayBuffer(RING_HEADER_BYTES + payloadBytes);
+  const header = new Int32Array(sab, 0, 4);
+  header[0] = 0; // head (write offset)
+  header[1] = 0; // tail (read offset)
+  header[2] = payloadBytes;
+  header[3] = 0;
+  return {
+    sab,
+    header,
+    payload: new Uint8Array(sab, RING_HEADER_BYTES, payloadBytes),
+    capacity: payloadBytes,
+  };
+}
+
+export function attachCommandRingBuffer(sab: SharedArrayBuffer): CommandRingBuffer {
+  const header = new Int32Array(sab, 0, 4);
+  const capacity = Atomics.load(header, 2);
+  return { sab, header, payload: new Uint8Array(sab, RING_HEADER_BYTES, capacity), capacity };
+}
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+export function tryPushCommand(ring: CommandRingBuffer, command: Command): boolean {
+  const encoded = textEncoder.encode(JSON.stringify(command));
+  const frameLen = 4 + encoded.byteLength;
+  if (frameLen >= ring.capacity) return false;
+
+  const head = Atomics.load(ring.header, 0);
+  const tail = Atomics.load(ring.header, 1);
+  const used = head >= tail ? head - tail : ring.capacity - tail + head;
+  const free = ring.capacity - 1 - used;
+  if (frameLen > free) return false;
+
+  const writeByte = (pos: number, value: number): void => {
+    ring.payload[pos % ring.capacity] = value & 0xff;
+  };
+  const len = encoded.byteLength;
+  writeByte(head, len & 0xff);
+  writeByte(head + 1, (len >>> 8) & 0xff);
+  writeByte(head + 2, (len >>> 16) & 0xff);
+  writeByte(head + 3, (len >>> 24) & 0xff);
+  for (let i = 0; i < len; i++) {
+    writeByte(head + 4 + i, encoded[i] ?? 0);
+  }
+  Atomics.store(ring.header, 0, (head + frameLen) % ring.capacity);
+  return true;
+}
+
+export function drainCommands(ring: CommandRingBuffer, maxCount = 256): Command[] {
+  const out: Command[] = [];
+  let tail = Atomics.load(ring.header, 1);
+  const head = Atomics.load(ring.header, 0);
+
+  while (tail !== head && out.length < maxCount) {
+    const readByte = (pos: number): number => ring.payload[pos % ring.capacity] ?? 0;
+    const len =
+      readByte(tail) |
+      (readByte(tail + 1) << 8) |
+      (readByte(tail + 2) << 16) |
+      (readByte(tail + 3) << 24);
+    const buf = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      buf[i] = readByte(tail + 4 + i);
+    }
+    tail = (tail + 4 + len) % ring.capacity;
+    try {
+      const parsed: unknown = JSON.parse(textDecoder.decode(buf));
+      out.push(validateCommand(parsed));
+    } catch {
+      // Skip malformed entry safely.
+    }
+  }
+  Atomics.store(ring.header, 1, tail);
+  return out;
+}
+
+/**
+ * Double-buffered visible-slice + UI snapshot in SharedArrayBuffer.
+ * Allows Fortress Worker to write the next frame completely lock-free while
+ * client-sdl reads the active front buffer at locked 60 Hz.
+ */
+export const SNAPSHOT_MAX_DEPTH_DIM = 15;
+export const ZWATCH_SIZE = 20;
+export const ZWATCH_CELL_COUNT = ZWATCH_SIZE * ZWATCH_SIZE;
+export const SNAPSHOT_MAX_ZWATCHES = 2;
+export const CELL_STRIDE_U32 = 8;
+// Field offsets per cell (Uint32Array):
+// 0: shape | (materialId << 8) | (depthOffset << 24)
+// 1: tileFlags | (liquidDepth << 8) | (spatter << 16) | (designation << 24)
+// 2: cliffMask | (stockpileId << 8) | (zoneRole << 24)
+// 3: buildingId | (workshopTypeId << 16) | (buildingStatus << 28)
+// 4: topItemTypeId | (topItemMatId << 16)
+// 5: topItemCount | (topItemReserved << 24)
+// 6: topUnitId | (creatureTypeId << 20) | (unitFaction << 28) | (unitStatus << 30)
+// 7: unitHpPct | (buildingFlags << 8) | (visibleZ << 16)
+
+export const SNAPSHOT_META_BYTES = 16384; // UTF-8 JSON UI metadata per slot (units, stocks, buildings, work orders)
+
+const HEADER_INTS = 8; // frontIndex, generation, viewCols, viewRows, slotU32Stride, zWatchOffsetU32, metaOffsetBytes, slotByteStride
+
+export interface DoubleBufferedSnapshot {
+  readonly sab: SharedArrayBuffer;
+  readonly header: Int32Array;
+  readonly viewCols: number;
+  readonly viewRows: number;
+  readonly cellCount: number;
+  readonly slotByteStride: number;
+}
+
+export interface SnapshotCellView {
+  readonly shape: number;
+  readonly materialId: number;
+  readonly depthOffset: number;
+  readonly visibleZ: number;
+  readonly tileFlags: number;
+  readonly liquidDepth: number;
+  readonly spatterFlag: number;
+  readonly designationFlag: number;
+  readonly cliffMask: number;
+  readonly stockpileId: number;
+  readonly zoneRole: number;
+  readonly buildingId: number;
+  readonly workshopTypeId: number;
+  readonly buildingStatus: number;
+  readonly buildingCropReady: boolean;
+  readonly buildingUserSuspended: boolean;
+  readonly topItemTypeId: number;
+  readonly topItemMaterialId: number;
+  readonly topItemCount: number;
+  readonly topItemReserved: boolean;
+  readonly topUnitId: number;
+  readonly topUnitCreatureTypeId: number;
+  readonly topUnitFaction: number;
+  readonly topUnitStatus: number;
+  readonly topUnitHpPct: number;
+}
+
+export interface ZWatchConfig {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+export interface SnapshotMetadata {
+  readonly tick: number;
+  readonly camX: number;
+  readonly camY: number;
+  readonly camZ: number;
+  readonly worldWidth: number;
+  readonly worldHeight: number;
+  readonly worldDepth: number;
+  readonly paused: boolean;
+  readonly stocks: Readonly<Record<string, number>>;
+  readonly unitCount: number;
+  readonly idleUnitCount: number;
+  readonly designatedCount: number;
+  readonly zWatches: readonly ZWatchConfig[];
+  readonly units: readonly {
+    readonly id: number;
+    readonly x: number;
+    readonly y: number;
+    readonly z: number;
+    readonly status: number;
+    readonly faction: number;
+    readonly laborMask: number;
+    readonly onlyAssignedLabors: boolean;
+    readonly hp: number;
+    readonly maxHp: number;
+    readonly thirst: number;
+    readonly hunger: number;
+    readonly fatigue: number;
+    readonly skills: readonly number[];
+  }[];
+  readonly buildings: readonly {
+    readonly id: number;
+    readonly workshopCode: string;
+    readonly status: number;
+    readonly originX: number;
+    readonly originY: number;
+    readonly originZ: number;
+    readonly width: number;
+    readonly height: number;
+    readonly userSuspended: boolean;
+    readonly queueLength: number;
+  }[];
+  readonly workOrders: readonly {
+    readonly id: number;
+    readonly enabled: boolean;
+    readonly reactionCode: string;
+    readonly batchSize: number;
+  }[];
+}
+
+export interface SnapshotFrame {
+  readonly generation: number;
+  readonly viewCols: number;
+  readonly viewRows: number;
+  readonly cells: Uint32Array;
+  readonly zWatchCells: readonly Uint32Array[];
+  readonly meta: SnapshotMetadata;
+}
+
+function align4(n: number): number {
+  return (n + 3) & ~3;
+}
+
+export function createDoubleBufferedSnapshot(viewCols = 64, viewRows = 40): DoubleBufferedSnapshot {
+  const cellCount = viewCols * viewRows;
+  const cellsU32Len = cellCount * CELL_STRIDE_U32;
+  const zWatchU32Len = SNAPSHOT_MAX_ZWATCHES * ZWATCH_CELL_COUNT * 2; // 2 u32 per pip cell
+  const metaLenOffsetBytes = (cellsU32Len + zWatchU32Len) * 4;
+  const slotByteStride = align4(
+    metaLenOffsetBytes + 4 + SNAPSHOT_MAX_DEPTH_DIM * 0 + SNAPSHOT_META_BYTES,
+  );
+  const totalBytes = HEADER_INTS * 4 + slotByteStride * 2;
+  const sab = new SharedArrayBuffer(totalBytes);
+  const header = new Int32Array(sab, 0, HEADER_INTS);
+  header[0] = 0; // frontIndex
+  header[1] = 0; // generation
+  header[2] = viewCols;
+  header[3] = viewRows;
+  header[4] = cellsU32Len;
+  header[5] = cellsU32Len; // zWatchOffsetU32
+  header[6] = metaLenOffsetBytes;
+  header[7] = slotByteStride;
+  return { sab, header, viewCols, viewRows, cellCount, slotByteStride };
+}
+
+export function attachDoubleBufferedSnapshot(sab: SharedArrayBuffer): DoubleBufferedSnapshot {
+  const header = new Int32Array(sab, 0, HEADER_INTS);
+  const viewCols = Atomics.load(header, 2);
+  const viewRows = Atomics.load(header, 3);
+  const slotByteStride = Atomics.load(header, 7);
+  return { sab, header, viewCols, viewRows, cellCount: viewCols * viewRows, slotByteStride };
+}
+
+function computeCliffMask(view: ReadonlyWorldView, x: number, y: number, visibleZ: number): number {
+  if (visibleZ <= 0) return 0;
+  let mask = 0;
+  const check = (nx: number, ny: number, bit: number): void => {
+    if (nx < 0 || nx >= view.width || ny < 0 || ny >= view.height) return;
+    if (view.getTileShape(nx, ny, visibleZ) === 0) {
+      mask |= bit;
+    }
+  };
+  check(x, y - 1, 1); // N
+  check(x + 1, y, 2); // E
+  check(x, y + 1, 4); // S
+  check(x - 1, y, 8); // W
+  return mask;
+}
+
+export function publishSnapshot(
+  buf: DoubleBufferedSnapshot,
+  view: ReadonlyWorldView,
+  options: {
+    readonly camX: number;
+    readonly camY: number;
+    readonly camZ: number;
+    readonly paused: boolean;
+    readonly zWatches?: readonly ZWatchConfig[];
+  },
+): number {
+  const front = Atomics.load(buf.header, 0);
+  const back = 1 - front;
+  const slotBase = HEADER_INTS * 4 + back * buf.slotByteStride;
+  const cellsU32Len = Atomics.load(buf.header, 4);
+  const metaLenOffsetBytes = Atomics.load(buf.header, 6);
+
+  const cells = new Uint32Array(buf.sab, slotBase, cellsU32Len);
+  const zWatchU32 = new Uint32Array(
+    buf.sab,
+    slotBase + cellsU32Len * 4,
+    SNAPSHOT_MAX_ZWATCHES * ZWATCH_CELL_COUNT * 2,
+  );
+
+  // Build quick unit lookup map for top unit on each visible tile.
+  const units = view.listUnits();
+  const unitByCoord = new Map<number, (typeof units)[number]>();
+  for (const u of units) {
+    const key = u.x + u.y * view.width + u.z * view.width * view.height;
+    const prev = unitByCoord.get(key);
+    if (prev === undefined || u.faction > prev.faction || u.id < prev.id) {
+      unitByCoord.set(key, u);
+    }
+  }
+  const buildings = view.listBuildings();
+  const buildingById = new Map<number, (typeof buildings)[number]>();
+  for (const b of buildings) buildingById.set(b.id, b);
+
+  const camX = Math.max(0, Math.min(Math.max(0, view.width - buf.viewCols), options.camX));
+  const camY = Math.max(0, Math.min(Math.max(0, view.height - buf.viewRows), options.camY));
+  const camZ = Math.max(0, Math.min(view.depth - 1, options.camZ));
+
+  for (let row = 0; row < buf.viewRows; row++) {
+    const wy = camY + row;
+    for (let col = 0; col < buf.viewCols; col++) {
+      const wx = camX + col;
+      const base = (row * buf.viewCols + col) * CELL_STRIDE_U32;
+      if (wx >= view.width || wy >= view.height) {
+        cells.fill(0, base, base + CELL_STRIDE_U32);
+        continue;
+      }
+
+      // Cross-z look-down up to SNAPSHOT_MAX_DEPTH_DIM through OPEN_SPACE (shape === 0).
+      let depthOffset = 0;
+      let visibleZ = camZ;
+      let shape = view.getTileShape(wx, wy, visibleZ);
+      while (shape === 0 && depthOffset < SNAPSHOT_MAX_DEPTH_DIM && visibleZ > 0) {
+        depthOffset += 1;
+        visibleZ -= 1;
+        shape = view.getTileShape(wx, wy, visibleZ);
+      }
+
+      const matId = view.getTileMaterial(wx, wy, visibleZ);
+      const tileFlags = view.getTileFlags(wx, wy, visibleZ);
+      const liquid = view.getTileLiquid(wx, wy, visibleZ);
+      const spatter = view.getTileSpatter(wx, wy, visibleZ);
+      const desig = view.getTileDesignation(wx, wy, visibleZ);
+      const cliffMask = computeCliffMask(view, wx, wy, visibleZ);
+      const spId = view.getTileStockpileId(wx, wy, visibleZ);
+      const zoneRoles = view.getTileZoneRoles(wx, wy, visibleZ);
+      const zoneRole = zoneRoles[0] ?? 0;
+
+      const bId = view.getTileBuildingId(wx, wy, visibleZ);
+      const b = bId !== 0 ? buildingById.get(bId) : undefined;
+      const bFlags = (b?.cropReady ? 1 : 0) | (b?.userSuspended ? 2 : 0);
+
+      const tileItems = view.getTileItems(wx, wy, visibleZ);
+      const topItem = tileItems[0];
+      const topItemCount = topItem !== undefined ? Math.min(0xffffff, topItem.count) : 0;
+      const topItemReserved = tileItems.some((it) => it.reserved) ? 1 : 0;
+
+      const unitKey = wx + wy * view.width + visibleZ * view.width * view.height;
+      const topUnit = unitByCoord.get(unitKey);
+      const hpPct =
+        topUnit !== undefined && topUnit.maxHp > 0
+          ? Math.min(100, Math.round((topUnit.hp * 100) / topUnit.maxHp))
+          : 0;
+
+      cells[base + 0] = (shape & 0xff) | ((matId & 0xffff) << 8) | ((depthOffset & 0xff) << 24);
+      cells[base + 1] =
+        (tileFlags & 0xff) |
+        ((liquid & 0xff) << 8) |
+        ((spatter & 0xff) << 16) |
+        ((desig & 0xff) << 24);
+      cells[base + 2] = (cliffMask & 0xff) | ((spId & 0xffff) << 8) | ((zoneRole & 0xff) << 24);
+      cells[base + 3] =
+        (bId & 0xffff) |
+        (((b?.workshopTypeId ?? 0) & 0xfff) << 16) |
+        (((b?.status ?? 0) & 0xf) << 28);
+      cells[base + 4] =
+        ((topItem?.itemTypeId ?? 0) & 0xffff) | (((topItem?.materialId ?? 0) & 0xffff) << 16);
+      cells[base + 5] = topItemCount | (topItemReserved << 24);
+      cells[base + 6] =
+        topUnit !== undefined
+          ? (topUnit.id & 0xfffff) |
+            ((topUnit.creatureTypeId & 0xff) << 20) |
+            ((topUnit.faction & 0x3) << 28) |
+            ((topUnit.status & 0x3) << 30)
+          : 0;
+      cells[base + 7] = (hpPct & 0xff) | ((bFlags & 0xff) << 8) | ((visibleZ & 0xffff) << 16);
+    }
+  }
+
+  // Write Z-Watch PiP viewports (up to 2 x 20x20).
+  const zWatches = (options.zWatches ?? []).slice(0, SNAPSHOT_MAX_ZWATCHES);
+  zWatchU32.fill(0);
+  for (let wi = 0; wi < zWatches.length; wi++) {
+    const zw = zWatches[wi];
+    if (zw === undefined) continue;
+    const zBase = wi * ZWATCH_CELL_COUNT * 2;
+    const wz = Math.max(0, Math.min(view.depth - 1, zw.z));
+    for (let ry = 0; ry < ZWATCH_SIZE; ry++) {
+      const wy = zw.y + ry;
+      for (let rx = 0; rx < ZWATCH_SIZE; rx++) {
+        const wx = zw.x + rx;
+        const idx = zBase + (ry * ZWATCH_SIZE + rx) * 2;
+        if (wx < 0 || wx >= view.width || wy < 0 || wy >= view.height) continue;
+        const shape = view.getTileShape(wx, wy, wz);
+        const liquid = view.getTileLiquid(wx, wy, wz);
+        const bId = view.getTileBuildingId(wx, wy, wz);
+        const u = unitByCoord.get(wx + wy * view.width + wz * view.width * view.height);
+        zWatchU32[idx] = (shape & 0xff) | ((liquid & 0xff) << 8) | ((bId > 0 ? 1 : 0) << 16);
+        zWatchU32[idx + 1] = u !== undefined ? (u.id & 0xffff) | ((u.faction & 0xff) << 16) : 0;
+      }
+    }
+  }
+
+  const workOrders = view.listWorkOrders();
+  const meta: SnapshotMetadata = {
+    tick: view.tick,
+    camX,
+    camY,
+    camZ,
+    worldWidth: view.width,
+    worldHeight: view.height,
+    worldDepth: view.depth,
+    paused: options.paused,
+    stocks: view.getItemStockCounts(),
+    unitCount: units.length,
+    idleUnitCount: view.listIdleUnits().length,
+    designatedCount: view.getDesignatedCount(),
+    zWatches,
+    units: units.slice(0, 64).map((u) => ({
+      id: u.id,
+      x: u.x,
+      y: u.y,
+      z: u.z,
+      status: u.status,
+      faction: u.faction,
+      laborMask: u.laborMask,
+      onlyAssignedLabors: u.onlyAssignedLabors,
+      hp: u.hp,
+      maxHp: u.maxHp,
+      thirst: u.thirst,
+      hunger: u.hunger,
+      fatigue: u.fatigue,
+      skills: u.skills,
+    })),
+    buildings: buildings.slice(0, 48).map((b) => ({
+      id: b.id,
+      workshopCode: b.workshopCode,
+      status: b.status,
+      originX: b.originX,
+      originY: b.originY,
+      originZ: b.originZ,
+      width: b.width,
+      height: b.height,
+      userSuspended: b.userSuspended,
+      queueLength: b.queueLength,
+    })),
+    workOrders: workOrders.slice(0, 32).map((w) => ({
+      id: w.id,
+      enabled: w.enabled,
+      reactionCode: w.reactionCode,
+      batchSize: w.batchSize,
+    })),
+  };
+
+  const metaEncoded = textEncoder.encode(JSON.stringify(meta));
+  const copyLen = Math.min(SNAPSHOT_META_BYTES, metaEncoded.byteLength);
+  const lenView = new Uint32Array(buf.sab, slotBase + metaLenOffsetBytes, 1);
+  lenView[0] = copyLen;
+  const metaBytes = new Uint8Array(buf.sab, slotBase + metaLenOffsetBytes + 4, copyLen);
+  metaBytes.set(metaEncoded.subarray(0, copyLen));
+
+  Atomics.store(buf.header, 0, back);
+  return Atomics.add(buf.header, 1, 1) + 1;
+}
+
+export function readSnapshot(buf: DoubleBufferedSnapshot): SnapshotFrame {
+  const front = Atomics.load(buf.header, 0);
+  const generation = Atomics.load(buf.header, 1);
+  const slotBase = HEADER_INTS * 4 + front * buf.slotByteStride;
+  const cellsU32Len = Atomics.load(buf.header, 4);
+  const metaLenOffsetBytes = Atomics.load(buf.header, 6);
+
+  const cells = new Uint32Array(buf.sab, slotBase, cellsU32Len).slice();
+  const zWatchCells: Uint32Array[] = [];
+  for (let wi = 0; wi < SNAPSHOT_MAX_ZWATCHES; wi++) {
+    const byteOff = slotBase + (cellsU32Len + wi * ZWATCH_CELL_COUNT * 2) * 4;
+    zWatchCells.push(new Uint32Array(buf.sab, byteOff, ZWATCH_CELL_COUNT * 2).slice());
+  }
+
+  const lenView = new Uint32Array(buf.sab, slotBase + metaLenOffsetBytes, 1);
+  const metaLen = Math.min(SNAPSHOT_META_BYTES, lenView[0] ?? 0);
+  const metaRaw = new Uint8Array(buf.sab, slotBase + metaLenOffsetBytes + 4, metaLen).slice();
+  let meta: SnapshotMetadata;
+  try {
+    meta = JSON.parse(textDecoder.decode(metaRaw)) as SnapshotMetadata;
+  } catch {
+    meta = {
+      tick: 0,
+      camX: 0,
+      camY: 0,
+      camZ: 0,
+      worldWidth: buf.viewCols,
+      worldHeight: buf.viewRows,
+      worldDepth: 1,
+      paused: false,
+      stocks: {},
+      unitCount: 0,
+      idleUnitCount: 0,
+      designatedCount: 0,
+      zWatches: [],
+      units: [],
+      buildings: [],
+      workOrders: [],
+    };
+  }
+  return { generation, viewCols: buf.viewCols, viewRows: buf.viewRows, cells, zWatchCells, meta };
+}
+
+export function decodeSnapshotCell(
+  frame: SnapshotFrame,
+  col: number,
+  row: number,
+): SnapshotCellView {
+  const base = (row * frame.viewCols + col) * CELL_STRIDE_U32;
+  const w0 = frame.cells[base + 0] ?? 0;
+  const w1 = frame.cells[base + 1] ?? 0;
+  const w2 = frame.cells[base + 2] ?? 0;
+  const w3 = frame.cells[base + 3] ?? 0;
+  const w4 = frame.cells[base + 4] ?? 0;
+  const w5 = frame.cells[base + 5] ?? 0;
+  const w6 = frame.cells[base + 6] ?? 0;
+  const w7 = frame.cells[base + 7] ?? 0;
+  const bFlags = (w7 >>> 8) & 0xff;
+  return {
+    shape: w0 & 0xff,
+    materialId: (w0 >>> 8) & 0xffff,
+    depthOffset: (w0 >>> 24) & 0xff,
+    tileFlags: w1 & 0xff,
+    liquidDepth: (w1 >>> 8) & 0xff,
+    spatterFlag: (w1 >>> 16) & 0xff,
+    designationFlag: (w1 >>> 24) & 0xff,
+    cliffMask: w2 & 0xff,
+    stockpileId: (w2 >>> 8) & 0xffff,
+    zoneRole: (w2 >>> 24) & 0xff,
+    buildingId: w3 & 0xffff,
+    workshopTypeId: (w3 >>> 16) & 0xfff,
+    buildingStatus: (w3 >>> 28) & 0xf,
+    buildingCropReady: (bFlags & 1) !== 0,
+    buildingUserSuspended: (bFlags & 2) !== 0,
+    topItemTypeId: w4 & 0xffff,
+    topItemMaterialId: (w4 >>> 16) & 0xffff,
+    topItemCount: w5 & 0xffffff,
+    topItemReserved: ((w5 >>> 24) & 1) !== 0,
+    topUnitId: w6 & 0xfffff,
+    topUnitCreatureTypeId: (w6 >>> 20) & 0xff,
+    topUnitFaction: (w6 >>> 28) & 0x3,
+    topUnitStatus: (w6 >>> 30) & 0x3,
+    topUnitHpPct: w7 & 0xff,
+    visibleZ: (w7 >>> 16) & 0xffff,
+  };
+}

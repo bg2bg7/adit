@@ -1,6 +1,16 @@
 import type { AditPlugin, Command, ReadonlyWorldView, TickEvent } from "@adit/protocol";
+import { createAutolaborPlugin } from "./autolabor";
 
-export const STD_PLUGINS: readonly AditPlugin[] = Object.freeze([]);
+export { type AutolaborConfig, createAutolaborPlugin } from "./autolabor";
+export { type ProspectReport, prospectWorld } from "./prospect";
+export {
+  parseQuickfortCsv,
+  type QuickfortGhostTile,
+  type QuickfortMode,
+  type QuickfortParseResult,
+} from "./quickfort";
+
+export const STD_PLUGINS: readonly AditPlugin[] = Object.freeze([createAutolaborPlugin()]);
 
 export function runPluginTickHooks(
   plugins: readonly AditPlugin[],

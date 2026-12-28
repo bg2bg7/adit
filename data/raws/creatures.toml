@@ -3,5 +3,13 @@ id = "DWARF"
 name = "Dwarf"
 glyph = "@"
 moveTicks = 3
-defaultLabors = ["MINING", "HAULING"]
+defaultLabors = ["MINING", "HAULING", "CARPENTRY", "MASONRY", "BREWING", "FARMING", "COOKING", "CONSTRUCTION", "COMBAT"]
 tags = ["CITIZEN", "DWARF"]
+
+[[creature]]
+id = "GOBLIN_RAIDER"
+name = "Goblin Raider"
+glyph = "g"
+moveTicks = 3
+defaultLabors = ["COMBAT"]
+tags = ["HOSTILE", "RAIDER"]

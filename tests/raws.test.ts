@@ -2,15 +2,22 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
+  ALL_LABOR_TAGS,
   compileRawRegistry,
   createStarterRawRegistry,
   getItemTypeDef,
   getMaterialDef,
+  getReactionDef,
+  getReactionsForWorkshop,
+  getWorkshopTypeDef,
   MAT_AIR,
   NO_ITEM_TYPE,
+  NUM_LABORS,
   requireCreatureTypeId,
   requireItemTypeId,
   requireMaterialId,
+  requireReactionId,
+  requireWorkshopTypeId,
   STARTER_RAW_SOURCES,
 } from "@adit/raws";
 
@@ -21,12 +28,22 @@ describe("@adit/raws TOML loader and immutable registry", () => {
     const materials = readFileSync(path.join(REPO_ROOT, "data/raws/materials.toml"), "utf8");
     const items = readFileSync(path.join(REPO_ROOT, "data/raws/items.toml"), "utf8");
     const creatures = readFileSync(path.join(REPO_ROOT, "data/raws/creatures.toml"), "utf8");
+    const workshops = readFileSync(path.join(REPO_ROOT, "data/raws/workshops.toml"), "utf8");
+    const reactions = readFileSync(path.join(REPO_ROOT, "data/raws/reactions.toml"), "utf8");
 
     expect(materials).toBe(STARTER_RAW_SOURCES.materials);
     expect(items).toBe(STARTER_RAW_SOURCES.items);
     expect(creatures).toBe(STARTER_RAW_SOURCES.creatures);
+    expect(workshops).toBe(STARTER_RAW_SOURCES.workshops);
+    expect(reactions).toBe(STARTER_RAW_SOURCES.reactions);
 
-    const diskRegistry = compileRawRegistry({ materials, items, creatures });
+    const diskRegistry = compileRawRegistry({
+      materials,
+      items,
+      creatures,
+      workshops,
+      reactions,
+    });
     const starter = createStarterRawRegistry();
 
     expect(diskRegistry).toEqual(starter);
@@ -34,32 +51,62 @@ describe("@adit/raws TOML loader and immutable registry", () => {
     expect(Object.isFrozen(starter.materialsById)).toBe(true);
     expect(Object.isFrozen(starter.itemTypesById)).toBe(true);
     expect(Object.isFrozen(starter.creatureTypesById)).toBe(true);
+    expect(Object.isFrozen(starter.workshopTypesById)).toBe(true);
+    expect(Object.isFrozen(starter.reactionsById)).toBe(true);
   });
 
-  test("resolves functional rock classes, tools, stackables, and dwarf", () => {
+  test("resolves functional rock classes, tools, stackables, Phase 2 workshops, reactions, and creatures", () => {
     const raws = createStarterRawRegistry();
     expect(raws.materialsById[MAT_AIR]).toBeUndefined();
+    expect(NUM_LABORS).toBe(9);
+    expect(ALL_LABOR_TAGS.length).toBe(9);
 
     const limestone = getMaterialDef(raws, requireMaterialId(raws, "LIMESTONE"));
     const obsidian = getMaterialDef(raws, requireMaterialId(raws, "OBSIDIAN"));
     const loam = getMaterialDef(raws, requireMaterialId(raws, "LOAM"));
+    const plumpHelmet = getMaterialDef(raws, requireMaterialId(raws, "PLUMP_HELMET"));
+    const wine = getMaterialDef(raws, requireMaterialId(raws, "DWARVEN_WINE"));
     const boulderId = requireItemTypeId(raws, "BOULDER");
     const pick = getItemTypeDef(raws, requireItemTypeId(raws, "PICK"));
     const boulder = getItemTypeDef(raws, boulderId);
     const dwarfId = requireCreatureTypeId(raws, "DWARF");
+    const raiderId = requireCreatureTypeId(raws, "GOBLIN_RAIDER");
 
     expect(limestone.materialClass).toBe("FLUX");
     expect(limestone.mineDropItemTypeId).toBe(boulderId);
     expect(obsidian.materialClass).toBe("OBSIDIAN");
     expect(loam.mineDropItemTypeId).toBe(NO_ITEM_TYPE);
+    expect(plumpHelmet.materialClass).toBe("PLANT");
+    expect(wine.materialClass).toBe("DRINK");
     expect(pick.isMiningTool).toBe(true);
     expect(pick.stackable).toBe(false);
     expect(boulder.stackable).toBe(true);
     expect(boulder.maxStack).toBe(100);
     expect(raws.creatureTypesById[dwarfId]?.code).toBe("DWARF");
+    expect(raws.creatureTypesById[raiderId]?.code).toBe("GOBLIN_RAIDER");
+
+    const stillId = requireWorkshopTypeId(raws, "STILL");
+    const still = getWorkshopTypeDef(raws, stillId);
+    expect(still.width).toBe(3);
+    expect(still.height).toBe(3);
+    expect(still.labor).toBe("BREWING");
+
+    const farmId = requireWorkshopTypeId(raws, "FARM_PLOT");
+    expect(getWorkshopTypeDef(raws, farmId).requiresSoilOrMud).toBe(true);
+
+    const doorId = requireWorkshopTypeId(raws, "DOOR_BUILDING");
+    expect(getWorkshopTypeDef(raws, doorId).isDoor).toBe(true);
+
+    const brew = getReactionDef(raws, requireReactionId(raws, "BREW_DRINK"));
+    expect(brew.workshopTypeId).toBe(stillId);
+    expect(brew.outputCounts).toEqual([5, 1]);
+    expect(brew.outputMaterialCodes).toEqual(["DWARVEN_WINE", "PLUMP_HELMET"]);
+
+    const carpReactions = getReactionsForWorkshop(raws, requireWorkshopTypeId(raws, "CARPENTER"));
+    expect(carpReactions.length).toBeGreaterThanOrEqual(4);
   });
 
-  test("rejects malformed TOML, duplicate IDs, unknown mineDropItem, and invalid maxStack", () => {
+  test("rejects malformed TOML, duplicate IDs, unknown references, and invalid maxStack", () => {
     expect(() =>
       compileRawRegistry({
         ...STARTER_RAW_SOURCES,
@@ -83,5 +130,25 @@ describe("@adit/raws TOML loader and immutable registry", () => {
         items: STARTER_RAW_SOURCES.items.replace("maxStack = 1", "maxStack = 5"),
       }),
     ).toThrow(/must have maxStack = 1/);
+
+    expect(() =>
+      compileRawRegistry({
+        ...STARTER_RAW_SOURCES,
+        reactions: STARTER_RAW_SOURCES.reactions.replace(
+          'workshopCode = "CARPENTER"',
+          'workshopCode = "MISSING_WS"',
+        ),
+      }),
+    ).toThrow(/Unknown workshopCode/);
+
+    expect(() =>
+      compileRawRegistry({
+        ...STARTER_RAW_SOURCES,
+        workshops: STARTER_RAW_SOURCES.workshops.replace(
+          'labor = "CARPENTRY"',
+          'labor = "NOPE_LABOR"',
+        ),
+      }),
+    ).toThrow(/Unknown workshop labor/);
   });
 });

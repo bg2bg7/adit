@@ -2,10 +2,14 @@ import {
   asCreatureTypeId,
   asItemTypeId,
   asMaterialId,
+  asReactionId,
+  asWorkshopTypeId,
   type CreatureTypeId,
   type ItemTypeId,
   type MaterialId,
   NO_ITEM_TYPE,
+  type ReactionId,
+  type WorkshopTypeId,
 } from "./ids";
 import { type RawTomlSources, STARTER_RAW_SOURCES } from "./starter";
 import { parseToml, type TomlDocument, type TomlTable } from "./toml";
@@ -20,12 +24,71 @@ export type MaterialClass =
   | "CLAY"
   | "SOIL"
   | "WOOD"
-  | "METAL";
+  | "METAL"
+  | "PLANT"
+  | "DRINK"
+  | "FOOD";
 
-export type LaborTag = "MINING" | "HAULING";
+export type LaborTag =
+  | "MINING"
+  | "HAULING"
+  | "CARPENTRY"
+  | "MASONRY"
+  | "BREWING"
+  | "FARMING"
+  | "COOKING"
+  | "CONSTRUCTION"
+  | "COMBAT";
 
 export const LABOR_BIT_MINING = 1 << 0;
 export const LABOR_BIT_HAULING = 1 << 1;
+export const LABOR_BIT_CARPENTRY = 1 << 2;
+export const LABOR_BIT_MASONRY = 1 << 3;
+export const LABOR_BIT_BREWING = 1 << 4;
+export const LABOR_BIT_FARMING = 1 << 5;
+export const LABOR_BIT_COOKING = 1 << 6;
+export const LABOR_BIT_CONSTRUCTION = 1 << 7;
+export const LABOR_BIT_COMBAT = 1 << 8;
+
+export const ALL_LABOR_TAGS: readonly LaborTag[] = Object.freeze([
+  "MINING",
+  "HAULING",
+  "CARPENTRY",
+  "MASONRY",
+  "BREWING",
+  "FARMING",
+  "COOKING",
+  "CONSTRUCTION",
+  "COMBAT",
+]);
+
+export const NUM_LABORS = ALL_LABOR_TAGS.length;
+
+export const LABOR_BIT_BY_TAG: Readonly<Record<LaborTag, number>> = Object.freeze({
+  MINING: LABOR_BIT_MINING,
+  HAULING: LABOR_BIT_HAULING,
+  CARPENTRY: LABOR_BIT_CARPENTRY,
+  MASONRY: LABOR_BIT_MASONRY,
+  BREWING: LABOR_BIT_BREWING,
+  FARMING: LABOR_BIT_FARMING,
+  COOKING: LABOR_BIT_COOKING,
+  CONSTRUCTION: LABOR_BIT_CONSTRUCTION,
+  COMBAT: LABOR_BIT_COMBAT,
+});
+
+export const LABOR_INDEX_BY_TAG: Readonly<Record<LaborTag, number>> = Object.freeze({
+  MINING: 0,
+  HAULING: 1,
+  CARPENTRY: 2,
+  MASONRY: 3,
+  BREWING: 4,
+  FARMING: 5,
+  COOKING: 6,
+  CONSTRUCTION: 7,
+  COMBAT: 8,
+});
+
+export type WorkshopKind = "WORKSHOP" | "FARM_PLOT" | "FURNITURE";
 
 const VALID_MATERIAL_CLASSES: ReadonlySet<string> = new Set<MaterialClass>([
   "FLUX",
@@ -38,12 +101,25 @@ const VALID_MATERIAL_CLASSES: ReadonlySet<string> = new Set<MaterialClass>([
   "SOIL",
   "WOOD",
   "METAL",
+  "PLANT",
+  "DRINK",
+  "FOOD",
 ]);
 
-const LABOR_BITS: Readonly<Record<string, number>> = {
-  MINING: LABOR_BIT_MINING,
-  HAULING: LABOR_BIT_HAULING,
-};
+const VALID_LABOR_TAGS: ReadonlySet<string> = new Set<LaborTag>(ALL_LABOR_TAGS);
+const VALID_WORKSHOP_KINDS: ReadonlySet<string> = new Set<WorkshopKind>([
+  "WORKSHOP",
+  "FARM_PLOT",
+  "FURNITURE",
+]);
+
+function isLaborTag(value: string): value is LaborTag {
+  return VALID_LABOR_TAGS.has(value);
+}
+
+function isWorkshopKind(value: string): value is WorkshopKind {
+  return VALID_WORKSHOP_KINDS.has(value);
+}
 
 export interface MaterialDef {
   readonly id: MaterialId;
@@ -76,6 +152,41 @@ export interface CreatureTypeDef {
   readonly tags: readonly string[];
 }
 
+export interface WorkshopTypeDef {
+  readonly id: WorkshopTypeId;
+  readonly code: string;
+  readonly name: string;
+  readonly kind: WorkshopKind;
+  readonly width: number;
+  readonly height: number;
+  readonly glyph: string;
+  readonly buildTicks: number;
+  readonly buildItemTypeIds: readonly ItemTypeId[];
+  readonly buildItemCount: number;
+  readonly requiresSoilOrMud: boolean;
+  readonly requiresSmoothedFloor: boolean;
+  readonly blocksMovement: boolean;
+  readonly isDoor: boolean;
+  readonly labor: LaborTag;
+  readonly laborBit: number;
+}
+
+export interface ReactionDef {
+  readonly id: ReactionId;
+  readonly code: string;
+  readonly name: string;
+  readonly workshopTypeId: WorkshopTypeId;
+  readonly labor: LaborTag;
+  readonly laborBit: number;
+  readonly workTicks: number;
+  readonly inputItemTypeIds: readonly ItemTypeId[];
+  readonly inputCounts: readonly number[];
+  readonly outputItemTypeIds: readonly ItemTypeId[];
+  readonly outputCounts: readonly number[];
+  readonly outputMaterialCodes: readonly string[];
+  readonly growTicks: number;
+}
+
 export interface RawRegistry {
   readonly materialsById: readonly (MaterialDef | undefined)[];
   readonly materialIdByCode: Readonly<Record<string, MaterialId>>;
@@ -83,6 +194,10 @@ export interface RawRegistry {
   readonly itemTypeIdByCode: Readonly<Record<string, ItemTypeId>>;
   readonly creatureTypesById: readonly (CreatureTypeDef | undefined)[];
   readonly creatureTypeIdByCode: Readonly<Record<string, CreatureTypeId>>;
+  readonly workshopTypesById: readonly (WorkshopTypeDef | undefined)[];
+  readonly workshopTypeIdByCode: Readonly<Record<string, WorkshopTypeId>>;
+  readonly reactionsById: readonly (ReactionDef | undefined)[];
+  readonly reactionIdByCode: Readonly<Record<string, ReactionId>>;
 }
 
 function assertExactKeys(table: TomlTable, allowed: readonly string[], ctx: string): void {
@@ -115,6 +230,14 @@ function requirePositiveInt(table: TomlTable, key: string, ctx: string): number 
   return val;
 }
 
+function requireNonNegativeInt(table: TomlTable, key: string, ctx: string): number {
+  const val = table[key];
+  if (typeof val !== "number" || !Number.isInteger(val) || val < 0) {
+    throw new Error(`Field "${key}" in ${ctx} must be a non-negative integer`);
+  }
+  return val;
+}
+
 function requireBoolean(table: TomlTable, key: string, ctx: string): boolean {
   const val = table[key];
   if (typeof val !== "boolean") {
@@ -127,6 +250,17 @@ function requireStringArray(table: TomlTable, key: string, ctx: string): readonl
   const val = table[key];
   if (!Array.isArray(val) || !val.every((v): v is string => typeof v === "string")) {
     throw new Error(`Field "${key}" in ${ctx} must be an array of strings`);
+  }
+  return Object.freeze([...val]);
+}
+
+function requirePositiveIntArray(table: TomlTable, key: string, ctx: string): readonly number[] {
+  const val = table[key];
+  if (
+    !Array.isArray(val) ||
+    !val.every((v): v is number => typeof v === "number" && Number.isInteger(v) && v > 0)
+  ) {
+    throw new Error(`Field "${key}" in ${ctx} must be an array of positive integers`);
   }
   return Object.freeze([...val]);
 }
@@ -158,7 +292,7 @@ function isMaterialClass(value: string): value is MaterialClass {
 }
 
 export function compileRawRegistry(sources: RawTomlSources): RawRegistry {
-  // 1. Parse and validate items first so material mineDropItem references can be checked.
+  // 1. Parse and validate items first so material/workshop/reaction references can be checked.
   const itemDoc = parseToml(sources.items);
   const itemTables = requireTableArray(itemDoc, "item", "items.toml");
   const itemTypesById: (ItemTypeDef | undefined)[] = [undefined];
@@ -265,14 +399,11 @@ export function compileRawRegistry(sources: RawTomlSources): RawRegistry {
     const defaultLabors: LaborTag[] = [];
     let defaultLaborMask = 0;
     for (const labor of laborStrs) {
-      const bit = LABOR_BITS[labor];
-      if (bit === undefined) {
+      if (!isLaborTag(labor)) {
         throw new Error(`Unknown defaultLabor "${labor}" in ${ctx}`);
       }
-      defaultLaborMask |= bit;
-      if (labor === "MINING" || labor === "HAULING") {
-        defaultLabors.push(labor);
-      }
+      defaultLaborMask |= LABOR_BIT_BY_TAG[labor];
+      defaultLabors.push(labor);
     }
     const tags = requireStringArray(table, "tags", ctx);
     const id = asCreatureTypeId(i + 1);
@@ -290,6 +421,197 @@ export function compileRawRegistry(sources: RawTomlSources): RawRegistry {
     creatureTypeIdByCode[code] = id;
   }
 
+  // 4. Parse and validate workshops / farm plots / furniture buildings.
+  const wsDoc = parseToml(sources.workshops);
+  const wsTables = requireTableArray(wsDoc, "workshop", "workshops.toml");
+  const workshopTypesById: (WorkshopTypeDef | undefined)[] = [undefined];
+  const workshopTypeIdByCode: Record<string, WorkshopTypeId> = Object.create(null);
+
+  for (let i = 0; i < wsTables.length; i++) {
+    const table = wsTables[i];
+    if (table === undefined) continue;
+    const ctx = `workshops.toml [[workshop]] #${i + 1}`;
+    assertExactKeys(
+      table,
+      [
+        "id",
+        "name",
+        "kind",
+        "width",
+        "height",
+        "glyph",
+        "buildTicks",
+        "buildItemCodes",
+        "buildItemCount",
+        "requiresSoilOrMud",
+        "requiresSmoothedFloor",
+        "blocksMovement",
+        "isDoor",
+        "labor",
+      ],
+      ctx,
+    );
+    const code = requireString(table, "id", ctx);
+    if (code in workshopTypeIdByCode) {
+      throw new Error(`Duplicate workshop id "${code}" in ${ctx}`);
+    }
+    const name = requireString(table, "name", ctx);
+    const kindStr = requireString(table, "kind", ctx);
+    if (!isWorkshopKind(kindStr)) {
+      throw new Error(`Unknown workshop kind "${kindStr}" in ${ctx}`);
+    }
+    const width = requirePositiveInt(table, "width", ctx);
+    const height = requirePositiveInt(table, "height", ctx);
+    const glyph = requireString(table, "glyph", ctx);
+    const buildTicks = requirePositiveInt(table, "buildTicks", ctx);
+    const buildItemCodes = requireStringArray(table, "buildItemCodes", ctx);
+    const buildItemCount = requireNonNegativeInt(table, "buildItemCount", ctx);
+    if (buildItemCount > 0 && buildItemCodes.length === 0) {
+      throw new Error(
+        `Workshop "${code}" requires ${buildItemCount} items but buildItemCodes is empty`,
+      );
+    }
+    const buildItemTypeIds: ItemTypeId[] = [];
+    for (const itemCode of buildItemCodes) {
+      const resolved = itemTypeIdByCode[itemCode];
+      if (resolved === undefined) {
+        throw new Error(`Unknown buildItemCode "${itemCode}" in ${ctx}`);
+      }
+      buildItemTypeIds.push(resolved);
+    }
+    const requiresSoilOrMud = requireBoolean(table, "requiresSoilOrMud", ctx);
+    const requiresSmoothedFloor = requireBoolean(table, "requiresSmoothedFloor", ctx);
+    const blocksMovement = requireBoolean(table, "blocksMovement", ctx);
+    const isDoor = requireBoolean(table, "isDoor", ctx);
+    const laborStr = requireString(table, "labor", ctx);
+    if (!isLaborTag(laborStr)) {
+      throw new Error(`Unknown workshop labor "${laborStr}" in ${ctx}`);
+    }
+    const id = asWorkshopTypeId(i + 1);
+    const def: WorkshopTypeDef = Object.freeze({
+      id,
+      code,
+      name,
+      kind: kindStr,
+      width,
+      height,
+      glyph,
+      buildTicks,
+      buildItemTypeIds: Object.freeze(buildItemTypeIds),
+      buildItemCount,
+      requiresSoilOrMud,
+      requiresSmoothedFloor,
+      blocksMovement,
+      isDoor,
+      labor: laborStr,
+      laborBit: LABOR_BIT_BY_TAG[laborStr],
+    });
+    workshopTypesById.push(def);
+    workshopTypeIdByCode[code] = id;
+  }
+
+  // 5. Parse and validate reactions.
+  const reactDoc = parseToml(sources.reactions);
+  const reactTables = requireTableArray(reactDoc, "reaction", "reactions.toml");
+  const reactionsById: (ReactionDef | undefined)[] = [undefined];
+  const reactionIdByCode: Record<string, ReactionId> = Object.create(null);
+
+  for (let i = 0; i < reactTables.length; i++) {
+    const table = reactTables[i];
+    if (table === undefined) continue;
+    const ctx = `reactions.toml [[reaction]] #${i + 1}`;
+    assertExactKeys(
+      table,
+      [
+        "id",
+        "name",
+        "workshopCode",
+        "labor",
+        "workTicks",
+        "inputItemCodes",
+        "inputCounts",
+        "outputItemCodes",
+        "outputCounts",
+        "outputMaterialCodes",
+        "growTicks",
+      ],
+      ctx,
+    );
+    const code = requireString(table, "id", ctx);
+    if (code in reactionIdByCode) {
+      throw new Error(`Duplicate reaction id "${code}" in ${ctx}`);
+    }
+    const name = requireString(table, "name", ctx);
+    const workshopCode = requireString(table, "workshopCode", ctx);
+    const workshopTypeId = workshopTypeIdByCode[workshopCode];
+    if (workshopTypeId === undefined) {
+      throw new Error(`Unknown workshopCode "${workshopCode}" in ${ctx}`);
+    }
+    const laborStr = requireString(table, "labor", ctx);
+    if (!isLaborTag(laborStr)) {
+      throw new Error(`Unknown reaction labor "${laborStr}" in ${ctx}`);
+    }
+    const workTicks = requirePositiveInt(table, "workTicks", ctx);
+    const inputItemCodes = requireStringArray(table, "inputItemCodes", ctx);
+    const inputCounts = requirePositiveIntArray(table, "inputCounts", ctx);
+    if (inputItemCodes.length !== inputCounts.length) {
+      throw new Error(`Reaction "${code}" inputItemCodes and inputCounts length mismatch`);
+    }
+    const inputItemTypeIds: ItemTypeId[] = [];
+    for (const ic of inputItemCodes) {
+      const resolved = itemTypeIdByCode[ic];
+      if (resolved === undefined) {
+        throw new Error(`Unknown inputItemCode "${ic}" in ${ctx}`);
+      }
+      inputItemTypeIds.push(resolved);
+    }
+
+    const outputItemCodes = requireStringArray(table, "outputItemCodes", ctx);
+    const outputCounts = requirePositiveIntArray(table, "outputCounts", ctx);
+    const outputMaterialCodes = requireStringArray(table, "outputMaterialCodes", ctx);
+    if (
+      outputItemCodes.length !== outputCounts.length ||
+      outputItemCodes.length !== outputMaterialCodes.length
+    ) {
+      throw new Error(
+        `Reaction "${code}" outputItemCodes, outputCounts, and outputMaterialCodes length mismatch`,
+      );
+    }
+    const outputItemTypeIds: ItemTypeId[] = [];
+    for (const oc of outputItemCodes) {
+      const resolved = itemTypeIdByCode[oc];
+      if (resolved === undefined) {
+        throw new Error(`Unknown outputItemCode "${oc}" in ${ctx}`);
+      }
+      outputItemTypeIds.push(resolved);
+    }
+    for (const mc of outputMaterialCodes) {
+      if (mc !== "INHERIT" && !(mc in materialIdByCode)) {
+        throw new Error(`Unknown outputMaterialCode "${mc}" in ${ctx}`);
+      }
+    }
+    const growTicks = requireNonNegativeInt(table, "growTicks", ctx);
+
+    const id = asReactionId(i + 1);
+    const def: ReactionDef = Object.freeze({
+      id,
+      code,
+      name,
+      workshopTypeId,
+      labor: laborStr,
+      laborBit: LABOR_BIT_BY_TAG[laborStr],
+      workTicks,
+      inputItemTypeIds: Object.freeze(inputItemTypeIds),
+      inputCounts,
+      outputItemTypeIds: Object.freeze(outputItemTypeIds),
+      outputCounts,
+      outputMaterialCodes,
+      growTicks,
+    });
+    reactionsById.push(def);
+    reactionIdByCode[code] = id;
+  }
+
   return Object.freeze({
     materialsById: Object.freeze(materialsById),
     materialIdByCode: Object.freeze(materialIdByCode),
@@ -297,6 +619,10 @@ export function compileRawRegistry(sources: RawTomlSources): RawRegistry {
     itemTypeIdByCode: Object.freeze(itemTypeIdByCode),
     creatureTypesById: Object.freeze(creatureTypesById),
     creatureTypeIdByCode: Object.freeze(creatureTypeIdByCode),
+    workshopTypesById: Object.freeze(workshopTypesById),
+    workshopTypeIdByCode: Object.freeze(workshopTypeIdByCode),
+    reactionsById: Object.freeze(reactionsById),
+    reactionIdByCode: Object.freeze(reactionIdByCode),
   });
 }
 
@@ -328,6 +654,22 @@ export function getCreatureTypeDef(raws: RawRegistry, id: CreatureTypeId): Creat
   return def;
 }
 
+export function getWorkshopTypeDef(raws: RawRegistry, id: WorkshopTypeId): WorkshopTypeDef {
+  const def = raws.workshopTypesById[id];
+  if (def === undefined) {
+    throw new RangeError(`Unknown WorkshopTypeId: ${id}`);
+  }
+  return def;
+}
+
+export function getReactionDef(raws: RawRegistry, id: ReactionId): ReactionDef {
+  const def = raws.reactionsById[id];
+  if (def === undefined) {
+    throw new RangeError(`Unknown ReactionId: ${id}`);
+  }
+  return def;
+}
+
 export function requireMaterialId(raws: RawRegistry, code: string): MaterialId {
   const id = raws.materialIdByCode[code];
   if (id === undefined) {
@@ -350,4 +692,34 @@ export function requireCreatureTypeId(raws: RawRegistry, code: string): Creature
     throw new Error(`Unknown creature code: ${code}`);
   }
   return id;
+}
+
+export function requireWorkshopTypeId(raws: RawRegistry, code: string): WorkshopTypeId {
+  const id = raws.workshopTypeIdByCode[code];
+  if (id === undefined) {
+    throw new Error(`Unknown workshop code: ${code}`);
+  }
+  return id;
+}
+
+export function requireReactionId(raws: RawRegistry, code: string): ReactionId {
+  const id = raws.reactionIdByCode[code];
+  if (id === undefined) {
+    throw new Error(`Unknown reaction code: ${code}`);
+  }
+  return id;
+}
+
+export function getReactionsForWorkshop(
+  raws: RawRegistry,
+  workshopTypeId: WorkshopTypeId,
+): readonly ReactionDef[] {
+  const out: ReactionDef[] = [];
+  for (let i = 1; i < raws.reactionsById.length; i++) {
+    const def = raws.reactionsById[i];
+    if (def !== undefined && def.workshopTypeId === workshopTypeId) {
+      out.push(def);
+    }
+  }
+  return Object.freeze(out);
 }

@@ -1,4 +1,4 @@
-import { NO_REGION, type TileIndex } from "@adit/raws";
+import { asTileIndex, NO_REGION, type TileIndex } from "@adit/raws";
 import {
   coordsToIndex,
   getTileShape,
@@ -13,86 +13,101 @@ import {
 } from "./grid";
 import { forEachWalkableNeighbor, getTileRegion, type RegionIndex } from "./regions";
 
-interface HeapNode {
-  readonly tile: TileIndex;
-  readonly g: number;
-  readonly h: number;
-  readonly f: number;
+/**
+ * Reusable flat typed-array scratch buffer for allocation-free deterministic 3D A*.
+ * Generation stamping avoids clearing entire arrays between path queries.
+ */
+export interface PathScratch {
+  generation: number;
+  readonly capacity: number;
+  readonly gGen: Uint32Array;
+  readonly cGen: Uint32Array;
+  readonly gScore: Int32Array;
+  readonly cameFrom: Int32Array;
+  readonly heapTile: Int32Array;
+  readonly heapG: Int32Array;
+  readonly heapH: Int32Array;
+  readonly heapF: Int32Array;
 }
 
-function compareNodes(a: HeapNode, b: HeapNode): number {
-  if (a.f !== b.f) return a.f - b.f;
-  if (a.h !== b.h) return a.h - b.h;
-  return a.tile - b.tile;
+export function createPathScratch(tileCount: number): PathScratch {
+  return {
+    generation: 1,
+    capacity: tileCount,
+    gGen: new Uint32Array(tileCount),
+    cGen: new Uint32Array(tileCount),
+    gScore: new Int32Array(tileCount),
+    cameFrom: new Int32Array(tileCount),
+    heapTile: new Int32Array(Math.max(1024, Math.min(tileCount, 65536))),
+    heapG: new Int32Array(Math.max(1024, Math.min(tileCount, 65536))),
+    heapH: new Int32Array(Math.max(1024, Math.min(tileCount, 65536))),
+    heapF: new Int32Array(Math.max(1024, Math.min(tileCount, 65536))),
+  };
 }
 
-function heapPush(heap: HeapNode[], node: HeapNode): void {
-  heap.push(node);
-  let i = heap.length - 1;
-  while (i > 0) {
-    const parentIdx = (i - 1) >> 1;
-    const cur = heap[i];
-    const parent = heap[parentIdx];
-    if (cur === undefined || parent === undefined || compareNodes(cur, parent) >= 0) break;
-    heap[i] = parent;
-    heap[parentIdx] = cur;
-    i = parentIdx;
+function nextGeneration(scratch: PathScratch): number {
+  scratch.generation += 1;
+  if (scratch.generation >= 0xfffffffe) {
+    scratch.gGen.fill(0);
+    scratch.cGen.fill(0);
+    scratch.generation = 1;
   }
+  return scratch.generation;
 }
 
-function heapPop(heap: HeapNode[]): HeapNode | undefined {
-  if (heap.length === 0) return undefined;
-  const top = heap[0];
-  const last = heap.pop();
-  if (heap.length > 0 && last !== undefined) {
-    heap[0] = last;
-    let i = 0;
-    const len = heap.length;
-    while (true) {
-      const left = (i << 1) + 1;
-      const right = left + 1;
-      let smallest = i;
-      const sNode = heap[smallest];
-      const lNode = left < len ? heap[left] : undefined;
-      const rNode = right < len ? heap[right] : undefined;
-      if (lNode !== undefined && sNode !== undefined && compareNodes(lNode, sNode) < 0) {
-        smallest = left;
-      }
-      const smNode = heap[smallest];
-      if (rNode !== undefined && smNode !== undefined && compareNodes(rNode, smNode) < 0) {
-        smallest = right;
-      }
-      if (smallest === i) break;
-      const cur = heap[i];
-      const swap = heap[smallest];
-      if (cur === undefined || swap === undefined) break;
-      heap[i] = swap;
-      heap[smallest] = cur;
-      i = smallest;
-    }
-  }
-  return top;
+function compareHeapEntries(scratch: PathScratch, a: number, b: number): number {
+  const af = scratch.heapF[a] ?? 0;
+  const bf = scratch.heapF[b] ?? 0;
+  if (af !== bf) return af - bf;
+  const ah = scratch.heapH[a] ?? 0;
+  const bh = scratch.heapH[b] ?? 0;
+  if (ah !== bh) return ah - bh;
+  return (scratch.heapTile[a] ?? 0) - (scratch.heapTile[b] ?? 0);
 }
 
-function heuristic3D(grid: VoxelGrid, a: TileIndex, b: TileIndex): number {
-  const dx = Math.abs(indexToX(grid, a) - indexToX(grid, b));
-  const dy = Math.abs(indexToY(grid, a) - indexToY(grid, b));
-  const dz = Math.abs(indexToZ(grid, a) - indexToZ(grid, b));
+function swapHeapEntries(scratch: PathScratch, a: number, b: number): void {
+  const t = scratch.heapTile[a] ?? 0;
+  const g = scratch.heapG[a] ?? 0;
+  const h = scratch.heapH[a] ?? 0;
+  const f = scratch.heapF[a] ?? 0;
+  scratch.heapTile[a] = scratch.heapTile[b] ?? 0;
+  scratch.heapG[a] = scratch.heapG[b] ?? 0;
+  scratch.heapH[a] = scratch.heapH[b] ?? 0;
+  scratch.heapF[a] = scratch.heapF[b] ?? 0;
+  scratch.heapTile[b] = t;
+  scratch.heapG[b] = g;
+  scratch.heapH[b] = h;
+  scratch.heapF[b] = f;
+}
+
+function heuristic3DCoords(
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+): number {
+  const dx = Math.abs(ax - bx);
+  const dy = Math.abs(ay - by);
+  const dz = Math.abs(az - bz);
   const diag = Math.min(dx, dy);
   const ortho = Math.max(dx, dy) - diag;
   return diag * 1414 + ortho * 1000 + dz * 1000;
 }
 
 /**
- * Deterministic 3D A* with O(1) WalkableRegion pre-filter and strict tie-breaking
- * on (f, h, tileIndex). Returns the path EXCLUDING startTile and INCLUDING goalTile,
- * or null if unreachable. Returns [] if startTile === goalTile.
+ * Deterministic 3D A* with O(1) WalkableRegion pre-filter, generation-stamped flat
+ * TypedArrays, and strict tie-breaking on (f, h, tileIndex).
+ * Returns path EXCLUDING startTile and INCLUDING goalTile, or null if unreachable.
  */
 export function findPath3D(
   grid: VoxelGrid,
   regions: RegionIndex,
   startTile: TileIndex,
   goalTile: TileIndex,
+  scratchArg?: PathScratch,
+  maxExpanded = 16384,
 ): TileIndex[] | null {
   if (startTile === goalTile) return [];
 
@@ -102,40 +117,103 @@ export function findPath3D(
     return null;
   }
 
-  const open: HeapNode[] = [];
-  const gScore = new Map<TileIndex, number>();
-  const cameFrom = new Map<TileIndex, TileIndex>();
-  const closed = new Set<TileIndex>();
+  const scratch =
+    scratchArg !== undefined && scratchArg.capacity >= grid.tileCount
+      ? scratchArg
+      : createPathScratch(grid.tileCount);
 
-  const h0 = heuristic3D(grid, startTile, goalTile);
-  gScore.set(startTile, 0);
-  heapPush(open, { tile: startTile, g: 0, h: h0, f: h0 });
+  const gen = nextGeneration(scratch);
+  const gx = indexToX(grid, goalTile);
+  const gy = indexToY(grid, goalTile);
+  const gz = indexToZ(grid, goalTile);
+  const sx = indexToX(grid, startTile);
+  const sy = indexToY(grid, startTile);
+  const sz = indexToZ(grid, startTile);
 
-  while (open.length > 0) {
-    const cur = heapPop(open);
-    if (cur === undefined) break;
-    if (closed.has(cur.tile)) continue;
-    if (cur.tile === goalTile) {
+  const heapCap = scratch.heapTile.length;
+  let heapLen = 0;
+
+  const push = (tile: number, g: number, h: number, f: number): void => {
+    if (heapLen >= heapCap) return;
+    let i = heapLen;
+    heapLen += 1;
+    scratch.heapTile[i] = tile;
+    scratch.heapG[i] = g;
+    scratch.heapH[i] = h;
+    scratch.heapF[i] = f;
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (compareHeapEntries(scratch, i, parent) >= 0) break;
+      swapHeapEntries(scratch, i, parent);
+      i = parent;
+    }
+  };
+
+  const pop = (): number => {
+    const topTile = scratch.heapTile[0] ?? 0;
+    heapLen -= 1;
+    if (heapLen > 0) {
+      scratch.heapTile[0] = scratch.heapTile[heapLen] ?? 0;
+      scratch.heapG[0] = scratch.heapG[heapLen] ?? 0;
+      scratch.heapH[0] = scratch.heapH[heapLen] ?? 0;
+      scratch.heapF[0] = scratch.heapF[heapLen] ?? 0;
+      let i = 0;
+      while (true) {
+        const left = (i << 1) + 1;
+        const right = left + 1;
+        let smallest = i;
+        if (left < heapLen && compareHeapEntries(scratch, left, smallest) < 0) {
+          smallest = left;
+        }
+        if (right < heapLen && compareHeapEntries(scratch, right, smallest) < 0) {
+          smallest = right;
+        }
+        if (smallest === i) break;
+        swapHeapEntries(scratch, i, smallest);
+        i = smallest;
+      }
+    }
+    return topTile;
+  };
+
+  const h0 = heuristic3DCoords(sx, sy, sz, gx, gy, gz);
+  scratch.gGen[startTile] = gen;
+  scratch.gScore[startTile] = 0;
+  scratch.cameFrom[startTile] = -1;
+  push(startTile, 0, h0, h0);
+
+  let expanded = 0;
+  while (heapLen > 0 && expanded < maxExpanded) {
+    const curTile = pop();
+    if (scratch.cGen[curTile] === gen) continue;
+    if (curTile === goalTile) {
       const path: TileIndex[] = [];
-      let trace: TileIndex | undefined = goalTile;
-      while (trace !== undefined && trace !== startTile) {
-        path.push(trace);
-        trace = cameFrom.get(trace);
+      let trace: number = goalTile;
+      while (trace !== -1 && trace !== startTile) {
+        path.push(asTileIndex(trace));
+        trace = scratch.cameFrom[trace] ?? -1;
       }
       path.reverse();
       return path;
     }
-    closed.add(cur.tile);
+    scratch.cGen[curTile] = gen;
+    expanded += 1;
+    const curG = scratch.gScore[curTile] ?? 0;
 
-    forEachWalkableNeighbor(grid, cur.tile, (neighbor, stepCost) => {
-      if (closed.has(neighbor)) return;
-      const tentativeG = cur.g + stepCost;
-      const prevG = gScore.get(neighbor);
-      if (prevG === undefined || tentativeG < prevG) {
-        gScore.set(neighbor, tentativeG);
-        cameFrom.set(neighbor, cur.tile);
-        const h = heuristic3D(grid, neighbor, goalTile);
-        heapPush(open, { tile: neighbor, g: tentativeG, h, f: tentativeG + h });
+    forEachWalkableNeighbor(grid, asTileIndex(curTile), (neighbor, stepCost) => {
+      if (scratch.cGen[neighbor] === gen) return;
+      const tentativeG = curG + stepCost;
+      const visitedG = scratch.gGen[neighbor] === gen;
+      const prevG = visitedG ? (scratch.gScore[neighbor] ?? 0) : 0x7fffffff;
+      if (!visitedG || tentativeG < prevG) {
+        scratch.gGen[neighbor] = gen;
+        scratch.gScore[neighbor] = tentativeG;
+        scratch.cameFrom[neighbor] = curTile;
+        const nx = indexToX(grid, neighbor);
+        const ny = indexToY(grid, neighbor);
+        const nz = indexToZ(grid, neighbor);
+        const h = heuristic3DCoords(nx, ny, nz, gx, gy, gz);
+        push(neighbor, tentativeG, h, tentativeG + h);
       }
     });
   }

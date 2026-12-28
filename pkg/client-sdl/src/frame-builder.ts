@@ -1,0 +1,560 @@
+import type { SnapshotCellView, SnapshotFrame } from "@adit/protocol";
+import { decodeSnapshotCell, ZWATCH_SIZE } from "@adit/protocol";
+import { ALL_LABOR_TAGS, LABOR_BIT_BY_TAG, type RawRegistry } from "@adit/raws";
+import { glyphUv, WALL_MASK_BASE_GLYPH } from "./atlas";
+import { matchTilesetOverride, type RgbaColor, type TilesetPack } from "./tileset";
+import {
+  type ClientUiState,
+  formatKeybindHintBar,
+  getFilteredItems,
+  inspectCursorTile,
+} from "./ui";
+
+export interface LayerQuadCounts {
+  terrain: number;
+  fluid: number;
+  structures: number;
+  items: number;
+  units: number;
+  overlays: number;
+  ui: number;
+  zWatch: number;
+}
+
+export interface FrameGeometry {
+  readonly mapPositions: Float32Array;
+  readonly mapUvs: Float32Array;
+  readonly mapColors: Uint8Array;
+  readonly mapIndices: Uint32Array;
+  readonly mapVertexCount: number;
+  readonly mapIndexCount: number;
+  readonly uiPositions: Float32Array;
+  readonly uiUvs: Float32Array;
+  readonly uiColors: Uint8Array;
+  readonly uiIndices: Uint32Array;
+  readonly uiVertexCount: number;
+  readonly uiIndexCount: number;
+  readonly sidebarX: number;
+  readonly totalWidthPx: number;
+  readonly totalHeightPx: number;
+  readonly layerCounts: LayerQuadCounts;
+}
+
+interface QuadBatch {
+  positions: number[];
+  uvs: number[];
+  colors: number[];
+  indices: number[];
+  quadCount: number;
+}
+
+function createBatch(): QuadBatch {
+  return { positions: [], uvs: [], colors: [], indices: [], quadCount: 0 };
+}
+
+function pushQuad(
+  batch: QuadBatch,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  glyphCode: number,
+  r: number,
+  g: number,
+  b: number,
+  a: number,
+): void {
+  const [u0, v0, u1, v1] = glyphUv(glyphCode);
+  const vBase = batch.quadCount * 4;
+  batch.positions.push(x, y, x + w, y, x + w, y + h, x, y + h);
+  batch.uvs.push(u0, v0, u1, v0, u1, v1, u0, v1);
+  for (let i = 0; i < 4; i++) {
+    batch.colors.push(r & 0xff, g & 0xff, b & 0xff, a & 0xff);
+  }
+  batch.indices.push(vBase, vBase + 1, vBase + 2, vBase, vBase + 2, vBase + 3);
+  batch.quadCount += 1;
+}
+
+function pushSolidRect(
+  batch: QuadBatch,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+  g: number,
+  b: number,
+  a: number,
+): void {
+  pushQuad(batch, x, y, w, h, 0xff, r, g, b, a);
+}
+
+function drawText(
+  batch: QuadBatch,
+  text: string,
+  x: number,
+  y: number,
+  cellW: number,
+  cellH: number,
+  color: RgbaColor,
+): void {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x20 && code <= 0x7e) {
+      pushQuad(batch, x + i * cellW, y, cellW, cellH, code, color[0], color[1], color[2], color[3]);
+    }
+  }
+}
+
+function pal(pack: TilesetPack, index: number): RgbaColor {
+  return pack.palette[index] ?? [200, 200, 200, 255];
+}
+
+function dimColor(color: RgbaColor, depthOffset: number): RgbaColor {
+  if (depthOffset <= 0) return color;
+  // Smooth falloff across 1..15 z-levels below camera.
+  const factor = Math.max(0.22, 1 - depthOffset * 0.052);
+  return [
+    Math.round(color[0] * factor),
+    Math.round(color[1] * factor),
+    Math.round(color[2] * factor),
+    color[3],
+  ];
+}
+
+function materialColor(pack: TilesetPack, matClass: string | undefined): RgbaColor {
+  switch (matClass) {
+    case "SOIL":
+      return pal(pack, 6);
+    case "FLUX":
+      return pal(pack, 15);
+    case "SEDIMENTARY":
+      return pal(pack, 14);
+    case "OBSIDIAN":
+      return pal(pack, 8);
+    case "IRON_ORE":
+      return pal(pack, 12);
+    case "COAL":
+      return pal(pack, 8);
+    case "WOOD":
+      return pal(pack, 6);
+    case "PLANT":
+      return pal(pack, 10);
+    case "DRINK":
+      return pal(pack, 13);
+    case "FOOD":
+      return pal(pack, 14);
+    default:
+      return pal(pack, 7);
+  }
+}
+
+function terrainGlyphForCell(cell: SnapshotCellView, wallMask: number): number {
+  switch (cell.shape) {
+    case 0:
+      return 0x20; // OPEN_SPACE
+    case 1:
+      return WALL_MASK_BASE_GLYPH + (wallMask & 0x0f); // Box-drawing wall
+    case 2:
+      return (cell.tileFlags & 4) !== 0 ? 0x2b : 0x2e; // '+' smoothed / '.' floor
+    case 3:
+      return 0x1e; // ▲ ramp up
+    case 4:
+      return 0x3c; // '<' up stair
+    case 5:
+      return 0x3e; // '>' down stair
+    case 6:
+      return 0x58; // 'X' up/down stair
+    default:
+      return 0x2e;
+  }
+}
+
+function computeWallBitmask(snapshot: SnapshotFrame, col: number, row: number): number {
+  let mask = 0;
+  const isWall = (c: number, r: number): boolean => {
+    if (c < 0 || c >= snapshot.viewCols || r < 0 || r >= snapshot.viewRows) return false;
+    return (snapshot.cells[(r * snapshot.viewCols + c) * 8] ?? 0) % 256 === 1;
+  };
+  if (isWall(col, row - 1)) mask |= 1;
+  if (isWall(col + 1, row)) mask |= 2;
+  if (isWall(col, row + 1)) mask |= 4;
+  if (isWall(col - 1, row)) mask |= 8;
+  return mask;
+}
+
+export const SIDEBAR_UI_COLS = 44;
+
+/**
+ * Pure 5-layer FrameInstanceBuilder producing flat typed quad/index buffers
+ * ready for SDL_RenderGeometryRaw (or HeadlessRenderBackend inspection).
+ */
+export function buildFrameGeometry(
+  snapshot: SnapshotFrame,
+  ui: ClientUiState,
+  tileset: TilesetPack,
+  raws: RawRegistry,
+): FrameGeometry {
+  const tw = tileset.tileWidth;
+  const th = tileset.tileHeight;
+  const uw = tileset.uiWidth;
+  const uh = tileset.uiHeight;
+
+  const mapWidthPx = snapshot.viewCols * tw;
+  const mapHeightPx = snapshot.viewRows * th;
+  const sidebarWidthPx = SIDEBAR_UI_COLS * uw;
+  const totalWidthPx = mapWidthPx + sidebarWidthPx;
+  const totalHeightPx = mapHeightPx;
+
+  const mapBatch = createBatch();
+  const uiBatch = createBatch();
+  const layerCounts: LayerQuadCounts = {
+    terrain: 0,
+    fluid: 0,
+    structures: 0,
+    items: 0,
+    units: 0,
+    overlays: 0,
+    ui: 0,
+    zWatch: 0,
+  };
+
+  // Pre-index quickfort ghosts on the visible camera z.
+  const ghostByCoord = new Map<string, string>();
+  for (const g of ui.quickfortGhosts) {
+    if (g.z === snapshot.meta.camZ) {
+      ghostByCoord.set(`${g.x},${g.y}`, g.token);
+    }
+  }
+
+  for (let row = 0; row < snapshot.viewRows; row++) {
+    for (let col = 0; col < snapshot.viewCols; col++) {
+      const cell = decodeSnapshotCell(snapshot, col, row);
+      const px = col * tw;
+      const py = row * th;
+      const wx = snapshot.meta.camX + col;
+      const wy = snapshot.meta.camY + row;
+      const matDef = raws.materialsById[cell.materialId];
+
+      // --- Layer 1: Terrain base + smoothed motif + 15-z depth dimming + 1px cliff contour ---
+      const wallMask = cell.shape === 1 ? computeWallBitmask(snapshot, col, row) : 0;
+      const baseColor = dimColor(materialColor(tileset, matDef?.materialClass), cell.depthOffset);
+      const bgColor = dimColor(pal(tileset, 0), cell.depthOffset);
+      pushSolidRect(mapBatch, px, py, tw, th, bgColor[0], bgColor[1], bgColor[2], 255);
+      const tGlyph = terrainGlyphForCell(cell, wallMask);
+      pushQuad(mapBatch, px, py, tw, th, tGlyph, baseColor[0], baseColor[1], baseColor[2], 255);
+      layerCounts.terrain += 2;
+
+      if (cell.cliffMask !== 0) {
+        if ((cell.cliffMask & 1) !== 0) {
+          pushSolidRect(mapBatch, px, py, tw, 1, 8, 8, 12, 220);
+          layerCounts.terrain += 1;
+        }
+        if ((cell.cliffMask & 2) !== 0) {
+          pushSolidRect(mapBatch, px + tw - 1, py, 1, th, 8, 8, 12, 220);
+          layerCounts.terrain += 1;
+        }
+        if ((cell.cliffMask & 4) !== 0) {
+          pushSolidRect(mapBatch, px, py + th - 1, tw, 1, 8, 8, 12, 220);
+          layerCounts.terrain += 1;
+        }
+        if ((cell.cliffMask & 8) !== 0) {
+          pushSolidRect(mapBatch, px, py, 1, th, 8, 8, 12, 220);
+          layerCounts.terrain += 1;
+        }
+      }
+
+      // --- Layer 2: Fractional N/7 vertical fluid fill + surface spatter tint ---
+      if (cell.liquidDepth > 0) {
+        const fillH = Math.max(2, Math.round((th * Math.min(7, cell.liquidDepth)) / 7));
+        const blue = dimColor(pal(tileset, 9), cell.depthOffset);
+        pushSolidRect(mapBatch, px, py + th - fillH, tw, fillH, blue[0], blue[1], blue[2], 190);
+        layerCounts.fluid += 1;
+      }
+      if (cell.spatterFlag > 0) {
+        const sc: RgbaColor =
+          cell.spatterFlag === 2
+            ? [176, 36, 36, 95] // BLOOD
+            : cell.spatterFlag === 3
+              ? [136, 152, 48, 95] // VOMIT
+              : [120, 88, 52, 85]; // MUD
+        pushSolidRect(mapBatch, px + 2, py + 2, tw - 4, th - 4, sc[0], sc[1], sc[2], sc[3]);
+        layerCounts.fluid += 1;
+      }
+
+      // --- Layer 3: Structures, workshops, doors, stockpile borders, zone tints ---
+      if (cell.zoneRole > 0) {
+        const zc: RgbaColor =
+          cell.zoneRole === 1
+            ? [80, 120, 210, 50]
+            : cell.zoneRole === 2
+              ? [210, 180, 70, 50]
+              : [70, 190, 110, 50];
+        pushSolidRect(mapBatch, px, py, tw, th, zc[0], zc[1], zc[2], zc[3]);
+        layerCounts.structures += 1;
+      }
+      if (ui.showStockpileBorders && cell.stockpileId > 0) {
+        const spCol = pal(tileset, 11);
+        pushSolidRect(mapBatch, px, py, tw, 1, spCol[0], spCol[1], spCol[2], 150);
+        pushSolidRect(mapBatch, px, py + th - 1, tw, 1, spCol[0], spCol[1], spCol[2], 150);
+        layerCounts.structures += 2;
+      }
+      if (cell.buildingId > 0) {
+        const wsDef = raws.workshopTypesById[cell.workshopTypeId];
+        const bGlyph = wsDef !== undefined ? wsDef.glyph.charCodeAt(0) : 0x23;
+        const bColor =
+          cell.buildingStatus === 1
+            ? pal(tileset, 8) // suspended
+            : cell.buildingStatus === 4
+              ? pal(tileset, 14) // complete
+              : pal(tileset, 10); // ready / constructing
+        pushQuad(mapBatch, px, py, tw, th, bGlyph, bColor[0], bColor[1], bColor[2], 255);
+        layerCounts.structures += 1;
+      }
+
+      // --- Layer 4: Top loose item + 2x2 corner pip (stack count > 1 or reserved) ---
+      if (cell.topItemTypeId > 0 && cell.topItemCount > 0) {
+        const itemDef = raws.itemTypesById[cell.topItemTypeId];
+        const glyph = itemDef !== undefined ? itemDef.code.charCodeAt(0) : 0x2a;
+        const ic = dimColor(pal(tileset, 15), cell.depthOffset);
+        pushQuad(mapBatch, px, py, tw, th, glyph, ic[0], ic[1], ic[2], 255);
+        layerCounts.items += 1;
+        if (cell.topItemCount > 1 || cell.topItemReserved) {
+          const pipColor = cell.topItemReserved ? pal(tileset, 11) : pal(tileset, 14);
+          pushSolidRect(
+            mapBatch,
+            px + tw - 3,
+            py + 1,
+            2,
+            2,
+            pipColor[0],
+            pipColor[1],
+            pipColor[2],
+            255,
+          );
+          layerCounts.items += 1;
+        }
+      }
+
+      // --- Layer 5: Units + 1px status indicator + designations + quickfort ghosts ---
+      if (cell.topUnitId > 0) {
+        const entityTag = cell.topUnitFaction === 1 ? "RAIDER" : "DWARF";
+        const override = matchTilesetOverride(tileset, { entityTag });
+        const uGlyph = override?.glyphCode ?? (cell.topUnitFaction === 1 ? 0x67 : 0x01);
+        const uColor =
+          override?.colorIndex !== undefined
+            ? pal(tileset, override.colorIndex)
+            : pal(tileset, cell.topUnitFaction === 1 ? 10 : 14);
+        pushQuad(mapBatch, px, py, tw, th, uGlyph, uColor[0], uColor[1], uColor[2], 255);
+        // 1px status indicator bar along top edge (green working, yellow idle, red hostile/hurt).
+        const sColor =
+          cell.topUnitFaction === 1
+            ? pal(tileset, 12)
+            : cell.topUnitStatus === 2
+              ? pal(tileset, 10)
+              : pal(tileset, 14);
+        const barW = Math.max(2, Math.round((tw * Math.max(10, cell.topUnitHpPct)) / 100));
+        pushSolidRect(mapBatch, px, py, barW, 1, sColor[0], sColor[1], sColor[2], 255);
+        layerCounts.units += 2;
+      }
+
+      if (cell.designationFlag > 0) {
+        const dc = pal(tileset, 14);
+        pushQuad(mapBatch, px, py, tw, th, 0xb0, dc[0], dc[1], dc[2], 120);
+        layerCounts.overlays += 1;
+      }
+
+      const ghostToken = ghostByCoord.get(`${wx},${wy}`);
+      if (ghostToken !== undefined) {
+        const gc = pal(tileset, 11);
+        pushQuad(mapBatch, px, py, tw, th, 0xb1, gc[0], gc[1], gc[2], 110);
+        pushQuad(mapBatch, px, py, tw, th, ghostToken.charCodeAt(0), gc[0], gc[1], gc[2], 230);
+        layerCounts.overlays += 2;
+      }
+    }
+  }
+
+  // 3D Box selection preview overlay.
+  if (ui.pendingBoxStart !== null) {
+    const wx1 = snapshot.meta.camX + ui.cursorX;
+    const wy1 = snapshot.meta.camY + ui.cursorY;
+    const minX = Math.max(snapshot.meta.camX, Math.min(ui.pendingBoxStart.x, wx1));
+    const maxX = Math.min(
+      snapshot.meta.camX + snapshot.viewCols - 1,
+      Math.max(ui.pendingBoxStart.x, wx1),
+    );
+    const minY = Math.max(snapshot.meta.camY, Math.min(ui.pendingBoxStart.y, wy1));
+    const maxY = Math.min(
+      snapshot.meta.camY + snapshot.viewRows - 1,
+      Math.max(ui.pendingBoxStart.y, wy1),
+    );
+    const bx = (minX - snapshot.meta.camX) * tw;
+    const by = (minY - snapshot.meta.camY) * th;
+    const bw = (maxX - minX + 1) * tw;
+    const bh = (maxY - minY + 1) * th;
+    pushSolidRect(mapBatch, bx, by, bw, bh, 238, 214, 96, 65);
+    layerCounts.overlays += 1;
+  }
+
+  // Cursor highlight frame.
+  const cx = ui.cursorX * tw;
+  const cy = ui.cursorY * th;
+  pushSolidRect(mapBatch, cx, cy, tw, 2, 238, 214, 96, 255);
+  pushSolidRect(mapBatch, cx, cy + th - 2, tw, 2, 238, 214, 96, 255);
+  layerCounts.overlays += 2;
+
+  // --- Right 9x18 UI Sidebar (or full-window Therapist Matrix) ---
+  const bg = pal(tileset, 0);
+  const fg = pal(tileset, 15);
+  const dim = pal(tileset, 7);
+  const hi = pal(tileset, 14);
+  const cyan = pal(tileset, 11);
+
+  if (ui.mode === "THERAPIST") {
+    pushSolidRect(uiBatch, 0, 0, totalWidthPx, totalHeightPx, bg[0], bg[1], bg[2], 245);
+    drawText(
+      uiBatch,
+      `ADIT THERAPIST MATRIX  Sort:${ui.therapistSortBy}  (Enter:Apply L:Lock Space:Toggle)`,
+      uw,
+      uh * 0.5,
+      uw,
+      uh,
+      hi,
+    );
+    const header = `UNIT   LK ${ALL_LABOR_TAGS.map((t) => t.slice(0, 3)).join(" ")}`;
+    drawText(uiBatch, header, uw, uh * 2, uw, uh, cyan);
+    const citizens = snapshot.meta.units.filter((u) => u.faction === 0);
+    const sorted =
+      ui.therapistSortBy === "SKILL"
+        ? [...citizens].sort(
+            (a, b) =>
+              (b.skills[ui.therapistCol] ?? 0) - (a.skills[ui.therapistCol] ?? 0) || a.id - b.id,
+          )
+        : [...citizens].sort((a, b) => a.id - b.id);
+    const maxRows = Math.min(sorted.length, Math.floor((totalHeightPx - uh * 5) / uh));
+    for (let r = 0; r < maxRows; r++) {
+      const u = sorted[r];
+      if (u === undefined) continue;
+      const draft = ui.therapistDrafts.get(u.id);
+      const mask = draft?.laborMask ?? u.laborMask;
+      const lock = (draft?.onlyAssignedLabors ?? u.onlyAssignedLabors) ? "*" : " ";
+      const cells = ALL_LABOR_TAGS.map((tag, cIdx) => {
+        const on = (mask & LABOR_BIT_BY_TAG[tag]) !== 0;
+        const mark = on ? "[X]" : "[ ]";
+        return r === ui.therapistRow && cIdx === ui.therapistCol ? `>${mark.slice(1, 2)}<` : mark;
+      }).join(" ");
+      drawText(
+        uiBatch,
+        `#${String(u.id).padEnd(4)} ${lock}  ${cells}`,
+        uw,
+        uh * (3 + r),
+        uw,
+        uh,
+        r === ui.therapistRow ? hi : fg,
+      );
+    }
+    drawText(uiBatch, formatKeybindHintBar(ui), uw, totalHeightPx - uh - 2, uw, uh, cyan);
+    layerCounts.ui = uiBatch.quadCount;
+  } else {
+    pushSolidRect(uiBatch, mapWidthPx, 0, sidebarWidthPx, totalHeightPx, 20, 22, 30, 255);
+    const sx = mapWidthPx + uw;
+    let rowY = 0;
+    const line = (text: string, color: RgbaColor = fg): void => {
+      if (rowY + uh > totalHeightPx - uh * 2) return;
+      drawText(uiBatch, text.slice(0, SIDEBAR_UI_COLS - 2), sx, rowY, uw, uh, color);
+      rowY += uh;
+    };
+
+    line(`ADIT  Z:${snapshot.meta.camZ}  Tick:${snapshot.meta.tick}`, hi);
+    line(
+      `Units:${snapshot.meta.unitCount} Idle:${snapshot.meta.idleUnitCount} ${snapshot.meta.paused ? "[PAUSED]" : "[RUN]"}`,
+      dim,
+    );
+    line(`Mode: ${ui.mode}  Desig:${snapshot.meta.designatedCount}`, cyan);
+
+    const insp = inspectCursorTile(snapshot, ui.cursorX, ui.cursorY, raws);
+    line(`Look: ${insp.summary}`, fg);
+    line(`Msg: ${ui.statusMessage}`, dim);
+    rowY += Math.floor(uh / 2);
+
+    if (ui.activeList !== null) {
+      line(`--- ${ui.activeList.title} ---`, hi);
+      if (ui.activeList.filtering || ui.activeList.filterQuery.length > 0) {
+        line(`/${ui.activeList.filterQuery}`, cyan);
+      }
+      const filtered = getFilteredItems(ui.activeList);
+      for (let i = 0; i < Math.min(filtered.length, 10); i++) {
+        const item = filtered[i];
+        if (item === undefined) continue;
+        const selected = i === ui.activeList.cursor;
+        line(`${selected ? ">" : " "} ${item.label}`, selected ? hi : fg);
+      }
+    }
+
+    // Z-Watch PiP viewports (up to 2 x 20x20 ASCII inside sidebar).
+    const zWatchStartRow = Math.max(rowY + uh, totalHeightPx - (ZWATCH_SIZE * 10 + uh * 3));
+    for (let wi = 0; wi < snapshot.meta.zWatches.length; wi++) {
+      const zw = snapshot.meta.zWatches[wi];
+      const zCells = snapshot.zWatchCells[wi];
+      if (zw === undefined || zCells === undefined) continue;
+      const pipX = sx + wi * (ZWATCH_SIZE * 9 + 8);
+      drawText(uiBatch, `Z-Watch Z:${zw.z}`, pipX, zWatchStartRow - uh, uw, uh, cyan);
+      for (let ry = 0; ry < ZWATCH_SIZE; ry++) {
+        for (let rx = 0; rx < ZWATCH_SIZE; rx++) {
+          const w0 = zCells[(ry * ZWATCH_SIZE + rx) * 2] ?? 0;
+          const w1 = zCells[(ry * ZWATCH_SIZE + rx) * 2 + 1] ?? 0;
+          const shape = w0 & 0xff;
+          const liquid = (w0 >>> 8) & 0xff;
+          const unitId = w1 & 0xffff;
+          const ch =
+            unitId > 0 ? 0x40 : liquid > 0 ? 0x7e : shape === 1 ? 0x23 : shape === 0 ? 0x20 : 0x2e;
+          const c = unitId > 0 ? hi : liquid > 0 ? pal(tileset, 9) : dim;
+          pushQuad(
+            uiBatch,
+            pipX + rx * 6,
+            zWatchStartRow + ry * 8,
+            6,
+            8,
+            ch,
+            c[0],
+            c[1],
+            c[2],
+            255,
+          );
+          layerCounts.zWatch += 1;
+        }
+      }
+    }
+
+    // Bottom keybind hint bar.
+    drawText(
+      uiBatch,
+      formatKeybindHintBar(ui).slice(0, SIDEBAR_UI_COLS - 2),
+      sx,
+      totalHeightPx - uh - 2,
+      uw,
+      uh,
+      cyan,
+    );
+    layerCounts.ui = uiBatch.quadCount - layerCounts.zWatch;
+  }
+
+  return {
+    mapPositions: new Float32Array(mapBatch.positions),
+    mapUvs: new Float32Array(mapBatch.uvs),
+    mapColors: new Uint8Array(mapBatch.colors),
+    mapIndices: new Uint32Array(mapBatch.indices),
+    mapVertexCount: mapBatch.quadCount * 4,
+    mapIndexCount: mapBatch.indices.length,
+    uiPositions: new Float32Array(uiBatch.positions),
+    uiUvs: new Float32Array(uiBatch.uvs),
+    uiColors: new Uint8Array(uiBatch.colors),
+    uiIndices: new Uint32Array(uiBatch.indices),
+    uiVertexCount: uiBatch.quadCount * 4,
+    uiIndexCount: uiBatch.indices.length,
+    sidebarX: mapWidthPx,
+    totalWidthPx,
+    totalHeightPx,
+    layerCounts,
+  };
+}

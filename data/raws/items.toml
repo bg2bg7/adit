@@ -32,3 +32,66 @@ name = "Block"
 stackable = true
 maxStack = 100
 tags = ["REFINED", "CONSTRUCTION", "BULK"]
+
+[[item]]
+id = "PLANT"
+name = "Plant"
+stackable = true
+maxStack = 100
+tags = ["RAW", "PLANT", "BREWABLE", "EDIBLE"]
+
+[[item]]
+id = "SEED"
+name = "Seed"
+stackable = true
+maxStack = 100
+tags = ["RAW", "SEED"]
+
+[[item]]
+id = "DRINK"
+name = "Drink"
+stackable = true
+maxStack = 100
+tags = ["CONSUMABLE", "DRINK", "BOOZE"]
+
+[[item]]
+id = "MEAL"
+name = "Meal"
+stackable = true
+maxStack = 100
+tags = ["CONSUMABLE", "FOOD", "EDIBLE"]
+
+[[item]]
+id = "BED"
+name = "Bed"
+stackable = false
+maxStack = 1
+tags = ["FURNITURE", "BED"]
+
+[[item]]
+id = "TABLE"
+name = "Table"
+stackable = false
+maxStack = 1
+tags = ["FURNITURE", "TABLE"]
+
+[[item]]
+id = "CHAIR"
+name = "Chair"
+stackable = false
+maxStack = 1
+tags = ["FURNITURE", "CHAIR"]
+
+[[item]]
+id = "DOOR"
+name = "Door"
+stackable = false
+maxStack = 1
+tags = ["FURNITURE", "DOOR"]
+
+[[item]]
+id = "BARREL"
+name = "Barrel"
+stackable = false
+maxStack = 1
+tags = ["CONTAINER", "FURNITURE"]

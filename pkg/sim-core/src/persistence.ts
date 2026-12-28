@@ -1,10 +1,17 @@
 import {
+  asBuildingId,
   asItemId,
   asItemTypeId,
   asJobId,
+  asReactionId,
   asRegionId,
+  asStockpileId,
   asTileIndex,
   asUnitId,
+  asWorkOrderId,
+  asZoneId,
+  type ItemTypeId,
+  type MaterialClass,
   type RawRegistry,
   requireCreatureTypeId,
   requireItemTypeId,
@@ -19,6 +26,7 @@ import {
   getTileDesignationAt,
   setTileDesignationAt,
 } from "./grid";
+import { createPathScratch } from "./pathfinding";
 import { clonePrngFromWords } from "./prng";
 import { createRegionIndex } from "./regions";
 import {
@@ -30,9 +38,10 @@ import {
   UNIT_COLUMN_SPECS,
   type WorldState,
 } from "./sim";
-import { getI32, getU8, getU16, getU32 } from "./soa/access";
+import { getI32, getU8, getU32 } from "./soa/access";
 import {
   allocateColumnsFromSpecs,
+  type ColumnsFromSpecs,
   copyBytesIntoColumn,
   createHasher64,
   dtypeTag,
@@ -45,6 +54,15 @@ import {
   hashU32,
   isValidColumnLength,
 } from "./soa/schema";
+import { BUILDING_COLUMN_SPECS, type WorkshopReactionTask } from "./stores/buildings";
+import {
+  STOCKPILE_COLUMN_SPECS,
+  type StockpileFilter,
+  type StockpilePresetCode,
+  serializeStockpileFilter,
+} from "./stores/stockpiles";
+import type { WorkOrderCondition, WorkOrderConditionOp, WorkOrderEntry } from "./stores/workorders";
+import { ZONE_COLUMN_SPECS } from "./stores/zones";
 import {
   addFreeItemToIndex,
   createPlacementTable,
@@ -79,11 +97,15 @@ const SectionTag = {
   RESERVATIONS: 9,
   PATHS: 10,
   DESIGNATIONS: 11,
+  STOCKPILES: 12,
+  ZONES: 13,
+  BUILDINGS: 14,
+  WORK_ORDERS: 15,
 } as const;
 
 export function hashWorld(world: WorldState): string {
   const h = createHasher64();
-  hashString(h, "ADIT_WORLD_V1");
+  hashString(h, "ADIT_WORLD_V2");
   hashU32(h, world.schemaVersion);
   hashU32(h, world.tick);
   hashU32(h, world.grid.width);
@@ -164,6 +186,84 @@ export function hashWorld(world: WorldState): string {
   for (const tileIdx of desigSorted) {
     hashU32(h, tileIdx);
     hashU32(h, getTileDesignationAt(world.grid, tileIdx));
+  }
+
+  // Stockpiles
+  hashU32(h, world.stockpiles.nextId);
+  hashColumnsFromSpecs(
+    h,
+    STOCKPILE_COLUMN_SPECS,
+    world.stockpiles.columns,
+    world.stockpiles.nextId,
+  );
+  const spIds = [...world.stockpiles.tilesByStockpile.keys()].sort((a, b) => a - b);
+  hashU32(h, spIds.length);
+  for (const spId of spIds) {
+    const tiles = [...(world.stockpiles.tilesByStockpile.get(spId) ?? [])].sort((a, b) => a - b);
+    hashU32(h, spId);
+    hashU32(h, tiles.length);
+    for (const t of tiles) hashU32(h, t);
+  }
+  const spFilterIds = [...world.stockpiles.filtersByStockpile.keys()].sort((a, b) => a - b);
+  hashU32(h, spFilterIds.length);
+  for (const spId of spFilterIds) {
+    const f = world.stockpiles.filtersByStockpile.get(spId);
+    if (f === undefined) continue;
+    const sf = serializeStockpileFilter(f);
+    hashU32(h, spId);
+    hashString(h, sf.presetCode);
+    hashU32(h, sf.allowedItemTypes.length);
+    for (const it of sf.allowedItemTypes) hashU32(h, it);
+    hashU32(h, sf.allowedMaterialClasses.length);
+    for (const mc of sf.allowedMaterialClasses) hashString(h, mc);
+  }
+
+  // Zones
+  hashU32(h, world.zones.nextId);
+  hashColumnsFromSpecs(h, ZONE_COLUMN_SPECS, world.zones.columns, world.zones.nextId);
+  const zIds = [...world.zones.tilesByZone.keys()].sort((a, b) => a - b);
+  hashU32(h, zIds.length);
+  for (const zId of zIds) {
+    const tiles = [...(world.zones.tilesByZone.get(zId) ?? [])].sort((a, b) => a - b);
+    hashU32(h, zId);
+    hashU32(h, tiles.length);
+    for (const t of tiles) hashU32(h, t);
+  }
+
+  // Buildings
+  hashU32(h, world.buildings.nextId);
+  hashColumnsFromSpecs(h, BUILDING_COLUMN_SPECS, world.buildings.columns, world.buildings.nextId);
+  const rqIds = [...world.buildings.reactionQueues.keys()].sort((a, b) => a - b);
+  hashU32(h, rqIds.length);
+  for (const bId of rqIds) {
+    const queue = world.buildings.reactionQueues.get(bId) ?? [];
+    hashU32(h, bId);
+    hashU32(h, queue.length);
+    for (const task of queue) {
+      hashU32(h, task.reactionId);
+      hashU32(h, task.repeat ? 1 : 0);
+      hashU32(h, task.workOrderId);
+    }
+  }
+
+  // WorkOrders
+  hashU32(h, world.workOrders.nextId);
+  const woIds = [...world.workOrders.entries.keys()].sort((a, b) => a - b);
+  hashU32(h, woIds.length);
+  for (const woId of woIds) {
+    const entry = world.workOrders.entries.get(woId);
+    if (entry === undefined) continue;
+    hashU32(h, entry.id);
+    hashU32(h, entry.alive ? 1 : 0);
+    hashU32(h, entry.enabled ? 1 : 0);
+    hashU32(h, entry.reactionId);
+    hashU32(h, entry.batchSize);
+    hashU32(h, entry.conditions.length);
+    for (const c of entry.conditions) {
+      hashU32(h, c.itemTypeId);
+      hashString(h, c.op);
+      hashI32(h, c.threshold);
+    }
   }
 
   return finalizeHasher64Hex(h);
@@ -280,11 +380,34 @@ function readString(r: ByteReader): string {
   return new TextDecoder().decode(bytes);
 }
 
+function writeStoreColumns<
+  const Specs extends readonly {
+    readonly name: string;
+    readonly dtype: "u8" | "u16" | "u32" | "i32";
+  }[],
+>(
+  s: ByteWriter,
+  capacity: number,
+  nextId: number,
+  specs: Specs,
+  columns: ColumnsFromSpecs<Specs>,
+): void {
+  writeU32(s, capacity);
+  writeU32(s, nextId);
+  writeU32(s, specs.length);
+  for (const spec of specs) {
+    writeString(s, spec.name);
+    writeU8(s, dtypeTag(spec.dtype));
+    const raw = getColumnRawBytes(columns, spec, nextId);
+    writeU32(s, raw.byteLength);
+    writeBytes(s, raw);
+  }
+}
+
 export function serializeWorld(world: WorldState): Uint8Array {
   const w = createWriter();
   const worldHashHex = hashWorld(world);
 
-  // Header: Magic "ADIT" + schemaVersion:u32 + hashHex(16 ascii bytes)
   writeBytes(w, new Uint8Array([SAVE_MAGIC_0, SAVE_MAGIC_1, SAVE_MAGIC_2, SAVE_MAGIC_3]));
   writeU32(w, world.schemaVersion);
   writeBytes(w, new TextEncoder().encode(worldHashHex));
@@ -331,42 +454,33 @@ export function serializeWorld(world: WorldState): Uint8Array {
   });
 
   writeTlvSection(w, SectionTag.UNITS, (s) => {
-    writeU32(s, world.units.capacity);
-    writeU32(s, world.units.nextId);
-    writeU32(s, UNIT_COLUMN_SPECS.length);
-    for (const spec of UNIT_COLUMN_SPECS) {
-      writeString(s, spec.name);
-      writeU8(s, dtypeTag(spec.dtype));
-      const raw = getColumnRawBytes(world.units.columns, spec, world.units.nextId);
-      writeU32(s, raw.byteLength);
-      writeBytes(s, raw);
-    }
+    writeStoreColumns(
+      s,
+      world.units.capacity,
+      world.units.nextId,
+      UNIT_COLUMN_SPECS,
+      world.units.columns,
+    );
   });
 
   writeTlvSection(w, SectionTag.ITEMS, (s) => {
-    writeU32(s, world.items.capacity);
-    writeU32(s, world.items.nextId);
-    writeU32(s, ITEM_COLUMN_SPECS.length);
-    for (const spec of ITEM_COLUMN_SPECS) {
-      writeString(s, spec.name);
-      writeU8(s, dtypeTag(spec.dtype));
-      const raw = getColumnRawBytes(world.items.columns, spec, world.items.nextId);
-      writeU32(s, raw.byteLength);
-      writeBytes(s, raw);
-    }
+    writeStoreColumns(
+      s,
+      world.items.capacity,
+      world.items.nextId,
+      ITEM_COLUMN_SPECS,
+      world.items.columns,
+    );
   });
 
   writeTlvSection(w, SectionTag.JOBS, (s) => {
-    writeU32(s, world.jobs.capacity);
-    writeU32(s, world.jobs.nextId);
-    writeU32(s, JOB_COLUMN_SPECS.length);
-    for (const spec of JOB_COLUMN_SPECS) {
-      writeString(s, spec.name);
-      writeU8(s, dtypeTag(spec.dtype));
-      const raw = getColumnRawBytes(world.jobs.columns, spec, world.jobs.nextId);
-      writeU32(s, raw.byteLength);
-      writeBytes(s, raw);
-    }
+    writeStoreColumns(
+      s,
+      world.jobs.capacity,
+      world.jobs.nextId,
+      JOB_COLUMN_SPECS,
+      world.jobs.columns,
+    );
   });
 
   writeTlvSection(w, SectionTag.PLACEMENT, (s) => {
@@ -417,6 +531,98 @@ export function serializeWorld(world: WorldState): Uint8Array {
     }
   });
 
+  writeTlvSection(w, SectionTag.STOCKPILES, (s) => {
+    writeStoreColumns(
+      s,
+      world.stockpiles.capacity,
+      world.stockpiles.nextId,
+      STOCKPILE_COLUMN_SPECS,
+      world.stockpiles.columns,
+    );
+    const spIds = [...world.stockpiles.tilesByStockpile.keys()].sort((a, b) => a - b);
+    writeU32(s, spIds.length);
+    for (const spId of spIds) {
+      const tiles = [...(world.stockpiles.tilesByStockpile.get(spId) ?? [])].sort((a, b) => a - b);
+      writeU32(s, spId);
+      writeU32(s, tiles.length);
+      for (const t of tiles) writeU32(s, t);
+    }
+    const fIds = [...world.stockpiles.filtersByStockpile.keys()].sort((a, b) => a - b);
+    writeU32(s, fIds.length);
+    for (const spId of fIds) {
+      const f = world.stockpiles.filtersByStockpile.get(spId);
+      if (f === undefined) continue;
+      const sf = serializeStockpileFilter(f);
+      writeU32(s, spId);
+      writeString(s, sf.presetCode);
+      writeU32(s, sf.allowedItemTypes.length);
+      for (const it of sf.allowedItemTypes) writeU32(s, it);
+      writeU32(s, sf.allowedMaterialClasses.length);
+      for (const mc of sf.allowedMaterialClasses) writeString(s, mc);
+    }
+  });
+
+  writeTlvSection(w, SectionTag.ZONES, (s) => {
+    writeStoreColumns(
+      s,
+      world.zones.capacity,
+      world.zones.nextId,
+      ZONE_COLUMN_SPECS,
+      world.zones.columns,
+    );
+    const zIds = [...world.zones.tilesByZone.keys()].sort((a, b) => a - b);
+    writeU32(s, zIds.length);
+    for (const zId of zIds) {
+      const tiles = [...(world.zones.tilesByZone.get(zId) ?? [])].sort((a, b) => a - b);
+      writeU32(s, zId);
+      writeU32(s, tiles.length);
+      for (const t of tiles) writeU32(s, t);
+    }
+  });
+
+  writeTlvSection(w, SectionTag.BUILDINGS, (s) => {
+    writeStoreColumns(
+      s,
+      world.buildings.capacity,
+      world.buildings.nextId,
+      BUILDING_COLUMN_SPECS,
+      world.buildings.columns,
+    );
+    const rqIds = [...world.buildings.reactionQueues.keys()].sort((a, b) => a - b);
+    writeU32(s, rqIds.length);
+    for (const bId of rqIds) {
+      const queue = world.buildings.reactionQueues.get(bId) ?? [];
+      writeU32(s, bId);
+      writeU32(s, queue.length);
+      for (const task of queue) {
+        writeU32(s, task.reactionId);
+        writeU8(s, task.repeat ? 1 : 0);
+        writeU32(s, task.workOrderId);
+      }
+    }
+  });
+
+  writeTlvSection(w, SectionTag.WORK_ORDERS, (s) => {
+    writeU32(s, world.workOrders.nextId);
+    const woIds = [...world.workOrders.entries.keys()].sort((a, b) => a - b);
+    writeU32(s, woIds.length);
+    for (const woId of woIds) {
+      const entry = world.workOrders.entries.get(woId);
+      if (entry === undefined) continue;
+      writeU32(s, entry.id);
+      writeU8(s, entry.alive ? 1 : 0);
+      writeU8(s, entry.enabled ? 1 : 0);
+      writeU32(s, entry.reactionId);
+      writeU32(s, entry.batchSize);
+      writeU32(s, entry.conditions.length);
+      for (const c of entry.conditions) {
+        writeU32(s, c.itemTypeId);
+        writeString(s, c.op);
+        writeI32(s, c.threshold);
+      }
+    }
+  });
+
   return finishWriter(w);
 }
 
@@ -464,7 +670,9 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
   if (prngBytes === undefined || prngBytes.byteLength !== 16) {
     throw new Error("Save missing or corrupt PRNG section");
   }
-  const prngWords = new Uint32Array(prngBytes.buffer, prngBytes.byteOffset, 4);
+  const prngAligned = new Uint8Array(16);
+  prngAligned.set(prngBytes);
+  const prngWords = new Uint32Array(prngAligned.buffer);
 
   const grid = createVoxelGrid(width, height, depth);
   const chunkSpecMap = new Map<string, (typeof CHUNK_COLUMN_SPECS)[number]>(
@@ -488,7 +696,7 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
         const dataLen = readU32(cr);
         const data = readBytes(cr, dataLen);
         const spec = chunkSpecMap.get(name);
-        if (spec === undefined) continue; // Forward-compatible skip of unknown future columns.
+        if (spec === undefined) continue;
         if (dtypeTag(spec.dtype) !== tag || !isValidColumnLength(spec.dtype, dataLen)) {
           throw new Error(`Corrupt chunk column "${name}"`);
         }
@@ -523,13 +731,10 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
       readonly dtype: "u8" | "u16" | "u32" | "i32";
     }[],
   >(
-    tag: number,
+    sr: ByteReader,
     specs: Specs,
     label: string,
   ) => {
-    const secBytes = sections.get(tag);
-    if (secBytes === undefined) throw new Error(`Save missing ${label} section`);
-    const sr = createReader(secBytes);
     const capacity = readU32(sr);
     const nextId = readU32(sr);
     const colCount = readU32(sr);
@@ -551,9 +756,24 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     return { capacity: actualCap, nextId, columns };
   };
 
-  const unitsData = readStore(SectionTag.UNITS, UNIT_COLUMN_SPECS, "UNITS");
-  const itemsData = readStore(SectionTag.ITEMS, ITEM_COLUMN_SPECS, "ITEMS");
-  const jobsData = readStore(SectionTag.JOBS, JOB_COLUMN_SPECS, "JOBS");
+  const readStoreSection = <
+    const Specs extends readonly {
+      readonly name: string;
+      readonly dtype: "u8" | "u16" | "u32" | "i32";
+    }[],
+  >(
+    tag: number,
+    specs: Specs,
+    label: string,
+  ) => {
+    const secBytes = sections.get(tag);
+    if (secBytes === undefined) throw new Error(`Save missing ${label} section`);
+    return readStore(createReader(secBytes), specs, label);
+  };
+
+  const unitsData = readStoreSection(SectionTag.UNITS, UNIT_COLUMN_SPECS, "UNITS");
+  const itemsData = readStoreSection(SectionTag.ITEMS, ITEM_COLUMN_SPECS, "ITEMS");
+  const jobsData = readStoreSection(SectionTag.JOBS, JOB_COLUMN_SPECS, "JOBS");
 
   const placement = createPlacementTable(itemsData.capacity);
   const placeSection = sections.get(SectionTag.PLACEMENT);
@@ -565,7 +785,7 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
       const itemId = asItemId(rawId);
       const kind = readU8(pr) as LocationKind;
       const target = readI32(pr);
-      const itemTypeId = asItemTypeId(getU16(itemsData.columns.itemTypeId, itemId));
+      const itemTypeId = asItemTypeId(itemsData.columns.itemTypeId[itemId] ?? 0);
       if (kind === LocationKind.ON_TILE) {
         placeItemOnTile(
           placement,
@@ -617,9 +837,7 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
       const uid = asUnitId(readU32(pr));
       const len = readU32(pr);
       const list: TileIndex[] = [];
-      for (let j = 0; j < len; j++) {
-        list.push(asTileIndex(readU32(pr)));
-      }
+      for (let j = 0; j < len; j++) list.push(asTileIndex(readU32(pr)));
       paths.set(uid, list);
     }
   }
@@ -635,6 +853,135 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
       const flag = readU8(dr) as DesignationFlag;
       setTileDesignationAt(grid, tileIdx, flag);
       designatedTiles.add(tileIdx);
+    }
+  }
+
+  // Stockpiles
+  const spBytes = sections.get(SectionTag.STOCKPILES);
+  if (spBytes === undefined) throw new Error("Save missing STOCKPILES section");
+  const spr = createReader(spBytes);
+  const spBase = readStore(spr, STOCKPILE_COLUMN_SPECS, "STOCKPILES");
+  const tilesByStockpile = new Map<ReturnType<typeof asStockpileId>, Set<TileIndex>>();
+  const stockpileByTile = new Map<TileIndex, ReturnType<typeof asStockpileId>>();
+  const filtersByStockpile = new Map<ReturnType<typeof asStockpileId>, StockpileFilter>();
+  {
+    const spCount = readU32(spr);
+    for (let i = 0; i < spCount; i++) {
+      const spId = asStockpileId(readU32(spr));
+      const tCount = readU32(spr);
+      const set = new Set<TileIndex>();
+      for (let j = 0; j < tCount; j++) {
+        const t = asTileIndex(readU32(spr));
+        set.add(t);
+        stockpileByTile.set(t, spId);
+      }
+      tilesByStockpile.set(spId, set);
+    }
+    const fCount = readU32(spr);
+    for (let i = 0; i < fCount; i++) {
+      const spId = asStockpileId(readU32(spr));
+      const presetCode = readString(spr) as StockpilePresetCode;
+      const itemLen = readU32(spr);
+      const allowedItemTypes = new Set<ItemTypeId>();
+      for (let j = 0; j < itemLen; j++) allowedItemTypes.add(asItemTypeId(readU32(spr)));
+      const matLen = readU32(spr);
+      const allowedMaterialClasses = new Set<MaterialClass>();
+      for (let j = 0; j < matLen; j++) {
+        allowedMaterialClasses.add(readString(spr) as MaterialClass);
+      }
+      filtersByStockpile.set(spId, { presetCode, allowedItemTypes, allowedMaterialClasses });
+    }
+  }
+
+  // Zones
+  const zBytes = sections.get(SectionTag.ZONES);
+  if (zBytes === undefined) throw new Error("Save missing ZONES section");
+  const zr = createReader(zBytes);
+  const zBase = readStore(zr, ZONE_COLUMN_SPECS, "ZONES");
+  const tilesByZone = new Map<ReturnType<typeof asZoneId>, Set<TileIndex>>();
+  const zonesByTile = new Map<TileIndex, Set<ReturnType<typeof asZoneId>>>();
+  {
+    const zCount = readU32(zr);
+    for (let i = 0; i < zCount; i++) {
+      const zId = asZoneId(readU32(zr));
+      const tCount = readU32(zr);
+      const set = new Set<TileIndex>();
+      for (let j = 0; j < tCount; j++) {
+        const t = asTileIndex(readU32(zr));
+        set.add(t);
+        let tz = zonesByTile.get(t);
+        if (tz === undefined) {
+          tz = new Set();
+          zonesByTile.set(t, tz);
+        }
+        tz.add(zId);
+      }
+      tilesByZone.set(zId, set);
+    }
+  }
+
+  // Buildings
+  const bBytes = sections.get(SectionTag.BUILDINGS);
+  if (bBytes === undefined) throw new Error("Save missing BUILDINGS section");
+  const br = createReader(bBytes);
+  const bBase = readStore(br, BUILDING_COLUMN_SPECS, "BUILDINGS");
+  const buildingByTile = new Map<TileIndex, ReturnType<typeof asBuildingId>>();
+  for (let rawId = 1; rawId < bBase.nextId; rawId++) {
+    const bId = asBuildingId(rawId);
+    if ((bBase.columns.alive[bId] ?? 0) === 0) continue;
+    const ox = bBase.columns.originX[bId] ?? 0;
+    const oy = bBase.columns.originY[bId] ?? 0;
+    const oz = bBase.columns.originZ[bId] ?? 0;
+    const w = bBase.columns.width[bId] ?? 0;
+    const h = bBase.columns.height[bId] ?? 0;
+    for (let dy = 0; dy < h; dy++) {
+      for (let dx = 0; dx < w; dx++) {
+        const idx = asTileIndex(ox + dx + (oy + dy) * width + oz * width * height);
+        buildingByTile.set(idx, bId);
+      }
+    }
+  }
+  const reactionQueues = new Map<ReturnType<typeof asBuildingId>, WorkshopReactionTask[]>();
+  {
+    const rqCount = readU32(br);
+    for (let i = 0; i < rqCount; i++) {
+      const bId = asBuildingId(readU32(br));
+      const len = readU32(br);
+      const list: WorkshopReactionTask[] = [];
+      for (let j = 0; j < len; j++) {
+        list.push({
+          reactionId: asReactionId(readU32(br)),
+          repeat: readU8(br) === 1,
+          workOrderId: asWorkOrderId(readU32(br)),
+        });
+      }
+      reactionQueues.set(bId, list);
+    }
+  }
+
+  // WorkOrders
+  const woBytes = sections.get(SectionTag.WORK_ORDERS);
+  if (woBytes === undefined) throw new Error("Save missing WORK_ORDERS section");
+  const wor = createReader(woBytes);
+  const woNextId = readU32(wor);
+  const woEntries = new Map<ReturnType<typeof asWorkOrderId>, WorkOrderEntry>();
+  {
+    const woCount = readU32(wor);
+    for (let i = 0; i < woCount; i++) {
+      const id = asWorkOrderId(readU32(wor));
+      const alive = readU8(wor) === 1;
+      const enabled = readU8(wor) === 1;
+      const reactionId = asReactionId(readU32(wor));
+      const batchSize = readU32(wor);
+      const cLen = readU32(wor);
+      const conditions: WorkOrderCondition[] = [];
+      for (let j = 0; j < cLen; j++) {
+        const itemTypeId = asItemTypeId(readU32(wor));
+        const op = readString(wor) as WorkOrderConditionOp;
+        const threshold = readI32(wor);
+        conditions.push({ itemTypeId, op, threshold });
+      }
+      woEntries.set(id, { id, alive, enabled, reactionId, batchSize, conditions });
     }
   }
 
@@ -655,9 +1002,41 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     jobs: jobsData,
     placement,
     reservations,
+    stockpiles: {
+      capacity: spBase.capacity,
+      nextId: spBase.nextId,
+      columns: spBase.columns,
+      tilesByStockpile,
+      stockpileByTile,
+      filtersByStockpile,
+    },
+    zones: {
+      capacity: zBase.capacity,
+      nextId: zBase.nextId,
+      columns: zBase.columns,
+      tilesByZone,
+      zonesByTile,
+    },
+    buildings: {
+      capacity: bBase.capacity,
+      nextId: bBase.nextId,
+      columns: bBase.columns,
+      buildingByTile,
+      reactionQueues,
+    },
+    workOrders: {
+      nextId: woNextId,
+      entries: woEntries,
+    },
     designatedTiles,
+    pathScratch: createPathScratch(grid.tileCount),
     pickItemTypeId: requireItemTypeId(raws, "PICK"),
     dwarfCreatureTypeId: requireCreatureTypeId(raws, "DWARF"),
+    raiderCreatureTypeId: requireCreatureTypeId(raws, "GOBLIN_RAIDER"),
+    drinkItemTypeId: requireItemTypeId(raws, "DRINK"),
+    mealItemTypeId: requireItemTypeId(raws, "MEAL"),
+    plantItemTypeId: requireItemTypeId(raws, "PLANT"),
+    seedItemTypeId: requireItemTypeId(raws, "SEED"),
   };
 
   const actualHashHex = hashWorld(world);

@@ -93,3 +93,35 @@ materialClass = "METAL"
 digTicks = 16
 hardness = 7
 mineDropItem = "NONE"
+
+[[material]]
+id = "PLUMP_HELMET"
+name = "Plump Helmet"
+materialClass = "PLANT"
+digTicks = 1
+hardness = 1
+mineDropItem = "NONE"
+
+[[material]]
+id = "DWARVEN_WINE"
+name = "Dwarven Wine"
+materialClass = "DRINK"
+digTicks = 1
+hardness = 1
+mineDropItem = "NONE"
+
+[[material]]
+id = "MUSHROOM_STEW"
+name = "Mushroom Stew"
+materialClass = "FOOD"
+digTicks = 1
+hardness = 1
+mineDropItem = "NONE"
+
+[[material]]
+id = "WATER"
+name = "Water"
+materialClass = "DRINK"
+digTicks = 1
+hardness = 1
+mineDropItem = "NONE"
