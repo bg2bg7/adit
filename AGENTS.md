@@ -68,3 +68,10 @@ bun run lint            # biome check .
 bun test                # unit, diorama, oracle, boundary, and replay tests
 bun run bench:fort      # 45-dwarf headless tick budget gate (Phase 2+)
 ```
+
+---
+
+## 6. Git Workflow & Commits
+
+- **Commit at rational intervals** (e.g., after each completed milestone, logical vertical slice, or green verification checkpoint) once `bun run check` passes—do **not** pause to ask for approval before committing.
+- **Use feature/phase git branches** (e.g., `phase-3/...` or `feat/...`) when working on multi-step or risky changes, and merge cleanly into `main` once verified.
