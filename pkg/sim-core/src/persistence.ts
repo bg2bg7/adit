@@ -6,6 +6,7 @@ import {
   asMaterialId,
   asReactionId,
   asRegionId,
+  asRelationId,
   asSquadId,
   asStockpileId,
   asTileIndex,
@@ -72,7 +73,10 @@ import {
 import { BUILDING_COLUMN_SPECS, type WorkshopReactionTask } from "./stores/buildings";
 import {
   createSquadStore,
+  type EngagementLeash,
+  type FormationKind,
   type SquadEntry,
+  type SquadRole,
   type SquadSchedule,
   type UniformSlotSpec,
 } from "./stores/squads";
@@ -96,11 +100,24 @@ import {
   serializePlacementFreeRegionEntries,
 } from "./tables/placement";
 import {
+  type AlertAction,
+  createRelationTable,
+  insertRelationEntry,
+  type RelationKind,
+  type RelationTarget,
+} from "./tables/relations";
+import {
   createReservationTable,
   getAllReservationEntriesSorted,
   type ResourceKind,
   reserveResource,
 } from "./tables/reservation";
+import {
+  createTacticalState,
+  type SiegeGroup,
+  type SiegeObjectiveKind,
+  type SiegePhase,
+} from "./tactics";
 
 const SAVE_MAGIC_0 = 0x41; // 'A'
 const SAVE_MAGIC_1 = 0x44; // 'D'
@@ -128,11 +145,13 @@ const SectionTag = {
   SQUADS: 18,
   ECONOMY: 19,
   THOUGHTS_AND_MOODS: 20,
+  RELATIONS: 21,
+  TACTICAL_SIEGE: 22,
 } as const;
 
 export function hashWorld(world: WorldState): string {
   const h = createHasher64();
-  hashString(h, "ADIT_WORLD_V4");
+  hashString(h, "ADIT_WORLD_V5");
   hashU32(h, world.schemaVersion);
   hashU32(h, world.tick);
   hashU32(h, world.grid.width);
@@ -359,7 +378,133 @@ export function hashWorld(world: WorldState): string {
       hashU32(h, u.materialId !== undefined ? 1 : 0);
       if (u.materialId !== undefined) hashU32(h, u.materialId);
     }
+    hashU32(h, sq.leaderUnitId);
+    hashString(h, sq.leash);
+    hashU32(h, sq.leashRadius);
+    hashString(h, sq.formation);
+    hashI32(h, sq.facingDx);
+    hashI32(h, sq.facingDy);
+    hashU32(h, sq.nextThinkTick);
+    hashU32(h, sq.focusTargetId);
+    hashU32(h, sq.alerted ? 1 : 0);
+    hashU32(h, sq.reservePolicy.rotateFatigueThreshold);
+    hashU32(h, sq.reservePolicy.rotateWoundedRatioPct);
+    hashU32(h, sq.reservePolicy.reserveSquadId);
+    const slotIds = [...sq.slotAssignments.keys()].sort((a, b) => a - b);
+    hashU32(h, slotIds.length);
+    for (const uId of slotIds) {
+      hashU32(h, uId);
+      hashU32(h, sq.slotAssignments.get(uId) ?? 0);
+    }
+    const roleIds = [...sq.roleAssignments.keys()].sort((a, b) => a - b);
+    hashU32(h, roleIds.length);
+    for (const uId of roleIds) {
+      hashU32(h, uId);
+      hashString(h, sq.roleAssignments.get(uId) ?? "FRONT_MELEE");
+    }
   }
+
+  // Relations
+  hashU32(h, world.relations.nextId);
+  const relIds = [...world.relations.entries.keys()].sort((a, b) => a - b);
+  hashU32(h, relIds.length);
+  for (const rid of relIds) {
+    const rel = world.relations.entries.get(rid);
+    if (rel === undefined) continue;
+    hashU32(h, rel.id);
+    hashU32(h, rel.alive ? 1 : 0);
+    hashString(h, rel.kind);
+    hashU32(h, rel.actorUnitId);
+    hashString(h, rel.target.kind);
+    if (rel.target.kind === "UNIT") {
+      hashU32(h, rel.target.unitId);
+    } else {
+      hashU32(h, rel.target.laborBit);
+      hashI32(h, rel.target.zMin);
+      hashI32(h, rel.target.zMax);
+      hashU32(h, rel.target.zoneId !== undefined ? 1 : 0);
+      if (rel.target.zoneId !== undefined) hashU32(h, rel.target.zoneId);
+    }
+    hashU32(h, rel.leashTiles);
+    hashU32(h, rel.alertSquadId);
+    hashString(h, rel.alertAction);
+    hashU32(h, rel.requireWarhornCrossZ ? 1 : 0);
+    hashString(h, rel.supplyItemCode);
+    hashU32(h, rel.watchTile !== null ? 1 : 0);
+    if (rel.watchTile !== null) hashU32(h, rel.watchTile);
+    hashI32(h, rel.lastTriggeredTick);
+    hashU32(h, rel.activeShiftOwner);
+  }
+
+  // Tactical / Siege / Influence / Hazard Memory
+  hashI32(h, world.tactical.lastInfluenceTick);
+  hashU32(h, world.tactical.nextSiegeId);
+  const siegeIds = [...world.tactical.sieges.keys()].sort((a, b) => a - b);
+  hashU32(h, siegeIds.length);
+  for (const sid of siegeIds) {
+    const s = world.tactical.sieges.get(sid);
+    if (s === undefined) continue;
+    hashU32(h, s.id);
+    hashU32(h, s.armyId);
+    hashU32(h, s.factionId);
+    hashString(h, s.phase);
+    hashString(h, s.objective);
+    hashString(h, s.weaponTier);
+    hashU32(h, s.armorCoveragePct);
+    hashU32(h, s.supplyIntegrityPct);
+    hashU32(h, s.generalUnitId);
+    hashU32(h, s.initialStrength);
+    hashU32(h, s.casualties);
+    hashU32(h, s.morale);
+    hashU32(h, s.phaseEnteredTick);
+    hashU32(h, s.nextThinkTick);
+    hashU32(h, s.retreatTile);
+    hashU32(h, s.targetVipUnitId);
+    hashU32(h, s.memberIds.length);
+    for (const m of s.memberIds) hashU32(h, m);
+    hashU32(h, s.scoutIds.length);
+    for (const m of s.scoutIds) hashU32(h, m);
+    hashU32(h, s.sapperIds.length);
+    for (const m of s.sapperIds) hashU32(h, m);
+    hashU32(h, s.lostContactTiles.length);
+    for (const t of s.lostContactTiles) hashU32(h, t);
+  }
+  const hazFacIds = [...world.tactical.hazardMemoryByFaction.keys()].sort((a, b) => a - b);
+  hashU32(h, hazFacIds.length);
+  for (const fId of hazFacIds) {
+    const mem = world.tactical.hazardMemoryByFaction.get(fId);
+    if (mem === undefined) continue;
+    const tiles = [...mem.keys()].sort((a, b) => a - b);
+    hashU32(h, fId);
+    hashU32(h, tiles.length);
+    for (const t of tiles) {
+      hashU32(h, t);
+      hashU32(h, mem.get(t) ?? 0);
+    }
+  }
+  const hashThreatChunks = (chunks: Map<number, Uint16Array>): void => {
+    const cIds = [...chunks.keys()].sort((a, b) => a - b);
+    hashU32(h, cIds.length);
+    for (const ci of cIds) {
+      const buf = chunks.get(ci);
+      if (buf === undefined) continue;
+      hashU32(h, ci);
+      let nonZero = 0;
+      for (let i = 0; i < buf.length; i++) {
+        if ((buf[i] ?? 0) !== 0) nonZero++;
+      }
+      hashU32(h, nonZero);
+      for (let i = 0; i < buf.length; i++) {
+        const v = buf[i] ?? 0;
+        if (v !== 0) {
+          hashU32(h, i);
+          hashU32(h, v);
+        }
+      }
+    }
+  };
+  hashThreatChunks(world.tactical.citizenThreatChunks);
+  hashThreatChunks(world.tactical.hostileThreatChunks);
 
   // Economy & renown
   hashI32(h, world.fortressRenown);
@@ -832,7 +977,135 @@ export function serializeWorld(world: WorldState): Uint8Array {
         writeU8(s, u.materialId !== undefined ? 1 : 0);
         if (u.materialId !== undefined) writeU32(s, u.materialId);
       }
+      writeU32(s, sq.leaderUnitId);
+      writeString(s, sq.leash);
+      writeU32(s, sq.leashRadius);
+      writeString(s, sq.formation);
+      writeI32(s, sq.facingDx);
+      writeI32(s, sq.facingDy);
+      writeU32(s, sq.nextThinkTick);
+      writeU32(s, sq.focusTargetId);
+      writeU8(s, sq.alerted ? 1 : 0);
+      writeU32(s, sq.reservePolicy.rotateFatigueThreshold);
+      writeU32(s, sq.reservePolicy.rotateWoundedRatioPct);
+      writeU32(s, sq.reservePolicy.reserveSquadId);
+      const slotIds = [...sq.slotAssignments.keys()].sort((a, b) => a - b);
+      writeU32(s, slotIds.length);
+      for (const uId of slotIds) {
+        writeU32(s, uId);
+        writeU32(s, sq.slotAssignments.get(uId) ?? 0);
+      }
+      const roleIds = [...sq.roleAssignments.keys()].sort((a, b) => a - b);
+      writeU32(s, roleIds.length);
+      for (const uId of roleIds) {
+        writeU32(s, uId);
+        writeString(s, sq.roleAssignments.get(uId) ?? "FRONT_MELEE");
+      }
     }
+  });
+
+  writeTlvSection(w, SectionTag.RELATIONS, (s) => {
+    writeU32(s, world.relations.nextId);
+    const relIds = [...world.relations.entries.keys()].sort((a, b) => a - b);
+    writeU32(s, relIds.length);
+    for (const rid of relIds) {
+      const rel = world.relations.entries.get(rid);
+      if (rel === undefined) continue;
+      writeU32(s, rel.id);
+      writeU8(s, rel.alive ? 1 : 0);
+      writeString(s, rel.kind);
+      writeU32(s, rel.actorUnitId);
+      writeString(s, rel.target.kind);
+      if (rel.target.kind === "UNIT") {
+        writeU32(s, rel.target.unitId);
+      } else {
+        writeU32(s, rel.target.laborBit);
+        writeI32(s, rel.target.zMin);
+        writeI32(s, rel.target.zMax);
+        writeU8(s, rel.target.zoneId !== undefined ? 1 : 0);
+        if (rel.target.zoneId !== undefined) writeU32(s, rel.target.zoneId);
+      }
+      writeU32(s, rel.leashTiles);
+      writeU32(s, rel.alertSquadId);
+      writeString(s, rel.alertAction);
+      writeU8(s, rel.requireWarhornCrossZ ? 1 : 0);
+      writeString(s, rel.supplyItemCode);
+      writeU8(s, rel.watchTile !== null ? 1 : 0);
+      if (rel.watchTile !== null) writeU32(s, rel.watchTile);
+      writeI32(s, rel.lastTriggeredTick);
+      writeU32(s, rel.activeShiftOwner);
+    }
+  });
+
+  writeTlvSection(w, SectionTag.TACTICAL_SIEGE, (s) => {
+    writeI32(s, world.tactical.lastInfluenceTick);
+    writeU32(s, world.tactical.nextSiegeId);
+    const siegeIds = [...world.tactical.sieges.keys()].sort((a, b) => a - b);
+    writeU32(s, siegeIds.length);
+    for (const sid of siegeIds) {
+      const sg = world.tactical.sieges.get(sid);
+      if (sg === undefined) continue;
+      writeU32(s, sg.id);
+      writeU32(s, sg.armyId);
+      writeU32(s, sg.factionId);
+      writeString(s, sg.phase);
+      writeString(s, sg.objective);
+      writeString(s, sg.weaponTier);
+      writeU32(s, sg.armorCoveragePct);
+      writeU32(s, sg.supplyIntegrityPct);
+      writeU32(s, sg.generalUnitId);
+      writeU32(s, sg.initialStrength);
+      writeU32(s, sg.casualties);
+      writeU32(s, sg.morale);
+      writeU32(s, sg.phaseEnteredTick);
+      writeU32(s, sg.nextThinkTick);
+      writeU32(s, sg.retreatTile);
+      writeU32(s, sg.targetVipUnitId);
+      writeU32(s, sg.memberIds.length);
+      for (const m of sg.memberIds) writeU32(s, m);
+      writeU32(s, sg.scoutIds.length);
+      for (const m of sg.scoutIds) writeU32(s, m);
+      writeU32(s, sg.sapperIds.length);
+      for (const m of sg.sapperIds) writeU32(s, m);
+      writeU32(s, sg.lostContactTiles.length);
+      for (const t of sg.lostContactTiles) writeU32(s, t);
+    }
+    const hazFacIds = [...world.tactical.hazardMemoryByFaction.keys()].sort((a, b) => a - b);
+    writeU32(s, hazFacIds.length);
+    for (const fId of hazFacIds) {
+      const mem = world.tactical.hazardMemoryByFaction.get(fId);
+      if (mem === undefined) continue;
+      const tiles = [...mem.keys()].sort((a, b) => a - b);
+      writeU32(s, fId);
+      writeU32(s, tiles.length);
+      for (const t of tiles) {
+        writeU32(s, t);
+        writeU32(s, mem.get(t) ?? 0);
+      }
+    }
+    const writeThreatChunks = (chunks: Map<number, Uint16Array>): void => {
+      const cIds = [...chunks.keys()].sort((a, b) => a - b);
+      writeU32(s, cIds.length);
+      for (const ci of cIds) {
+        const buf = chunks.get(ci);
+        if (buf === undefined) continue;
+        writeU32(s, ci);
+        let nonZero = 0;
+        for (let i = 0; i < buf.length; i++) {
+          if ((buf[i] ?? 0) !== 0) nonZero++;
+        }
+        writeU32(s, nonZero);
+        for (let i = 0; i < buf.length; i++) {
+          const v = buf[i] ?? 0;
+          if (v !== 0) {
+            writeU32(s, i);
+            writeU32(s, v);
+          }
+        }
+      }
+    };
+    writeThreatChunks(world.tactical.citizenThreatChunks);
+    writeThreatChunks(world.tactical.hostileThreatChunks);
   });
 
   writeTlvSection(w, SectionTag.ECONOMY, (s) => {
@@ -1330,8 +1603,202 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
         ...(materialId !== undefined ? { materialId } : {}),
       });
     }
-    const entry: SquadEntry = { id, alive, name, schedule, stationTile, memberIds, uniform };
+    const leaderUnitId = asUnitId(readU32(sqr));
+    const leash = readString(sqr) as EngagementLeash;
+    const leashRadius = readU32(sqr);
+    const formation = readString(sqr) as FormationKind;
+    const facingDx = readI32(sqr);
+    const facingDy = readI32(sqr);
+    const nextThinkTick = readU32(sqr);
+    const focusTargetId = asUnitId(readU32(sqr));
+    const alerted = readU8(sqr) === 1;
+    const rotateFatigueThreshold = readU32(sqr);
+    const rotateWoundedRatioPct = readU32(sqr);
+    const reserveSquadId = asSquadId(readU32(sqr));
+    const slotCount = readU32(sqr);
+    const slotAssignments = new Map<UnitId, TileIndex>();
+    for (let j = 0; j < slotCount; j++) {
+      slotAssignments.set(asUnitId(readU32(sqr)), asTileIndex(readU32(sqr)));
+    }
+    const roleCount = readU32(sqr);
+    const roleAssignments = new Map<UnitId, SquadRole>();
+    for (let j = 0; j < roleCount; j++) {
+      roleAssignments.set(asUnitId(readU32(sqr)), readString(sqr) as SquadRole);
+    }
+    const entry: SquadEntry = {
+      id,
+      alive,
+      name,
+      schedule,
+      stationTile,
+      memberIds,
+      uniform,
+      leaderUnitId,
+      leash,
+      leashRadius,
+      formation,
+      facingDx,
+      facingDy,
+      nextThinkTick,
+      focusTargetId,
+      slotAssignments,
+      roleAssignments,
+      reservePolicy: {
+        rotateFatigueThreshold,
+        rotateWoundedRatioPct,
+        reserveSquadId,
+      },
+      alerted,
+    };
     squads.entries.set(id, entry);
+  }
+
+  // Relations
+  const relations = createRelationTable();
+  const relBytes = sections.get(SectionTag.RELATIONS);
+  if (relBytes === undefined) throw new Error("Save missing RELATIONS section");
+  {
+    const rr = createReader(relBytes);
+    relations.nextId = readU32(rr);
+    const relCount = readU32(rr);
+    for (let i = 0; i < relCount; i++) {
+      const id = asRelationId(readU32(rr));
+      const alive = readU8(rr) === 1;
+      const kind = readString(rr) as RelationKind;
+      const actorUnitId = asUnitId(readU32(rr));
+      const targetKind = readString(rr);
+      let target: RelationTarget;
+      if (targetKind === "UNIT") {
+        target = { kind: "UNIT", unitId: asUnitId(readU32(rr)) };
+      } else {
+        const laborBit = readU32(rr);
+        const zMin = readI32(rr);
+        const zMax = readI32(rr);
+        const hasZone = readU8(rr) === 1;
+        const zoneId = hasZone ? asZoneId(readU32(rr)) : undefined;
+        target = {
+          kind: "ROLE_IN_ZONE",
+          laborBit,
+          zMin,
+          zMax,
+          ...(zoneId !== undefined ? { zoneId } : {}),
+        };
+      }
+      const leashTiles = readU32(rr);
+      const alertSquadId = asSquadId(readU32(rr));
+      const alertAction = readString(rr) as AlertAction;
+      const requireWarhornCrossZ = readU8(rr) === 1;
+      const supplyItemCode = readString(rr);
+      const hasWatch = readU8(rr) === 1;
+      const watchTile = hasWatch ? asTileIndex(readU32(rr)) : null;
+      const lastTriggeredTick = readI32(rr);
+      const activeShiftOwner = asUnitId(readU32(rr));
+      insertRelationEntry(relations, {
+        id,
+        alive,
+        kind,
+        actorUnitId,
+        target,
+        leashTiles,
+        alertSquadId,
+        alertAction,
+        requireWarhornCrossZ,
+        supplyItemCode,
+        watchTile,
+        lastTriggeredTick,
+        activeShiftOwner,
+      });
+    }
+  }
+
+  // Tactical / Siege / Influence / Hazard Memory
+  const tactical = createTacticalState();
+  const tacBytes = sections.get(SectionTag.TACTICAL_SIEGE);
+  if (tacBytes === undefined) throw new Error("Save missing TACTICAL_SIEGE section");
+  {
+    const tr = createReader(tacBytes);
+    tactical.lastInfluenceTick = readI32(tr);
+    tactical.nextSiegeId = readU32(tr);
+    const siegeCount = readU32(tr);
+    for (let i = 0; i < siegeCount; i++) {
+      const id = readU32(tr);
+      const armyId = readU32(tr);
+      const factionId = readU32(tr);
+      const phase = readString(tr) as SiegePhase;
+      const objective = readString(tr) as SiegeObjectiveKind;
+      const weaponTier = readString(tr) as "CRUDE" | "IRON" | "STEEL";
+      const armorCoveragePct = readU32(tr);
+      const supplyIntegrityPct = readU32(tr);
+      const generalUnitId = asUnitId(readU32(tr));
+      const initialStrength = readU32(tr);
+      const casualties = readU32(tr);
+      const morale = readU32(tr);
+      const phaseEnteredTick = readU32(tr);
+      const nextThinkTick = readU32(tr);
+      const retreatTile = asTileIndex(readU32(tr));
+      const targetVipUnitId = asUnitId(readU32(tr));
+      const mLen = readU32(tr);
+      const memberIds: UnitId[] = [];
+      for (let j = 0; j < mLen; j++) memberIds.push(asUnitId(readU32(tr)));
+      const scLen = readU32(tr);
+      const scoutIds: UnitId[] = [];
+      for (let j = 0; j < scLen; j++) scoutIds.push(asUnitId(readU32(tr)));
+      const spLen = readU32(tr);
+      const sapperIds: UnitId[] = [];
+      for (let j = 0; j < spLen; j++) sapperIds.push(asUnitId(readU32(tr)));
+      const lcLen = readU32(tr);
+      const lostContactTiles: TileIndex[] = [];
+      for (let j = 0; j < lcLen; j++) lostContactTiles.push(asTileIndex(readU32(tr)));
+      const sg: SiegeGroup = {
+        id,
+        armyId,
+        factionId,
+        phase,
+        objective,
+        weaponTier,
+        armorCoveragePct,
+        supplyIntegrityPct,
+        generalUnitId,
+        initialStrength,
+        casualties,
+        morale,
+        phaseEnteredTick,
+        nextThinkTick,
+        retreatTile,
+        targetVipUnitId,
+        memberIds,
+        scoutIds,
+        sapperIds,
+        lostContactTiles,
+      };
+      tactical.sieges.set(id, sg);
+    }
+    const hazFacCount = readU32(tr);
+    for (let i = 0; i < hazFacCount; i++) {
+      const fId = readU32(tr);
+      const tCount = readU32(tr);
+      const mem = new Map<TileIndex, number>();
+      for (let j = 0; j < tCount; j++) {
+        mem.set(asTileIndex(readU32(tr)), readU32(tr));
+      }
+      tactical.hazardMemoryByFaction.set(fId, mem);
+    }
+    const readThreatChunks = (target: Map<number, Uint16Array>): void => {
+      const cCount = readU32(tr);
+      for (let i = 0; i < cCount; i++) {
+        const ci = readU32(tr);
+        const nonZero = readU32(tr);
+        const buf = new Uint16Array(CHUNK_VOLUME);
+        for (let j = 0; j < nonZero; j++) {
+          const offset = readU32(tr);
+          const val = readU32(tr);
+          if (offset < CHUNK_VOLUME) buf[offset] = val;
+        }
+        target.set(ci, buf);
+      }
+    };
+    readThreatChunks(tactical.citizenThreatChunks);
+    readThreatChunks(tactical.hostileThreatChunks);
   }
 
   // Economy & renown
@@ -1444,6 +1911,8 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     },
     links,
     squads,
+    relations,
+    tactical,
     economy,
     thoughts,
     moods,

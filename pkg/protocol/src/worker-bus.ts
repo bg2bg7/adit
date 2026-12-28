@@ -115,7 +115,7 @@ export const CELL_STRIDE_U32 = 8;
 // 6: topUnitId | (creatureTypeId << 20) | (unitFaction << 28) | (unitStatus << 30)
 // 7: unitHpPct | (buildingFlags << 8) | (visibleZ << 16)
 
-export const SNAPSHOT_META_BYTES = 32768; // UTF-8 JSON UI metadata per slot (units, stocks, buildings, work orders, civ)
+export const SNAPSHOT_META_BYTES = 65536; // UTF-8 JSON UI metadata per slot (units, stocks, buildings, work orders, relations, squads, civ)
 
 const HEADER_INTS = 8; // frontIndex, generation, viewCols, viewRows, slotU32Stride, zWatchOffsetU32, metaOffsetBytes, slotByteStride
 
@@ -214,6 +214,34 @@ export interface SnapshotMetadata {
     readonly enabled: boolean;
     readonly reactionCode: string;
     readonly batchSize: number;
+  }[];
+  readonly relations: readonly {
+    readonly id: number;
+    readonly kind: string;
+    readonly actorUnitId: number;
+    readonly targetKind: "UNIT" | "ROLE_IN_ZONE";
+    readonly targetUnitId: number;
+    readonly targetLaborBit: number;
+    readonly targetZMin: number;
+    readonly targetZMax: number;
+    readonly leashTiles: number;
+    readonly alertSquadId: number;
+    readonly alertAction: string;
+    readonly supplyItemCode: string;
+    readonly watchX: number | null;
+    readonly watchY: number | null;
+    readonly watchZ: number | null;
+  }[];
+  readonly squads: readonly {
+    readonly id: number;
+    readonly name: string;
+    readonly schedule: string;
+    readonly leash: string;
+    readonly memberIds: readonly number[];
+    readonly stationX: number | null;
+    readonly stationY: number | null;
+    readonly stationZ: number | null;
+    readonly alerted: boolean;
   }[];
   readonly economy: EconomySnapshot;
   readonly artifactCount: number;
@@ -475,6 +503,49 @@ export function publishSnapshot(
       reactionCode: w.reactionCode,
       batchSize: w.batchSize,
     })),
+    relations: view
+      .listRelations()
+      .slice(0, 64)
+      .map((r) => {
+        const wTile = r.watchTile;
+        const wx = wTile !== null ? wTile % view.width : null;
+        const wy = wTile !== null ? Math.floor(wTile / view.width) % view.height : null;
+        const wz = wTile !== null ? Math.floor(wTile / (view.width * view.height)) : null;
+        return {
+          id: r.id,
+          kind: r.kind,
+          actorUnitId: r.actorUnitId,
+          targetKind: r.target.kind,
+          targetUnitId: r.target.kind === "UNIT" ? r.target.unitId : 0,
+          targetLaborBit: r.target.kind === "ROLE_IN_ZONE" ? r.target.laborBit : 0,
+          targetZMin: r.target.kind === "ROLE_IN_ZONE" ? r.target.zMin : 0,
+          targetZMax: r.target.kind === "ROLE_IN_ZONE" ? r.target.zMax : 0,
+          leashTiles: r.leashTiles,
+          alertSquadId: r.alertSquadId,
+          alertAction: r.alertAction,
+          supplyItemCode: r.supplyItemCode,
+          watchX: wx,
+          watchY: wy,
+          watchZ: wz,
+        };
+      }),
+    squads: view
+      .listSquads()
+      .slice(0, 16)
+      .map((s) => {
+        const st = s.stationTile;
+        return {
+          id: s.id,
+          name: s.name,
+          schedule: s.schedule,
+          leash: s.leash,
+          memberIds: s.memberIds,
+          stationX: st !== null ? st % view.width : null,
+          stationY: st !== null ? Math.floor(st / view.width) % view.height : null,
+          stationZ: st !== null ? Math.floor(st / (view.width * view.height)) : null,
+          alerted: s.alerted,
+        };
+      }),
     economy: view.getEconomySummary(),
     artifactCount: view.listArtifacts().length,
     ...(options.civ !== undefined ? { civ: options.civ } : {}),
@@ -529,6 +600,8 @@ export function readSnapshot(buf: DoubleBufferedSnapshot): SnapshotFrame {
       units: [],
       buildings: [],
       workOrders: [],
+      relations: [],
+      squads: [],
       economy: {
         enabled: false,
         autoActivate: true,

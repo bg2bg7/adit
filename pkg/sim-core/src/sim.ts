@@ -48,6 +48,7 @@ import {
   type RawRegistry,
   type ReactionId,
   type RegionId,
+  type RelationId,
   requireCreatureTypeId,
   requireItemTypeId,
   requireMaterialId,
@@ -123,6 +124,12 @@ import {
   type VoxelGrid,
 } from "./grid";
 import {
+  getFactionHazardAt,
+  hasLineOfSight,
+  recomputeSparseInfluenceMaps,
+  recordWitnessedHazard,
+} from "./influence";
+import {
   createMoodAndArtifactStore,
   createThoughtStore,
   ensureThoughtCapacity,
@@ -178,6 +185,8 @@ import {
   addMemberToSquad,
   createSquad,
   createSquadStore,
+  type EngagementLeash,
+  type FormationKind,
   isSquadAlive,
   removeMemberFromSquad,
   type SquadSchedule,
@@ -246,6 +255,17 @@ import {
   removeItemPlacement,
 } from "./tables/placement";
 import {
+  type AlertAction,
+  addRelation,
+  cleanupRelationsForSquad,
+  cleanupRelationsForUnit,
+  createRelationTable,
+  type RelationKind,
+  type RelationTable,
+  type RelationTarget,
+  removeRelation,
+} from "./tables/relations";
+import {
   createReservationTable,
   getReservingJob,
   isResourceReserved,
@@ -255,8 +275,27 @@ import {
   releaseResource,
   reserveResource,
 } from "./tables/reservation";
+import {
+  createTacticalState,
+  findNearestSafeTileForUnit,
+  findSiegeForUnit,
+  registerLostScoutContact,
+  removeUnitFromSieges,
+  type SiegeObjectiveKind,
+  type SiegePhase,
+  stepSiegeControllers,
+  stepSquadBrains,
+  stepTacticalRelations,
+  type TacticalCallbacks,
+  type TacticalState,
+  tryAssignDragToSafety,
+  tryAssignHostileTacticalJob,
+  tryAssignRelationJob,
+  unitHasRangedWeapon,
+  unitHasReachWeapon,
+} from "./tactics";
 
-export const SIM_SCHEMA_VERSION = 4;
+export const SIM_SCHEMA_VERSION = 5;
 export const HAUL_BATCH_SIZE = 10;
 export const WORK_ORDER_EVAL_INTERVAL = 20;
 export const THIRST_THRESHOLD = 400;
@@ -308,6 +347,10 @@ export const JobKind = {
   VISIT_GUILDHALL: 25,
   STRANGE_MOOD: 26,
   PASTURE_GRAZE: 27,
+  DRAG_TO_SAFETY: 28,
+  SUPPLY_FEED: 29,
+  SAPPER_BREACH: 30,
+  RETREAT_EDGE: 31,
 } as const;
 export type JobKind = (typeof JobKind)[keyof typeof JobKind];
 
@@ -379,6 +422,7 @@ export const UNIT_COLUMN_SPECS = [
   { name: "shopCooldown", dtype: "u16" },
   { name: "ownedLuxuries", dtype: "u8" },
   { name: "pastureTimer", dtype: "u16" },
+  { name: "skillTactics", dtype: "u8" },
 ] as const satisfies readonly ColumnSpec[];
 
 export const ITEM_COLUMN_SPECS = [
@@ -450,6 +494,8 @@ export interface WorldState {
   readonly workOrders: WorkOrderStore;
   readonly links: LinkTable;
   readonly squads: SquadStore;
+  readonly relations: RelationTable;
+  readonly tactical: TacticalState;
   readonly economy: EconomyState;
   readonly thoughts: ThoughtStore;
   readonly moods: MoodAndArtifactStore;
@@ -515,6 +561,8 @@ export type ReadonlyWorldState = {
   readonly workOrders: WorkOrderStore;
   readonly links: LinkTable;
   readonly squads: SquadStore;
+  readonly relations: RelationTable;
+  readonly tactical: TacticalState;
   readonly economy: EconomyState;
   readonly thoughts: ThoughtStore;
   readonly moods: MoodAndArtifactStore;
@@ -576,7 +624,12 @@ export type DebugEntityKind =
   | "MILK_BUCKET"
   | "WOOL_FLEECE"
   | "EGG"
-  | "STATUE";
+  | "STATUE"
+  | "SHIELD"
+  | "CROSSBOW"
+  | "BOLT"
+  | "WARHORN"
+  | "POLEARM";
 
 export type SimCommand =
   | {
@@ -609,6 +662,8 @@ export type SimCommand =
       readonly laborMask?: number;
       readonly onlyAssignedLabors?: boolean;
       readonly quality?: number;
+      readonly combatSkill?: number;
+      readonly tacticsSkill?: number;
     }
   | {
       readonly kind: "CreateStockpile";
@@ -747,6 +802,11 @@ export type SimCommand =
       readonly count: number;
       readonly edge?: "NORTH" | "SOUTH" | "EAST" | "WEST";
       readonly z?: number;
+      readonly objective?: SiegeObjectiveKind;
+      readonly sapperCount?: number;
+      readonly weaponTier?: "CRUDE" | "IRON" | "STEEL";
+      readonly armorCoveragePct?: number;
+      readonly supplyIntegrityPct?: number;
     }
   | {
       readonly kind: "LinkBuildings";
@@ -815,6 +875,40 @@ export type SimCommand =
         readonly itemCode: string;
         readonly materialCode?: string;
       }[];
+    }
+  | {
+      readonly kind: "SetSquadDoctrine";
+      readonly squadId: SquadId;
+      readonly leash?: EngagementLeash;
+      readonly leashRadius?: number;
+      readonly formation?: FormationKind;
+      readonly facingDx?: number;
+      readonly facingDy?: number;
+      readonly rotateFatigueThreshold?: number;
+      readonly rotateWoundedRatioPct?: number;
+      readonly reserveSquadId?: SquadId;
+    }
+  | {
+      readonly kind: "AddRelation";
+      readonly relationKind: RelationKind;
+      readonly actorUnitId: UnitId;
+      readonly target: RelationTarget;
+      readonly leashTiles?: number;
+      readonly alertSquadId?: SquadId;
+      readonly alertAction?: AlertAction;
+      readonly requireWarhornCrossZ?: boolean;
+      readonly supplyItemCode?: string;
+      readonly watchX?: number;
+      readonly watchY?: number;
+      readonly watchZ?: number;
+    }
+  | {
+      readonly kind: "RemoveRelation";
+      readonly relationId: RelationId;
+    }
+  | {
+      readonly kind: "ExileUnit";
+      readonly unitId: UnitId;
     }
   | {
       readonly kind: "SetEconomyPolicy";
@@ -1116,6 +1210,46 @@ export type SimEvent =
       readonly tick: number;
       readonly expeditionId: number;
       readonly targetNodeId: NodeId;
+    }
+  | {
+      readonly kind: "WoundedExtracted";
+      readonly tick: number;
+      readonly rescuerUnitId: UnitId;
+      readonly woundedUnitId: UnitId;
+      readonly safeTile: TileIndex;
+    }
+  | {
+      readonly kind: "SquadAlerted";
+      readonly tick: number;
+      readonly relationId: RelationId;
+      readonly actorUnitId: UnitId;
+      readonly squadId: SquadId;
+      readonly alertAction: AlertAction;
+      readonly threatTile: TileIndex;
+    }
+  | {
+      readonly kind: "SquadRotated";
+      readonly tick: number;
+      readonly outgoingSquadId: SquadId;
+      readonly incomingSquadId: SquadId;
+    }
+  | {
+      readonly kind: "SiegePhaseChanged";
+      readonly tick: number;
+      readonly siegeId: number;
+      readonly phase: SiegePhase;
+      readonly morale: number;
+    }
+  | {
+      readonly kind: "SapperBreached";
+      readonly tick: number;
+      readonly siegeId: number;
+      readonly sapperUnitId: UnitId;
+      readonly tileIndex: TileIndex;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly tool: "DIG" | "RAM";
     };
 
 export function createWorld(options: {
@@ -1189,6 +1323,8 @@ export function createWorld(options: {
     workOrders: createWorkOrderStore(),
     links: createLinkTable(),
     squads: createSquadStore(),
+    relations: createRelationTable(),
+    tactical: createTacticalState(),
     economy: createEconomyState(),
     thoughts: createThoughtStore(initialUnitCap),
     moods: createMoodAndArtifactStore(),
@@ -1747,6 +1883,9 @@ function killUnit(world: WorldState, unitId: UnitId, events: SimEvent[]): void {
   }
 
   const unitTile = asTileIndex(getU32(uc.tileIndex, unitId));
+  registerLostScoutContact(world, unitId, unitTile);
+  removeUnitFromSieges(world, unitId, true);
+  cleanupRelationsForUnit(world.relations, unitId);
   dropUnitHeldItems(world, unitId);
   const equipped = [...(world.placement.itemsEquippedByUnit.get(unitId) ?? [])];
   for (const itemId of equipped) {
@@ -1779,6 +1918,88 @@ function killUnit(world: WorldState, unitId: UnitId, events: SimEvent[]): void {
     unitId,
     faction,
   });
+}
+
+function exileUnit(
+  world: WorldState,
+  unitId: UnitId,
+  events: SimEvent[],
+  dropItems: boolean,
+): void {
+  const uc = world.units.columns;
+  if (unitId <= NO_UNIT || unitId >= world.units.nextId) return;
+  if (getU8(uc.alive, unitId) === 0) return;
+
+  const activeJob = asJobId(getU32(uc.activeJobId, unitId));
+  if (activeJob !== NO_JOB) {
+    cancelJob(world, activeJob, "INVALID_TARGET", events);
+  }
+  const resJob = getReservingJob(world.reservations, ResourceKind.UNIT, unitId);
+  if (resJob !== NO_JOB) {
+    cancelJob(world, resJob, "INVALID_TARGET", events);
+  }
+  const sqId = getU16(uc.squadId, unitId) as SquadId;
+  if (sqId !== NO_SQUAD) {
+    removeMemberFromSquad(world.squads, sqId, unitId);
+    uc.squadId[unitId] = NO_SQUAD;
+  }
+  removeUnitFromSieges(world, unitId, false);
+  cleanupRelationsForUnit(world.relations, unitId);
+
+  const bedId = asBuildingId(getU32(uc.hospitalBedId, unitId));
+  if (bedId !== NO_BUILDING && isBuildingAlive(world.buildings, bedId)) {
+    if (getU32(world.buildings.columns.ownerUnitId, bedId) === unitId) {
+      world.buildings.columns.ownerUnitId[bedId] = NO_UNIT;
+    }
+  }
+  uc.hospitalBedId[unitId] = NO_BUILDING;
+  uc.medicalState[unitId] = MedicalState.NONE;
+  uc.moodState[unitId] = MoodState.NONE;
+  world.moods.requestsByUnit.delete(unitId);
+  for (let rawZ = 1; rawZ < world.zones.nextId; rawZ++) {
+    if (
+      getU8(world.zones.columns.alive, rawZ) === 1 &&
+      getU32(world.zones.columns.ownerUnitId, rawZ) === unitId
+    ) {
+      world.zones.columns.ownerUnitId[rawZ] = NO_UNIT;
+    }
+  }
+
+  const unitTile = asTileIndex(getU32(uc.tileIndex, unitId));
+  if (dropItems) {
+    dropUnitHeldItems(world, unitId);
+    const equipped = [...(world.placement.itemsEquippedByUnit.get(unitId) ?? [])];
+    for (const itemId of equipped) {
+      if (getU8(world.items.columns.alive, itemId) === 0) continue;
+      mergeOrPlaceItemOnTile(world, itemId, unitTile, NO_REGION, false);
+    }
+  } else {
+    const held = [...(world.placement.itemsHeldByUnit.get(unitId) ?? [])];
+    for (const itemId of held) {
+      consumeItem(world, itemId, getU32(world.items.columns.count, itemId));
+    }
+    const equipped = [...(world.placement.itemsEquippedByUnit.get(unitId) ?? [])];
+    for (const itemId of equipped) {
+      if (getU8(world.items.columns.alive, itemId) === 0) continue;
+      consumeItem(world, itemId, getU32(world.items.columns.count, itemId));
+    }
+  }
+
+  uc.alive[unitId] = 0;
+  uc.status[unitId] = UnitStatus.DEAD;
+  uc.activeJobId[unitId] = NO_JOB;
+  uc.hp[unitId] = 0;
+  world.units.paths.delete(unitId);
+}
+
+function makeTacticalCallbacks(): TacticalCallbacks {
+  return {
+    allocateJob,
+    cancelJob,
+    exileUnit(w, uId, ev) {
+      exileUnit(w, uId, ev, false);
+    },
+  };
 }
 
 function getUnitSkillForLabor(world: WorldState, unitId: UnitId, laborBit: number): number {
@@ -1884,11 +2105,20 @@ function manhattan3D(grid: VoxelGrid, a: TileIndex, b: TileIndex): number {
   );
 }
 
+interface SpawnRaidOptions {
+  readonly objective?: SiegeObjectiveKind;
+  readonly sapperCount?: number;
+  readonly weaponTier?: "CRUDE" | "IRON" | "STEEL";
+  readonly armorCoveragePct?: number;
+  readonly supplyIntegrityPct?: number;
+}
+
 function spawnRaidOnEdge(
   world: WorldState,
   count: number,
   edge: "NORTH" | "SOUTH" | "EAST" | "WEST",
   targetZ?: number,
+  options?: SpawnRaidOptions,
 ): void {
   const { width, height, depth } = world.grid;
   const candidates: { x: number; y: number; z: number }[] = [];
@@ -1912,14 +2142,92 @@ function spawnRaidOnEdge(
   }
 
   if (candidates.length === 0) return;
+
+  const weaponTier = options?.weaponTier ?? "CRUDE";
+  const armorCoveragePct = options?.armorCoveragePct ?? 0;
+  const supplyIntegrityPct = options?.supplyIntegrityPct ?? 100;
+  const swordType = requireItemTypeId(world.raws, "SWORD");
+  const pickType = requireItemTypeId(world.raws, "PICK");
+  const helmType = requireItemTypeId(world.raws, "HELM");
+  const matCode = weaponTier === "STEEL" ? "STEEL" : weaponTier === "IRON" ? "IRON" : "COPPER";
+  const troopMat = requireMaterialId(world.raws, matCode);
+
+  const memberIds: UnitId[] = [];
+  const scoutIds: UnitId[] = [];
+  const sapperIds: UnitId[] = [];
+  const scoutTarget = count >= 3 ? Math.min(2, Math.max(1, Math.floor(count / 5))) : 0;
+  const sapperTarget =
+    options?.sapperCount !== undefined
+      ? Math.max(0, Math.min(count - scoutTarget, options.sapperCount))
+      : count >= 5
+        ? Math.floor(count / 5)
+        : 0;
+
   for (let i = 0; i < count; i++) {
     const idx = nextInt(world.prng, candidates.length);
     const pos = candidates[idx];
-    if (pos !== undefined) {
-      spawnUnit(world, world.raiderCreatureTypeId, pos.x, pos.y, pos.z, LABOR_BIT_COMBAT, {
+    if (pos === undefined) continue;
+    const uId = spawnUnit(
+      world,
+      world.raiderCreatureTypeId,
+      pos.x,
+      pos.y,
+      pos.z,
+      LABOR_BIT_COMBAT,
+      {
         faction: UnitFaction.HOSTILE,
-      });
+      },
+    );
+    memberIds.push(uId);
+    const reg = getTileRegion(world.regions, coordsToIndex(world.grid, pos.x, pos.y, pos.z));
+    if (scoutIds.length < scoutTarget) {
+      scoutIds.push(uId);
+    } else if (sapperIds.length < sapperTarget) {
+      sapperIds.push(uId);
+      const pItem = spawnOrMergeItemOnTile(world, pickType, troopMat, 1, pos.x, pos.y, pos.z, 0);
+      placeItemEquippedByUnit(world.placement, pItem, pickType, uId, reg);
     }
+    if (options !== undefined && supplyIntegrityPct >= 30) {
+      const wItem = spawnOrMergeItemOnTile(world, swordType, troopMat, 1, pos.x, pos.y, pos.z, 0);
+      placeItemEquippedByUnit(world.placement, wItem, swordType, uId, reg);
+    }
+    if (armorCoveragePct >= 50) {
+      const hItem = spawnOrMergeItemOnTile(world, helmType, troopMat, 1, pos.x, pos.y, pos.z, 0);
+      placeItemEquippedByUnit(world.placement, hItem, helmType, uId, reg);
+    }
+  }
+
+  const retreatPos = candidates[0];
+  if (memberIds.length >= 2 && retreatPos !== undefined) {
+    const sId = world.tactical.nextSiegeId++;
+    const objective = options?.objective ?? "BREACH_FORT";
+    world.tactical.sieges.set(sId, {
+      id: sId,
+      armyId: 0,
+      factionId: 4,
+      phase:
+        scoutIds.length > 0
+          ? "SCOUT_PROBE"
+          : objective === "BREACH_FORT"
+            ? "ASSAULT_COUNTERPLAY"
+            : "OBJECTIVE_RAID",
+      objective,
+      weaponTier,
+      armorCoveragePct,
+      supplyIntegrityPct,
+      generalUnitId: memberIds[0] ?? NO_UNIT,
+      initialStrength: memberIds.length,
+      casualties: 0,
+      morale: 100,
+      phaseEnteredTick: world.tick,
+      nextThinkTick: world.tick,
+      retreatTile: coordsToIndex(world.grid, retreatPos.x, retreatPos.y, retreatPos.z),
+      targetVipUnitId: NO_UNIT,
+      memberIds,
+      scoutIds,
+      sapperIds,
+      lostContactTiles: [],
+    });
   }
 }
 
@@ -1996,7 +2304,7 @@ export function syncBarrierTileFlagsAndRegions(
             nextFlags |=
               TileFlag.BARRIER_BLOCKS_MOVE | TileFlag.BARRIER_BLOCKS_FLUID | TileFlag.BLOCKS_SIGHT;
           }
-        } else if (wsDef.code === "VERTICAL_BARS") {
+        } else if (wsDef.code === "VERTICAL_BARS" || wsDef.code === "FORTIFICATION") {
           if (activeState === 0) {
             nextFlags |= TileFlag.BARRIER_BLOCKS_MOVE;
           }
@@ -2148,16 +2456,44 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
       if (!inBounds(world.grid, cmd.x, cmd.y, cmd.z)) return;
       if (cmd.entityKind === "DWARF") {
         if (!isTileWalkable(world.grid, cmd.x, cmd.y, cmd.z)) return;
-        spawnUnit(world, world.dwarfCreatureTypeId, cmd.x, cmd.y, cmd.z, cmd.laborMask, {
-          ...(cmd.onlyAssignedLabors !== undefined
-            ? { onlyAssignedLabors: cmd.onlyAssignedLabors }
-            : {}),
-        });
+        const uId = spawnUnit(
+          world,
+          world.dwarfCreatureTypeId,
+          cmd.x,
+          cmd.y,
+          cmd.z,
+          cmd.laborMask,
+          {
+            ...(cmd.onlyAssignedLabors !== undefined
+              ? { onlyAssignedLabors: cmd.onlyAssignedLabors }
+              : {}),
+          },
+        );
+        if (cmd.combatSkill !== undefined) {
+          world.units.columns.skillCombat[uId] = Math.max(0, Math.min(100, cmd.combatSkill | 0));
+        }
+        if (cmd.tacticsSkill !== undefined) {
+          world.units.columns.skillTactics[uId] = Math.max(0, Math.min(100, cmd.tacticsSkill | 0));
+        }
       } else if (cmd.entityKind === "RAIDER") {
         if (!isTileWalkable(world.grid, cmd.x, cmd.y, cmd.z)) return;
-        spawnUnit(world, world.raiderCreatureTypeId, cmd.x, cmd.y, cmd.z, LABOR_BIT_COMBAT, {
-          faction: UnitFaction.HOSTILE,
-        });
+        const uId = spawnUnit(
+          world,
+          world.raiderCreatureTypeId,
+          cmd.x,
+          cmd.y,
+          cmd.z,
+          LABOR_BIT_COMBAT,
+          {
+            faction: UnitFaction.HOSTILE,
+          },
+        );
+        if (cmd.combatSkill !== undefined) {
+          world.units.columns.skillCombat[uId] = Math.max(0, Math.min(100, cmd.combatSkill | 0));
+        }
+        if (cmd.tacticsSkill !== undefined) {
+          world.units.columns.skillTactics[uId] = Math.max(0, Math.min(100, cmd.tacticsSkill | 0));
+        }
       } else if (
         cmd.entityKind === "SHEEP" ||
         cmd.entityKind === "COW" ||
@@ -2218,6 +2554,11 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
           WOOL_FLEECE: "WOOL",
           EGG: "EGG_MAT",
           STATUE: "LIMESTONE",
+          SHIELD: "STEEL",
+          CROSSBOW: "OAK_WOOD",
+          BOLT: "IRON",
+          WARHORN: "LIMESTONE",
+          POLEARM: "STEEL",
         };
         const mat = requireMaterialId(world.raws, cmd.materialCode ?? defaultMat[cmd.entityKind]);
         const itemType = requireItemTypeId(world.raws, cmd.entityKind);
@@ -2661,6 +3002,82 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
       break;
     }
 
+    case "SetSquadDoctrine": {
+      const sq = world.squads.entries.get(cmd.squadId);
+      if (sq === undefined || !sq.alive) break;
+      if (cmd.leash !== undefined) sq.leash = cmd.leash;
+      if (cmd.leashRadius !== undefined) sq.leashRadius = Math.max(0, cmd.leashRadius | 0);
+      if (cmd.formation !== undefined) sq.formation = cmd.formation;
+      if (cmd.facingDx !== undefined) sq.facingDx = Math.sign(cmd.facingDx);
+      if (cmd.facingDy !== undefined) sq.facingDy = Math.sign(cmd.facingDy);
+      if (cmd.rotateFatigueThreshold !== undefined) {
+        sq.reservePolicy.rotateFatigueThreshold = Math.max(1, cmd.rotateFatigueThreshold | 0);
+      }
+      if (cmd.rotateWoundedRatioPct !== undefined) {
+        sq.reservePolicy.rotateWoundedRatioPct = Math.max(
+          1,
+          Math.min(100, cmd.rotateWoundedRatioPct | 0),
+        );
+      }
+      if (cmd.reserveSquadId !== undefined) {
+        sq.reservePolicy.reserveSquadId = cmd.reserveSquadId;
+      }
+      sq.nextThinkTick = world.tick;
+      break;
+    }
+
+    case "AddRelation": {
+      if (
+        cmd.actorUnitId <= NO_UNIT ||
+        cmd.actorUnitId >= world.units.nextId ||
+        getU8(world.units.columns.alive, cmd.actorUnitId) === 0
+      ) {
+        break;
+      }
+      if (
+        cmd.target.kind === "UNIT" &&
+        (cmd.target.unitId <= NO_UNIT ||
+          cmd.target.unitId >= world.units.nextId ||
+          getU8(world.units.columns.alive, cmd.target.unitId) === 0 ||
+          cmd.target.unitId === cmd.actorUnitId)
+      ) {
+        break;
+      }
+      let watchTile: TileIndex | null = null;
+      if (
+        cmd.watchX !== undefined &&
+        cmd.watchY !== undefined &&
+        cmd.watchZ !== undefined &&
+        inBounds(world.grid, cmd.watchX, cmd.watchY, cmd.watchZ)
+      ) {
+        watchTile = coordsToIndex(world.grid, cmd.watchX, cmd.watchY, cmd.watchZ);
+      }
+      addRelation(world.relations, {
+        kind: cmd.relationKind,
+        actorUnitId: cmd.actorUnitId,
+        target: cmd.target,
+        ...(cmd.leashTiles !== undefined ? { leashTiles: cmd.leashTiles } : {}),
+        ...(cmd.alertSquadId !== undefined ? { alertSquadId: cmd.alertSquadId } : {}),
+        ...(cmd.alertAction !== undefined ? { alertAction: cmd.alertAction } : {}),
+        ...(cmd.requireWarhornCrossZ !== undefined
+          ? { requireWarhornCrossZ: cmd.requireWarhornCrossZ }
+          : {}),
+        ...(cmd.supplyItemCode !== undefined ? { supplyItemCode: cmd.supplyItemCode } : {}),
+        watchTile,
+      });
+      break;
+    }
+
+    case "RemoveRelation": {
+      removeRelation(world.relations, cmd.relationId);
+      break;
+    }
+
+    case "ExileUnit": {
+      exileUnit(world, cmd.unitId, events, true);
+      break;
+    }
+
     case "SetEconomyPolicy": {
       const p = world.economy.policy;
       const prevEnabled = p.enabled;
@@ -2945,7 +3362,14 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
         placeItemEquippedByUnit(world.placement, itId, itemType, uId, reg);
       };
 
+      const pickType = requireItemTypeId(world.raws, "PICK");
       const troopCount = Math.max(1, cmd.troopCount | 0);
+      const memberIds: UnitId[] = [];
+      const scoutIds: UnitId[] = [];
+      const sapperIds: UnitId[] = [];
+      const scoutTarget = Math.max(1, Math.min(2, Math.floor(troopCount / 4)));
+      const sapperTarget = troopCount >= 4 ? Math.max(1, Math.floor(troopCount / 5)) : 0;
+
       for (let i = 0; i < troopCount; i++) {
         const pos = candidates[nextInt(world.prng, candidates.length)];
         if (pos === undefined) continue;
@@ -2960,6 +3384,13 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
             faction: UnitFaction.HOSTILE,
           },
         );
+        memberIds.push(uId);
+        if (scoutIds.length < scoutTarget) {
+          scoutIds.push(uId);
+        } else if (sapperIds.length < sapperTarget) {
+          sapperIds.push(uId);
+          equipUnit(uId, pickType, troopMat, 0, pos.x, pos.y, pos.z);
+        }
         if (cmd.supplyIntegrityPct >= 30) {
           equipUnit(
             uId,
@@ -3010,6 +3441,7 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
         world.units.columns.hp[generalUnitId] = 180;
         world.units.columns.maxHp[generalUnitId] = 180;
         world.units.columns.skillCombat[generalUnitId] = Math.min(20, cmd.generalMartialSkill);
+        world.units.columns.skillTactics[generalUnitId] = Math.min(20, cmd.generalMartialSkill);
         equipUnit(
           generalUnitId,
           swordType,
@@ -3029,6 +3461,33 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
           gPos.z,
         );
         equipUnit(generalUnitId, helmType, genMat, cmd.generalArmorQuality, gPos.x, gPos.y, gPos.z);
+        memberIds.push(generalUnitId);
+      }
+
+      if (gPos !== undefined && memberIds.length > 0) {
+        const sId = world.tactical.nextSiegeId++;
+        world.tactical.sieges.set(sId, {
+          id: sId,
+          armyId: cmd.armyId,
+          factionId: cmd.factionId,
+          phase: "SCOUT_PROBE",
+          objective: "BREACH_FORT",
+          weaponTier: cmd.weaponTier,
+          armorCoveragePct: cmd.armorCoveragePct,
+          supplyIntegrityPct: cmd.supplyIntegrityPct,
+          generalUnitId,
+          initialStrength: memberIds.length,
+          casualties: 0,
+          morale: 100,
+          phaseEnteredTick: world.tick,
+          nextThinkTick: world.tick,
+          retreatTile: coordsToIndex(world.grid, gPos.x, gPos.y, gPos.z),
+          targetVipUnitId: NO_UNIT,
+          memberIds,
+          scoutIds,
+          sapperIds,
+          lostContactTiles: [],
+        });
       }
 
       events.push({
@@ -3533,7 +3992,14 @@ function stepPressurePlatesAndTraps(world: WorldState, events: SimEvent[]): void
           },
           safeMat,
         );
+        // Fog-fair: only record trap tile if victim survived OR an ally has LOS.
+        recordWitnessedHazard(world, UnitFaction.HOSTILE, tileIdx, 90, victim, false);
       } else {
+        // Fog-fair: check witness before removing victim from alive units.
+        recordWitnessedHazard(world, UnitFaction.HOSTILE, tileIdx, 90, victim, false);
+        registerLostScoutContact(world, victim, tileIdx);
+        removeUnitFromSieges(world, victim, true);
+        cleanupRelationsForUnit(world.relations, victim);
         // Cage trap captures hostile cleanly and releases all reservations.
         const aj = asJobId(getU32(uc.activeJobId, victim));
         if (aj !== NO_JOB) cancelJob(world, aj, "INVALID_TARGET", events);
@@ -4311,6 +4777,8 @@ function tryAssignPullLever(
 
 function getEquipmentSlotTag(tags: readonly string[]): string | null {
   if (tags.includes("WEAPON")) return "WEAPON";
+  if (tags.includes("SHIELD")) return "SHIELD";
+  if (tags.includes("WARHORN")) return "WARHORN";
   if (tags.includes("ARMOR_HEAD")) return "ARMOR_HEAD";
   if (tags.includes("ARMOR_TORSO")) return "ARMOR_TORSO";
   if (tags.includes("ARMOR_ARMS")) return "ARMOR_ARMS";
@@ -4555,23 +5023,80 @@ function tryAssignCombatForUnit(
   const score = isSquadKill ? 2000 : canUnitTakeLabor(world, unitId, LABOR_BIT_COMBAT);
   if (score < 0) return false;
 
+  const hasRanged = unitHasRangedWeapon(world, unitId);
+  const hasReach = unitHasReachWeapon(world, unitId);
+  const mx = indexToX(world.grid, unitTile);
+  const my = indexToY(world.grid, unitTile);
+  const mz = indexToZ(world.grid, unitTile);
+
+  const inEngagementEnvelope = (hTile: TileIndex): boolean => {
+    const hx = indexToX(world.grid, hTile);
+    const hy = indexToY(world.grid, hTile);
+    const hz = indexToZ(world.grid, hTile);
+    const cheb = Math.max(Math.abs(mx - hx), Math.abs(my - hy));
+    const dz = Math.abs(mz - hz);
+    if (hasRanged && cheb <= 8 && dz <= 1 && hasLineOfSight(world.grid, mx, my, mz, hx, hy, hz)) {
+      return true;
+    }
+    if (hasReach && cheb <= 2 && dz === 0 && hasLineOfSight(world.grid, mx, my, mz, hx, hy, hz)) {
+      return true;
+    }
+    if (cheb <= 1 && dz === 0) return true;
+    if (!isSquadKill || squad === undefined) {
+      return score >= 1000 || manhattan3D(world.grid, unitTile, hTile) <= 8;
+    }
+    if (squad.leash === "HOLD_LINE") {
+      return false; // Hold formation slot; only strike in weapon range.
+    }
+    if (squad.leash === "DEFEND_ZONE" && squad.stationTile !== null) {
+      return manhattan3D(world.grid, squad.stationTile, hTile) <= squad.leashRadius;
+    }
+    return true;
+  };
+
   let targetHostile: UnitId = NO_UNIT;
-  let bestDist = 0x7fffffff;
-  for (const hId of hostiles) {
-    const hTile = asTileIndex(getU32(uc.tileIndex, hId));
-    if (getTileRegion(world.regions, hTile) !== unitRegion) continue;
-    const d = manhattan3D(world.grid, unitTile, hTile);
-    if (d < bestDist) {
-      bestDist = d;
-      targetHostile = hId;
+  // Prefer squad focus-fire target if within engagement envelope.
+  if (
+    isSquadKill &&
+    squad !== undefined &&
+    squad.focusTargetId !== NO_UNIT &&
+    getU8(uc.alive, squad.focusTargetId) === 1 &&
+    getU8(uc.faction, squad.focusTargetId) === UnitFaction.HOSTILE
+  ) {
+    const fTile = asTileIndex(getU32(uc.tileIndex, squad.focusTargetId));
+    if (getTileRegion(world.regions, fTile) === unitRegion && inEngagementEnvelope(fTile)) {
+      targetHostile = squad.focusTargetId;
+    }
+  }
+
+  if (targetHostile === NO_UNIT) {
+    let bestDist = 0x7fffffff;
+    for (const hId of hostiles) {
+      const hTile = asTileIndex(getU32(uc.tileIndex, hId));
+      if (getTileRegion(world.regions, hTile) !== unitRegion) continue;
+      if (!inEngagementEnvelope(hTile)) continue;
+      const d = manhattan3D(world.grid, unitTile, hTile);
+      if (d < bestDist) {
+        bestDist = d;
+        targetHostile = hId;
+      }
     }
   }
   if (targetHostile === NO_UNIT) return false;
-  // Squads on KILL always engage; assigned combat engages any distance; others defend within 8 tiles.
-  if (score < 1000 && bestDist > 8) return false;
 
   const hTile = asTileIndex(getU32(uc.tileIndex, targetHostile));
-  const path = findPath3D(world.grid, world.regions, unitTile, hTile, world.pathScratch);
+  const needsPath =
+    !hasRanged &&
+    !(
+      hasReach &&
+      Math.max(
+        Math.abs(mx - indexToX(world.grid, hTile)),
+        Math.abs(my - indexToY(world.grid, hTile)),
+      ) <= 2
+    );
+  const path = needsPath
+    ? findPath3D(world.grid, world.regions, unitTile, hTile, world.pathScratch, 4096)
+    : [];
   if (path === null) return false;
   const jobId = allocateJob(world);
   const jc = world.jobs.columns;
@@ -4598,26 +5123,21 @@ function tryAssignSquadDuty(
   if (sqId === NO_SQUAD) return false;
   const squad = world.squads.entries.get(sqId);
   if (squad === undefined || !squad.alive) return false;
-  if (squad.schedule === "STATION") {
-    if (squad.stationTile === null || unitTile === squad.stationTile) return false;
-    if (getTileRegion(world.regions, squad.stationTile) !== unitRegion) return false;
-    const path = findPath3D(
-      world.grid,
-      world.regions,
-      unitTile,
-      squad.stationTile,
-      world.pathScratch,
-    );
+  if (squad.schedule === "STATION" || (squad.schedule === "KILL" && squad.leash === "HOLD_LINE")) {
+    const slotTile = squad.slotAssignments.get(unitId) ?? squad.stationTile;
+    if (slotTile === null || unitTile === slotTile) return false;
+    if (getTileRegion(world.regions, slotTile) !== unitRegion) return false;
+    const path = findPath3D(world.grid, world.regions, unitTile, slotTile, world.pathScratch, 4096);
     if (path === null) return false;
     const jobId = allocateJob(world);
     const jc = world.jobs.columns;
     jc.kind[jobId] = JobKind.SQUAD_STATION;
     jc.step[jobId] = path.length === 0 ? JobStep.WORK : JobStep.MOVE_TO_WORK;
     jc.unitId[jobId] = unitId;
-    jc.targetTile[jobId] = squad.stationTile;
-    jc.workTile[jobId] = squad.stationTile;
+    jc.targetTile[jobId] = slotTile;
+    jc.workTile[jobId] = slotTile;
     jc.laborBit[jobId] = LABOR_BIT_COMBAT;
-    jc.ticksRemaining[jobId] = 6;
+    jc.ticksRemaining[jobId] = 4;
     uc.status[unitId] = UnitStatus.WORKING;
     uc.activeJobId[unitId] = jobId;
     world.units.paths.set(unitId, path);
@@ -5001,38 +5521,11 @@ function assignJobs(world: WorldState): void {
     }
   }
 
-  // Hostile raiders pursue nearest reachable citizen.
+  // Hostile raiders use 4-phase Fog-Fair Siege Controller & hazard-weighted routing.
+  const tacCb = makeTacticalCallbacks();
   for (const hId of hostiles) {
     if (getU8(uc.status, hId) !== UnitStatus.IDLE) continue;
-    const hTile = asTileIndex(getU32(uc.tileIndex, hId));
-    const hRegion = getTileRegion(world.regions, hTile);
-    if (hRegion === NO_REGION) continue;
-    let bestTarget: UnitId = NO_UNIT;
-    let bestDist = 0x7fffffff;
-    for (const cId of citizens) {
-      const cTile = asTileIndex(getU32(uc.tileIndex, cId));
-      if (getTileRegion(world.regions, cTile) !== hRegion) continue;
-      const d = manhattan3D(world.grid, hTile, cTile);
-      if (d < bestDist) {
-        bestDist = d;
-        bestTarget = cId;
-      }
-    }
-    if (bestTarget === NO_UNIT) continue;
-    const cTile = asTileIndex(getU32(uc.tileIndex, bestTarget));
-    const path = findPath3D(world.grid, world.regions, hTile, cTile, world.pathScratch);
-    if (path === null) continue;
-    const jobId = allocateJob(world);
-    const jc = world.jobs.columns;
-    jc.kind[jobId] = JobKind.ATTACK;
-    jc.step[jobId] = JobStep.WORK;
-    jc.unitId[jobId] = hId;
-    jc.targetTile[jobId] = cTile;
-    jc.destTile[jobId] = bestTarget;
-    jc.laborBit[jobId] = LABOR_BIT_COMBAT;
-    uc.status[hId] = UnitStatus.WORKING;
-    uc.activeJobId[hId] = jobId;
-    world.units.paths.set(hId, path);
+    tryAssignHostileTacticalJob(world, hId, citizens, tacCb);
   }
 
   if (idleCitizens.length === 0) return;
@@ -5135,6 +5628,12 @@ function assignJobs(world: WorldState): void {
 
     // 2. Squad uniform equipping (non-deadlocking single finished item reservation)
     if (tryAssignEquipUniform(world, unitId, unitTile, unitRegion)) continue;
+
+    // 2b. Tactical wounded extraction (DragToSafety, BUDDY_PAIR priority)
+    if (tryAssignDragToSafety(world, unitId, unitTile, unitRegion, tacCb)) continue;
+
+    // 2c. Persistent RelationTable standing orders (ESCORT, WATCH_AND_ALERT, SUPPLY_FEED, CLEAR_BEHIND, RELIEVE_SHIFT)
+    if (tryAssignRelationJob(world, unitId, unitTile, unitRegion, hostiles, tacCb)) continue;
 
     // 3. Combat response
     if (tryAssignCombatForUnit(world, unitId, unitTile, unitRegion, hostiles)) continue;
@@ -5972,7 +6471,7 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
     const step = getU8(jc.step, jobId) as JobStep;
     const targetTile = asTileIndex(getU32(jc.targetTile, jobId));
 
-    // Combat job: chase and 4-zone armored melee attack.
+    // Combat job: tactical ranged crossbow, polearm reach, leash enforcement, and 4-zone melee.
     if (kind === JobKind.ATTACK) {
       const targetUnitId = asUnitId(getU32(jc.destTile, jobId));
       if (
@@ -5985,10 +6484,103 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
       }
       const myTile = asTileIndex(getU32(uc.tileIndex, unitId));
       const tTile = asTileIndex(getU32(uc.tileIndex, targetUnitId));
-      const dx = Math.abs(indexToX(world.grid, myTile) - indexToX(world.grid, tTile));
-      const dy = Math.abs(indexToY(world.grid, myTile) - indexToY(world.grid, tTile));
-      const dz = Math.abs(indexToZ(world.grid, myTile) - indexToZ(world.grid, tTile));
-      if (dx <= 1 && dy <= 1 && dz === 0) {
+      const mx = indexToX(world.grid, myTile);
+      const my = indexToY(world.grid, myTile);
+      const mz = indexToZ(world.grid, myTile);
+      const tx = indexToX(world.grid, tTile);
+      const ty = indexToY(world.grid, tTile);
+      const tz = indexToZ(world.grid, tTile);
+      const dx = Math.abs(mx - tx);
+      const dy = Math.abs(my - ty);
+      const dz = Math.abs(mz - tz);
+      const cheb = Math.max(dx, dy);
+
+      const sqId = getU16(uc.squadId, unitId) as SquadId;
+      const squad = sqId !== NO_SQUAD ? world.squads.entries.get(sqId) : undefined;
+      const hasRanged = unitHasRangedWeapon(world, unitId);
+      const hasReach = unitHasReachWeapon(world, unitId);
+      const inMeleeRange = dx <= 1 && dy <= 1 && dz === 0;
+      const inReachRange =
+        hasReach && cheb <= 2 && dz === 0 && hasLineOfSight(world.grid, mx, my, mz, tx, ty, tz);
+      const inRangedRange =
+        hasRanged &&
+        cheb >= 1 &&
+        cheb <= 8 &&
+        dz <= 1 &&
+        hasLineOfSight(world.grid, mx, my, mz, tx, ty, tz);
+
+      // Leash check for squads: HOLD_LINE never chases off its slot; DEFEND_ZONE stays within radius.
+      const isHoldLine = squad?.alive && squad.leash === "HOLD_LINE" && squad.schedule === "KILL";
+      const isDefendZone =
+        squad?.alive &&
+        squad.leash === "DEFEND_ZONE" &&
+        squad.schedule === "KILL" &&
+        squad.stationTile !== null;
+      const isSkirmish = squad?.alive && squad.leash === "SKIRMISH" && squad.schedule === "KILL";
+
+      if (inRangedRange && (!inMeleeRange || isSkirmish)) {
+        if (getU16(uc.attackCooldown, unitId) === 0) {
+          uc.attackCooldown[unitId] = 6;
+          // Consume a nearby loose bolt if present for bonus piercing damage.
+          let hasBolts = false;
+          const boltType = world.raws.itemTypeIdByCode["BOLT"];
+          if (boltType !== undefined) {
+            for (let rawI = 1; rawI < world.items.nextId; rawI++) {
+              const bItem = asItemId(rawI);
+              if (getU8(world.items.columns.alive, bItem) === 0) continue;
+              if (getU16(world.items.columns.itemTypeId, bItem) !== boltType) continue;
+              if (getItemLocationKind(world.placement, bItem) !== LocationKind.ON_TILE) continue;
+              const bt = asTileIndex(getItemLocationTarget(world.placement, bItem));
+              if (manhattan3D(world.grid, myTile, bt) <= 2) {
+                consumeItem(world, bItem, 1);
+                hasBolts = true;
+                break;
+              }
+            }
+          }
+          resolveCombatStrike(
+            world,
+            unitId,
+            targetUnitId,
+            events,
+            {
+              killUnit,
+              cancelActiveJob(w, uId, ev) {
+                const aj = asJobId(getU32(w.units.columns.activeJobId, uId));
+                if (aj !== NO_JOB) cancelJob(w, aj, "INVALID_TARGET", ev);
+              },
+            },
+            undefined,
+            { isRanged: true, highGround: mz > tz, hasBolts },
+          );
+          // Fog-fair: if firing across a fortification, record defender's tile as hazard if witnessed.
+          if (getU8(uc.faction, targetUnitId) === UnitFaction.HOSTILE) {
+            recordWitnessedHazard(world, UnitFaction.HOSTILE, tTile, 25, targetUnitId, false);
+          }
+          if (getU8(uc.alive, targetUnitId) === 0) {
+            completeJobCleanup(world, jobId, unitId);
+            continue;
+          }
+        }
+        // In SKIRMISH leash, ranged unit kites back if hostile closes within 2 tiles.
+        if (isSkirmish && cheb <= 2 && dz === 0) {
+          const safe = findNearestSafeTileForUnit(world, myTile, tTile, 4);
+          if (safe !== null && safe !== myTile) {
+            const kitePath = findPath3D(
+              world.grid,
+              world.regions,
+              myTile,
+              safe,
+              world.pathScratch,
+              1024,
+            );
+            if (kitePath !== null && kitePath.length > 0) {
+              world.units.paths.set(unitId, kitePath);
+              advanceUnitAlongPath(world, unitId);
+            }
+          }
+        }
+      } else if (inMeleeRange || inReachRange) {
         if (getU16(uc.attackCooldown, unitId) === 0) {
           uc.attackCooldown[unitId] = 5;
           resolveCombatStrike(world, unitId, targetUnitId, events, {
@@ -6002,10 +6594,50 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
             completeJobCleanup(world, jobId, unitId);
           }
         }
+      } else if (isHoldLine) {
+        // Hold formation slot: do not chase out of position!
+        const slot = squad.slotAssignments.get(unitId);
+        if (slot !== undefined && slot !== myTile) {
+          const slotPath = findPath3D(
+            world.grid,
+            world.regions,
+            myTile,
+            slot,
+            world.pathScratch,
+            2048,
+          );
+          if (slotPath !== null && slotPath.length > 0) {
+            world.units.paths.set(unitId, slotPath);
+            advanceUnitAlongPath(world, unitId);
+          } else {
+            completeJobCleanup(world, jobId, unitId);
+          }
+        } else {
+          completeJobCleanup(world, jobId, unitId);
+        }
+      } else if (
+        isDefendZone &&
+        squad.stationTile !== null &&
+        manhattan3D(world.grid, squad.stationTile, tTile) > squad.leashRadius + 1
+      ) {
+        completeJobCleanup(world, jobId, unitId);
       } else {
         const res = advanceUnitAlongPath(world, unitId);
         if (res === "BLOCKED" || res === "ARRIVED") {
-          const repath = findPath3D(world.grid, world.regions, myTile, tTile, world.pathScratch);
+          const hasHazard =
+            getU8(uc.faction, unitId) === UnitFaction.HOSTILE &&
+            (world.tactical.hazardMemoryByFaction.get(UnitFaction.HOSTILE)?.size ?? 0) > 0;
+          const repath = findPath3D(
+            world.grid,
+            world.regions,
+            myTile,
+            tTile,
+            world.pathScratch,
+            4096,
+            hasHazard
+              ? (ti) => getFactionHazardAt(world.tactical, UnitFaction.HOSTILE, ti) * 100
+              : undefined,
+          );
           if (repath === null) {
             cancelJob(world, jobId, "NO_PATH", events);
           } else {
@@ -6084,7 +6716,7 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
         }
         if (moveResult === "ARRIVED") {
           const unitTile = asTileIndex(getU32(uc.tileIndex, unitId));
-          if (kind === JobKind.RESCUE_PATIENT) {
+          if (kind === JobKind.RESCUE_PATIENT || kind === JobKind.DRAG_TO_SAFETY) {
             const patientId = asUnitId(getU32(jc.itemCount, jobId));
             if (
               patientId <= NO_UNIT ||
@@ -6093,6 +6725,12 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
             ) {
               cancelJob(world, jobId, "INVALID_TARGET", events);
               break;
+            }
+            if (kind === JobKind.DRAG_TO_SAFETY) {
+              const pJob = asJobId(getU32(uc.activeJobId, patientId));
+              if (pJob !== NO_JOB && pJob !== jobId) {
+                cancelJob(world, pJob, "INVALID_TARGET", events);
+              }
             }
             const bedTile = asTileIndex(getU32(jc.destTile, jobId));
             const pathToBed = findPath3D(
@@ -6185,7 +6823,10 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
             cancelJob(world, jobId, "NO_PATH", events);
             break;
           }
-          jc.step[jobId] = kind === JobKind.HAUL ? JobStep.HAUL_DROP : JobStep.MOVE_TO_WORK;
+          jc.step[jobId] =
+            kind === JobKind.HAUL || kind === JobKind.SUPPLY_FEED
+              ? JobStep.HAUL_DROP
+              : JobStep.MOVE_TO_WORK;
           world.units.paths.set(unitId, pathToWork);
         }
         break;
@@ -6197,7 +6838,7 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           cancelJob(world, jobId, "NO_PATH", events);
           break;
         }
-        if (kind === JobKind.RESCUE_PATIENT) {
+        if (kind === JobKind.RESCUE_PATIENT || kind === JobKind.DRAG_TO_SAFETY) {
           const patientId = asUnitId(getU32(jc.itemCount, jobId));
           if (
             patientId <= NO_UNIT ||
@@ -6210,24 +6851,43 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           // Carry patient along with rescuer.
           uc.tileIndex[patientId] = getU32(uc.tileIndex, unitId);
           if (moveResult === "ARRIVED") {
-            const bedId = asBuildingId(getU32(jc.buildingId, jobId));
-            uc.hospitalBedId[patientId] = bedId;
-            world.buildings.columns.ownerUnitId[bedId] = patientId;
-            uc.medicalState[patientId] = MedicalState.RESTING_UNDX;
-            completeJobCleanup(world, jobId, unitId);
-            events.push({
-              kind: "PatientAdmitted",
-              tick: world.tick,
-              unitId: patientId,
-              bedBuildingId: bedId,
-            });
-            events.push({
-              kind: "JobCompleted",
-              tick: world.tick,
-              jobId,
-              unitId,
-              targetTile: asTileIndex(getU32(jc.destTile, jobId)),
-            });
+            const destTile = asTileIndex(getU32(jc.destTile, jobId));
+            if (kind === JobKind.RESCUE_PATIENT) {
+              const bedId = asBuildingId(getU32(jc.buildingId, jobId));
+              uc.hospitalBedId[patientId] = bedId;
+              world.buildings.columns.ownerUnitId[bedId] = patientId;
+              uc.medicalState[patientId] = MedicalState.RESTING_UNDX;
+              completeJobCleanup(world, jobId, unitId);
+              events.push({
+                kind: "PatientAdmitted",
+                tick: world.tick,
+                unitId: patientId,
+                bedBuildingId: bedId,
+              });
+              events.push({
+                kind: "JobCompleted",
+                tick: world.tick,
+                jobId,
+                unitId,
+                targetTile: destTile,
+              });
+            } else {
+              completeJobCleanup(world, jobId, unitId);
+              events.push({
+                kind: "WoundedExtracted",
+                tick: world.tick,
+                rescuerUnitId: unitId,
+                woundedUnitId: patientId,
+                safeTile: destTile,
+              });
+              events.push({
+                kind: "JobCompleted",
+                tick: world.tick,
+                jobId,
+                unitId,
+                targetTile: destTile,
+              });
+            }
           }
           break;
         }
@@ -6259,6 +6919,10 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
         }
         if (moveResult === "ARRIVED") {
           world.units.paths.delete(unitId);
+          if (kind === JobKind.RETREAT_EDGE) {
+            exileUnit(world, unitId, events, false);
+            break;
+          }
           jc.step[jobId] = JobStep.WORK;
         }
         break;
@@ -6691,6 +7355,61 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           });
           events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
         } else if (kind === JobKind.SQUAD_TRAIN || kind === JobKind.SQUAD_STATION) {
+          if (kind === JobKind.SQUAD_TRAIN) {
+            const curTac = getU8(uc.skillTactics, unitId);
+            if (curTac < 100) uc.skillTactics[unitId] = curTac + 1;
+          }
+          completeJobCleanup(world, jobId, unitId);
+          events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
+        } else if (kind === JobKind.SAPPER_BREACH) {
+          const isRam = getU8(jc.designation, jobId) === 2;
+          const bx = indexToX(world.grid, targetTile);
+          const by = indexToY(world.grid, targetTile);
+          const bz = indexToZ(world.grid, targetTile);
+          if (isRam) {
+            const bId = getBuildingAtTile(world.buildings, targetTile);
+            if (bId !== NO_BUILDING && isBuildingAlive(world.buildings, bId)) {
+              syncBarrierTileFlagsAndRegions(world, bId, events, true);
+              removeLinksForBuilding(world.links, bId);
+              removeBuildingRecord(world.buildings, world.grid, bId);
+              // Force tile walkable after barrier rammed down
+              if (getTileShapeAt(world.grid, targetTile) === TileShape.SOLID_WALL) {
+                applyTileGeometryAndUpdateRegions(world, [
+                  {
+                    x: bx,
+                    y: by,
+                    z: bz,
+                    shape: TileShape.FLOOR,
+                    materialId: getTileMaterialAt(world.grid, targetTile),
+                    naturalFlag: false,
+                  },
+                ]);
+              }
+            }
+          } else if (getTileShapeAt(world.grid, targetTile) === TileShape.SOLID_WALL) {
+            applyTileGeometryAndUpdateRegions(world, [
+              {
+                x: bx,
+                y: by,
+                z: bz,
+                shape: TileShape.FLOOR,
+                materialId: getTileMaterialAt(world.grid, targetTile),
+                naturalFlag: false,
+              },
+            ]);
+          }
+          const siege = findSiegeForUnit(world, unitId);
+          events.push({
+            kind: "SapperBreached",
+            tick: world.tick,
+            siegeId: siege?.id ?? 0,
+            sapperUnitId: unitId,
+            tileIndex: targetTile,
+            x: bx,
+            y: by,
+            z: bz,
+            tool: isRam ? "RAM" : "DIG",
+          });
           completeJobCleanup(world, jobId, unitId);
           events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
         } else {
@@ -6735,6 +7454,13 @@ export function stepWorld(world: WorldState, commands: readonly SimCommand[]): S
   stepGuildhallAuras(world);
   stepPastureLivestock(world);
   stepHospitalRecovery(world, events);
+  if (world.tick % 20 === 0 || world.tactical.lastInfluenceTick < 0) {
+    recomputeSparseInfluenceMaps(world);
+  }
+  const tacCb = makeTacticalCallbacks();
+  stepSquadBrains(world, events);
+  stepTacticalRelations(world, events, tacCb);
+  stepSiegeControllers(world, events, tacCb);
   assignJobs(world);
   stepActiveUnits(world, events);
   world.tick++;
@@ -7142,6 +7868,15 @@ export function auditWorldInvariants(world: WorldState): void {
         throw new Error(`Invariant failed: squad ${sq.id} member ${memberId} reciprocity broken`);
       }
     }
+    if (sq.leaderUnitId !== NO_UNIT && !sq.memberIds.includes(sq.leaderUnitId)) {
+      sq.leaderUnitId = NO_UNIT;
+    }
+    for (const slotUnitId of [...sq.slotAssignments.keys()]) {
+      if (!sq.memberIds.includes(slotUnitId)) sq.slotAssignments.delete(slotUnitId);
+    }
+    for (const roleUnitId of [...sq.roleAssignments.keys()]) {
+      if (!sq.memberIds.includes(roleUnitId)) sq.roleAssignments.delete(roleUnitId);
+    }
   }
 
   // 9. Hospital bed <-> unit.hospitalBedId reciprocity.
@@ -7259,6 +7994,58 @@ export function auditWorldInvariants(world: WorldState): void {
       }
       if (world.moods.requestsByUnit.has(uId)) {
         throw new Error(`Invariant failed: dead unit ${uId} still in moods.requestsByUnit`);
+      }
+    }
+  }
+
+  // 13. RelationTable auto-cleanup on death/exile & bidirectional index reciprocity.
+  for (const rel of [...world.relations.entries.values()]) {
+    const actorAlive =
+      rel.actorUnitId > NO_UNIT &&
+      rel.actorUnitId < units.nextId &&
+      getU8(units.columns.alive, rel.actorUnitId) === 1;
+    const targetAlive =
+      rel.target.kind !== "UNIT" ||
+      (rel.target.unitId > NO_UNIT &&
+        rel.target.unitId < units.nextId &&
+        getU8(units.columns.alive, rel.target.unitId) === 1);
+    if (!rel.alive || !actorAlive || !targetAlive) {
+      removeRelation(world.relations, rel.id);
+      continue;
+    }
+    if (rel.alertSquadId !== NO_SQUAD && !isSquadAlive(world.squads, rel.alertSquadId)) {
+      cleanupRelationsForSquad(world.relations, rel.alertSquadId);
+    }
+  }
+  for (const [rid, rel] of world.relations.entries) {
+    if (!rel.alive) {
+      throw new Error(`Invariant failed: dead relation ${rid} still in RelationTable.entries`);
+    }
+    if (!world.relations.byActor.get(rel.actorUnitId)?.includes(rid)) {
+      throw new Error(`Invariant failed: RelationTable missing byActor entry for relation ${rid}`);
+    }
+    if (
+      rel.target.kind === "UNIT" &&
+      !world.relations.byTargetUnit.get(rel.target.unitId)?.includes(rid)
+    ) {
+      throw new Error(
+        `Invariant failed: RelationTable missing byTargetUnit entry for relation ${rid}`,
+      );
+    }
+  }
+  for (const [actorId, rids] of world.relations.byActor) {
+    for (const rid of rids) {
+      const rel = world.relations.entries.get(rid);
+      if (rel === undefined || rel.actorUnitId !== actorId) {
+        throw new Error(`Invariant failed: RelationTable stale byActor ${actorId} -> ${rid}`);
+      }
+    }
+  }
+  for (const [targetId, rids] of world.relations.byTargetUnit) {
+    for (const rid of rids) {
+      const rel = world.relations.entries.get(rid);
+      if (rel === undefined || rel.target.kind !== "UNIT" || rel.target.unitId !== targetId) {
+        throw new Error(`Invariant failed: RelationTable stale byTargetUnit ${targetId} -> ${rid}`);
       }
     }
   }

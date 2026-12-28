@@ -20,6 +20,7 @@ export type BuildingId = Brand<number, "BuildingId">;
 export type StockpileId = Brand<number, "StockpileId">;
 export type WorkOrderId = Brand<number, "WorkOrderId">;
 export type SquadId = Brand<number, "SquadId">;
+export type RelationId = Brand<number, "RelationId">;
 
 export const MAT_AIR: MaterialId = 0 as MaterialId;
 export const NO_ITEM_TYPE: ItemTypeId = 0 as ItemTypeId;
@@ -36,6 +37,7 @@ export const NO_BUILDING: BuildingId = 0 as BuildingId;
 export const NO_STOCKPILE: StockpileId = 0 as StockpileId;
 export const NO_WORK_ORDER: WorkOrderId = 0 as WorkOrderId;
 export const NO_SQUAD: SquadId = 0 as SquadId;
+export const NO_RELATION: RelationId = 0 as RelationId;
 
 function assertNonNegativeInt(value: number, label: string): number {
   if (!Number.isInteger(value) || value < 0) {
@@ -106,6 +108,10 @@ export function asWorkOrderId(value: number): WorkOrderId {
 
 export function asSquadId(value: number): SquadId {
   return assertNonNegativeInt(value, "SquadId") as SquadId;
+}
+
+export function asRelationId(value: number): RelationId {
+  return assertNonNegativeInt(value, "RelationId") as RelationId;
 }
 
 export function assertNever(x: never, message?: string): never {

@@ -608,6 +608,41 @@ name = "Statue"
 stackable = false
 maxStack = 1
 tags = ["FURNITURE", "STATUE"]
+
+[[item]]
+id = "SHIELD"
+name = "Shield"
+stackable = false
+maxStack = 1
+tags = ["ARMOR", "SHIELD", "EQUIPPABLE"]
+
+[[item]]
+id = "CROSSBOW"
+name = "Crossbow"
+stackable = false
+maxStack = 1
+tags = ["WEAPON", "RANGED", "EQUIPPABLE"]
+
+[[item]]
+id = "BOLT"
+name = "Bolt"
+stackable = true
+maxStack = 100
+tags = ["AMMO", "BOLT"]
+
+[[item]]
+id = "WARHORN"
+name = "Warhorn"
+stackable = false
+maxStack = 1
+tags = ["TOOL", "WARHORN", "EQUIPPABLE"]
+
+[[item]]
+id = "POLEARM"
+name = "Polearm"
+stackable = false
+maxStack = 1
+tags = ["WEAPON", "EDGED", "REACH", "EQUIPPABLE"]
 `,
   creatures: `[[creature]]
 id = "DWARF"
@@ -1160,6 +1195,22 @@ requiresSmoothedFloor = false
 blocksMovement = false
 isDoor = false
 labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "FORTIFICATION"
+name = "Fortification"
+kind = "BARRIER"
+width = 1
+height = 1
+glyph = "H"
+buildTicks = 8
+buildItemCodes = ["BLOCK", "BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = true
+isDoor = false
+labor = "CONSTRUCTION"
 `,
   reactions: `[[reaction]]
 id = "MAKE_BED"
@@ -1701,6 +1752,73 @@ workTicks = 10
 inputItemCodes = ["ROUGH_GEM"]
 inputCounts = [1]
 outputItemCodes = ["CUT_GEM"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "FORGE_SHIELD"
+name = "Forge Shield"
+workshopCode = "METALS_FORGE"
+labor = "METALCRAFT"
+workTicks = 14
+inputItemCodes = ["BAR", "FUEL"]
+inputCounts = [1, 1]
+inputMaterialFilters = ["METAL", "ANY"]
+outputItemCodes = ["SHIELD"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_CROSSBOW"
+name = "Construct Crossbow"
+workshopCode = "CARPENTER"
+labor = "CARPENTRY"
+workTicks = 12
+inputItemCodes = ["LOG"]
+inputCounts = [1]
+outputItemCodes = ["CROSSBOW"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_BOLTS"
+name = "Carve Wooden Bolts"
+workshopCode = "CARPENTER"
+labor = "CARPENTRY"
+workTicks = 8
+inputItemCodes = ["LOG"]
+inputCounts = [1]
+outputItemCodes = ["BOLT"]
+outputCounts = [10]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "FORGE_POLEARM"
+name = "Forge Polearm"
+workshopCode = "METALS_FORGE"
+labor = "METALCRAFT"
+workTicks = 14
+inputItemCodes = ["BAR", "FUEL"]
+inputCounts = [1, 1]
+inputMaterialFilters = ["METAL", "ANY"]
+outputItemCodes = ["POLEARM"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_WARHORN"
+name = "Carve Warhorn"
+workshopCode = "CRAFTSDWARF"
+labor = "MASONRY"
+workTicks = 10
+inputItemCodes = ["BOULDER"]
+inputCounts = [1]
+outputItemCodes = ["WARHORN"]
 outputCounts = [1]
 outputMaterialCodes = ["INHERIT"]
 growTicks = 0

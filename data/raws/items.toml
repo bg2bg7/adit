@@ -319,3 +319,38 @@ name = "Statue"
 stackable = false
 maxStack = 1
 tags = ["FURNITURE", "STATUE"]
+
+[[item]]
+id = "SHIELD"
+name = "Shield"
+stackable = false
+maxStack = 1
+tags = ["ARMOR", "SHIELD", "EQUIPPABLE"]
+
+[[item]]
+id = "CROSSBOW"
+name = "Crossbow"
+stackable = false
+maxStack = 1
+tags = ["WEAPON", "RANGED", "EQUIPPABLE"]
+
+[[item]]
+id = "BOLT"
+name = "Bolt"
+stackable = true
+maxStack = 100
+tags = ["AMMO", "BOLT"]
+
+[[item]]
+id = "WARHORN"
+name = "Warhorn"
+stackable = false
+maxStack = 1
+tags = ["TOOL", "WARHORN", "EQUIPPABLE"]
+
+[[item]]
+id = "POLEARM"
+name = "Polearm"
+stackable = false
+maxStack = 1
+tags = ["WEAPON", "EDGED", "REACH", "EQUIPPABLE"]

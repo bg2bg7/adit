@@ -108,6 +108,7 @@ export function findPath3D(
   goalTile: TileIndex,
   scratchArg?: PathScratch,
   maxExpanded = 16384,
+  extraTileCost?: (tileIdx: TileIndex) => number,
 ): TileIndex[] | null {
   if (startTile === goalTile) return [];
 
@@ -202,7 +203,8 @@ export function findPath3D(
 
     forEachWalkableNeighbor(grid, asTileIndex(curTile), (neighbor, stepCost) => {
       if (scratch.cGen[neighbor] === gen) return;
-      const tentativeG = curG + stepCost;
+      const extra = extraTileCost !== undefined ? extraTileCost(neighbor) : 0;
+      const tentativeG = curG + stepCost + extra;
       const visitedG = scratch.gGen[neighbor] === gen;
       const prevG = visitedG ? (scratch.gScore[neighbor] ?? 0) : 0x7fffffff;
       if (!visitedG || tentativeG < prevG) {

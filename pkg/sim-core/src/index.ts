@@ -85,6 +85,15 @@ export {
   type VoxelGrid,
 } from "./grid";
 export {
+  getCitizenThreatAt,
+  getFactionHazardAt,
+  getHostileThreatAt,
+  hasLineOfSight,
+  type InfluenceGridState,
+  isTileInHazardMemory,
+  recomputeSparseInfluenceMaps,
+} from "./influence";
+export {
   type ArtifactEntry,
   createMoodAndArtifactStore,
   createThoughtStore,
@@ -176,8 +185,12 @@ export {
   type WorkshopReactionTask,
 } from "./stores/buildings";
 export {
+  type EngagementLeash,
+  type FormationKind,
   isSquadAlive,
   type SquadEntry,
+  type SquadReservePolicy,
+  type SquadRole,
   type SquadSchedule,
   type SquadStore,
   type UniformSlotSpec,
@@ -223,6 +236,21 @@ export {
   type PlacementTable,
 } from "./tables/placement";
 export {
+  type AddRelationSpec,
+  type AlertAction,
+  addRelation,
+  cleanupRelationsForSquad,
+  cleanupRelationsForUnit,
+  createRelationTable,
+  getBuddyUnitId,
+  getRelationsForActor,
+  type RelationEntry,
+  type RelationKind,
+  type RelationTable,
+  type RelationTarget,
+  removeRelation,
+} from "./tables/relations";
+export {
   getAllReservationEntriesSorted,
   getJobReservations,
   getReservingJob,
@@ -232,3 +260,16 @@ export {
   ResourceKind,
   type ResourceRef,
 } from "./tables/reservation";
+export {
+  createTacticalState,
+  type SiegeGroup,
+  type SiegeObjectiveKind,
+  type SiegePhase,
+  type TacticalState,
+  unitHasPickEquipped,
+  unitHasRangedWeapon,
+  unitHasReachWeapon,
+  unitHasShield,
+  unitHasTagEquipped,
+  unitHasWarhorn,
+} from "./tactics";

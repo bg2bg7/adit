@@ -8,6 +8,7 @@ import {
   asNodeId,
   asReactionId,
   asRegionId,
+  asRelationId,
   asSquadId,
   asStockpileId,
   asTileIndex,
@@ -32,6 +33,7 @@ import {
   type RawRegistry,
   type ReactionId,
   type RegionId,
+  type RelationId,
   type SquadId,
   type StockpileId,
   type TileIndex,
@@ -41,16 +43,23 @@ import {
   type ZoneId,
 } from "@adit/raws";
 import type {
+  AlertAction,
   BuildingStatus,
   DebugEntityKind,
   DesignationFlag,
   EconomyPolicy,
+  EngagementLeash,
+  FormationKind,
   HitZone,
   LiquidKind,
   MedicalState,
   MoodState,
   PlateMode,
   ReadonlyWorldState,
+  RelationKind,
+  RelationTarget,
+  SiegeObjectiveKind,
+  SiegePhase,
   SimCommand,
   SimEvent,
   SpatterFlag,
@@ -196,6 +205,41 @@ export interface SquadSnapshot {
   readonly stationTile: TileIndex | null;
   readonly memberIds: readonly UnitId[];
   readonly uniformCount: number;
+  readonly leash: EngagementLeash;
+  readonly leashRadius: number;
+  readonly formation: FormationKind;
+  readonly leaderUnitId: UnitId;
+  readonly focusTargetId: UnitId;
+  readonly alerted: boolean;
+}
+
+export interface RelationSnapshot {
+  readonly id: RelationId;
+  readonly kind: RelationKind;
+  readonly actorUnitId: UnitId;
+  readonly target: RelationTarget;
+  readonly leashTiles: number;
+  readonly alertSquadId: SquadId;
+  readonly alertAction: AlertAction;
+  readonly requireWarhornCrossZ: boolean;
+  readonly supplyItemCode: string;
+  readonly watchTile: TileIndex | null;
+  readonly activeShiftOwner: UnitId;
+}
+
+export interface SiegeSnapshot {
+  readonly id: number;
+  readonly armyId: number;
+  readonly factionId: number;
+  readonly phase: SiegePhase;
+  readonly objective: SiegeObjectiveKind;
+  readonly weaponTier: "CRUDE" | "IRON" | "STEEL";
+  readonly morale: number;
+  readonly casualties: number;
+  readonly initialStrength: number;
+  readonly memberCount: number;
+  readonly sapperCount: number;
+  readonly scoutCount: number;
 }
 
 export interface WorkOrderSnapshot {
@@ -250,6 +294,8 @@ export interface ReadonlyWorldView {
   listZones(): readonly ZoneSnapshot[];
   listBuildings(): readonly BuildingSnapshot[];
   listSquads(): readonly SquadSnapshot[];
+  listRelations(): readonly RelationSnapshot[];
+  listSieges(): readonly SiegeSnapshot[];
   listLinks(): readonly {
     readonly triggerId: BuildingId;
     readonly targetIds: readonly BuildingId[];
@@ -321,6 +367,11 @@ const VALID_DEBUG_ENTITY_KINDS: ReadonlySet<string> = new Set<DebugEntityKind>([
   "WOOL_FLEECE",
   "EGG",
   "STATUE",
+  "SHIELD",
+  "CROSSBOW",
+  "BOLT",
+  "WARHORN",
+  "POLEARM",
 ]);
 
 const VALID_PRESETS: ReadonlySet<string> = new Set<StockpilePresetCode>([
@@ -343,6 +394,38 @@ const VALID_SCHEDULES: ReadonlySet<string> = new Set<SquadSchedule>([
   "STATION",
   "KILL",
 ]);
+const VALID_LEASHES: ReadonlySet<string> = new Set<EngagementLeash>([
+  "HOLD_LINE",
+  "DEFEND_ZONE",
+  "SKIRMISH",
+  "PURSUE",
+]);
+const VALID_FORMATIONS: ReadonlySet<string> = new Set<FormationKind>([
+  "LINE",
+  "WEDGE",
+  "SHIELD_WALL",
+]);
+const VALID_RELATION_KINDS: ReadonlySet<string> = new Set<RelationKind>([
+  "ESCORT",
+  "WATCH_AND_ALERT",
+  "SUPPLY_FEED",
+  "BUDDY_PAIR",
+  "CLEAR_BEHIND",
+  "RELIEVE_SHIFT",
+]);
+const VALID_ALERT_ACTIONS: ReadonlySet<string> = new Set<AlertAction>([
+  "RALLY_TO_ACTOR",
+  "HOLD_NEAREST_CHOKE",
+  "SOUND_BURROW_ALARM",
+]);
+const VALID_SIEGE_OBJECTIVES: ReadonlySet<string> = new Set<SiegeObjectiveKind>([
+  "BREACH_FORT",
+  "RAID_PASTURE",
+  "RAID_MARKET",
+  "HUNT_VIP",
+  "BLOCKADE_CARAVAN",
+]);
+const VALID_WEAPON_TIERS: ReadonlySet<string> = new Set(["CRUDE", "IRON", "STEEL"]);
 const VALID_ENDPOINT_MODES: ReadonlySet<string> = new Set(["SOURCE", "DRAIN", "CLEAR"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -404,8 +487,19 @@ export function validateCommand(raw: unknown): Command {
     return { kind: "CancelDesignation", x0, y0, z0, x1, y1, z1 };
   }
   if (kind === "SpawnDebugEntity") {
-    const { entityKind, x, y, z, materialCode, count, laborMask, onlyAssignedLabors, quality } =
-      raw;
+    const {
+      entityKind,
+      x,
+      y,
+      z,
+      materialCode,
+      count,
+      laborMask,
+      onlyAssignedLabors,
+      quality,
+      combatSkill,
+      tacticsSkill,
+    } = raw;
     if (!isValidDebugKind(entityKind) || !isFiniteInt(x) || !isFiniteInt(y) || !isFiniteInt(z)) {
       throw new Error("Invalid SpawnDebugEntity command payload");
     }
@@ -424,6 +518,12 @@ export function validateCommand(raw: unknown): Command {
     if (quality !== undefined && (!isFiniteInt(quality) || quality < 0 || quality > 4)) {
       throw new Error("SpawnDebugEntity.quality must be an integer 0..4");
     }
+    if (combatSkill !== undefined && (!isFiniteInt(combatSkill) || combatSkill < 0)) {
+      throw new Error("SpawnDebugEntity.combatSkill must be a non-negative integer");
+    }
+    if (tacticsSkill !== undefined && (!isFiniteInt(tacticsSkill) || tacticsSkill < 0)) {
+      throw new Error("SpawnDebugEntity.tacticsSkill must be a non-negative integer");
+    }
     return {
       kind: "SpawnDebugEntity",
       entityKind,
@@ -435,6 +535,8 @@ export function validateCommand(raw: unknown): Command {
       ...(laborMask !== undefined ? { laborMask } : {}),
       ...(onlyAssignedLabors !== undefined ? { onlyAssignedLabors } : {}),
       ...(quality !== undefined ? { quality } : {}),
+      ...(combatSkill !== undefined ? { combatSkill } : {}),
+      ...(tacticsSkill !== undefined ? { tacticsSkill } : {}),
     };
   }
   if (kind === "CreateStockpile") {
@@ -776,7 +878,16 @@ export function validateCommand(raw: unknown): Command {
     return { kind: "SetUnitLabor", updates: parsed };
   }
   if (kind === "SpawnRaid") {
-    const { count, edge, z } = raw;
+    const {
+      count,
+      edge,
+      z,
+      objective,
+      sapperCount,
+      weaponTier,
+      armorCoveragePct,
+      supplyIntegrityPct,
+    } = raw;
     if (!isFiniteInt(count) || count <= 0) {
       throw new Error("Invalid SpawnRaid command payload");
     }
@@ -786,11 +897,43 @@ export function validateCommand(raw: unknown): Command {
     if (z !== undefined && !isFiniteInt(z)) {
       throw new Error("Invalid SpawnRaid.z");
     }
+    if (
+      objective !== undefined &&
+      (typeof objective !== "string" || !VALID_SIEGE_OBJECTIVES.has(objective))
+    ) {
+      throw new Error("Invalid SpawnRaid.objective");
+    }
+    if (sapperCount !== undefined && (!isFiniteInt(sapperCount) || sapperCount < 0)) {
+      throw new Error("Invalid SpawnRaid.sapperCount");
+    }
+    if (
+      weaponTier !== undefined &&
+      (typeof weaponTier !== "string" || !VALID_WEAPON_TIERS.has(weaponTier))
+    ) {
+      throw new Error("Invalid SpawnRaid.weaponTier");
+    }
+    if (
+      armorCoveragePct !== undefined &&
+      (!isFiniteInt(armorCoveragePct) || armorCoveragePct < 0)
+    ) {
+      throw new Error("Invalid SpawnRaid.armorCoveragePct");
+    }
+    if (
+      supplyIntegrityPct !== undefined &&
+      (!isFiniteInt(supplyIntegrityPct) || supplyIntegrityPct < 0)
+    ) {
+      throw new Error("Invalid SpawnRaid.supplyIntegrityPct");
+    }
     return {
       kind: "SpawnRaid",
       count,
       ...(edge !== undefined ? { edge: edge as "NORTH" | "SOUTH" | "EAST" | "WEST" } : {}),
       ...(z !== undefined ? { z } : {}),
+      ...(objective !== undefined ? { objective: objective as SiegeObjectiveKind } : {}),
+      ...(sapperCount !== undefined ? { sapperCount } : {}),
+      ...(weaponTier !== undefined ? { weaponTier: weaponTier as "CRUDE" | "IRON" | "STEEL" } : {}),
+      ...(armorCoveragePct !== undefined ? { armorCoveragePct } : {}),
+      ...(supplyIntegrityPct !== undefined ? { supplyIntegrityPct } : {}),
     };
   }
   if (kind === "LinkBuildings") {
@@ -971,6 +1114,170 @@ export function validateCommand(raw: unknown): Command {
     }
     return { kind: "SetSquadUniform", squadId: asSquadId(squadId), slots: parsedSlots };
   }
+  if (kind === "SetSquadDoctrine") {
+    const {
+      squadId,
+      leash,
+      leashRadius,
+      formation,
+      facingDx,
+      facingDy,
+      rotateFatigueThreshold,
+      rotateWoundedRatioPct,
+      reserveSquadId,
+    } = raw;
+    if (!isFiniteInt(squadId) || squadId < 0) {
+      throw new Error("Invalid SetSquadDoctrine.squadId");
+    }
+    if (leash !== undefined && (typeof leash !== "string" || !VALID_LEASHES.has(leash))) {
+      throw new Error("Invalid SetSquadDoctrine.leash");
+    }
+    if (leashRadius !== undefined && (!isFiniteInt(leashRadius) || leashRadius < 0)) {
+      throw new Error("Invalid SetSquadDoctrine.leashRadius");
+    }
+    if (
+      formation !== undefined &&
+      (typeof formation !== "string" || !VALID_FORMATIONS.has(formation))
+    ) {
+      throw new Error("Invalid SetSquadDoctrine.formation");
+    }
+    if (facingDx !== undefined && !isFiniteInt(facingDx)) {
+      throw new Error("Invalid SetSquadDoctrine.facingDx");
+    }
+    if (facingDy !== undefined && !isFiniteInt(facingDy)) {
+      throw new Error("Invalid SetSquadDoctrine.facingDy");
+    }
+    if (
+      rotateFatigueThreshold !== undefined &&
+      (!isFiniteInt(rotateFatigueThreshold) || rotateFatigueThreshold < 1)
+    ) {
+      throw new Error("Invalid SetSquadDoctrine.rotateFatigueThreshold");
+    }
+    if (
+      rotateWoundedRatioPct !== undefined &&
+      (!isFiniteInt(rotateWoundedRatioPct) ||
+        rotateWoundedRatioPct < 1 ||
+        rotateWoundedRatioPct > 100)
+    ) {
+      throw new Error("Invalid SetSquadDoctrine.rotateWoundedRatioPct");
+    }
+    if (reserveSquadId !== undefined && (!isFiniteInt(reserveSquadId) || reserveSquadId < 0)) {
+      throw new Error("Invalid SetSquadDoctrine.reserveSquadId");
+    }
+    return {
+      kind: "SetSquadDoctrine",
+      squadId: asSquadId(squadId),
+      ...(leash !== undefined ? { leash: leash as EngagementLeash } : {}),
+      ...(leashRadius !== undefined ? { leashRadius } : {}),
+      ...(formation !== undefined ? { formation: formation as FormationKind } : {}),
+      ...(facingDx !== undefined ? { facingDx } : {}),
+      ...(facingDy !== undefined ? { facingDy } : {}),
+      ...(rotateFatigueThreshold !== undefined ? { rotateFatigueThreshold } : {}),
+      ...(rotateWoundedRatioPct !== undefined ? { rotateWoundedRatioPct } : {}),
+      ...(reserveSquadId !== undefined ? { reserveSquadId: asSquadId(reserveSquadId) } : {}),
+    };
+  }
+  if (kind === "AddRelation") {
+    const {
+      relationKind,
+      actorUnitId,
+      target,
+      leashTiles,
+      alertSquadId,
+      alertAction,
+      requireWarhornCrossZ,
+      supplyItemCode,
+      watchX,
+      watchY,
+      watchZ,
+    } = raw;
+    if (
+      typeof relationKind !== "string" ||
+      !VALID_RELATION_KINDS.has(relationKind) ||
+      !isFiniteInt(actorUnitId) ||
+      actorUnitId < 0 ||
+      !isRecord(target)
+    ) {
+      throw new Error("Invalid AddRelation command payload");
+    }
+    let parsedTarget: RelationTarget;
+    if (target["kind"] === "UNIT") {
+      const unitId = target["unitId"];
+      if (!isFiniteInt(unitId) || unitId < 0) {
+        throw new Error("Invalid AddRelation.target.unitId");
+      }
+      parsedTarget = { kind: "UNIT", unitId: asUnitId(unitId) };
+    } else if (target["kind"] === "ROLE_IN_ZONE") {
+      const laborBit = target["laborBit"];
+      const zMin = target["zMin"];
+      const zMax = target["zMax"];
+      const zoneId = target["zoneId"];
+      if (!isFiniteInt(laborBit) || laborBit < 0 || !isFiniteInt(zMin) || !isFiniteInt(zMax)) {
+        throw new Error("Invalid AddRelation ROLE_IN_ZONE target");
+      }
+      if (zoneId !== undefined && (!isFiniteInt(zoneId) || zoneId < 0)) {
+        throw new Error("Invalid AddRelation.target.zoneId");
+      }
+      parsedTarget = {
+        kind: "ROLE_IN_ZONE",
+        laborBit,
+        zMin,
+        zMax,
+        ...(zoneId !== undefined ? { zoneId: asZoneId(zoneId) } : {}),
+      };
+    } else {
+      throw new Error("Invalid AddRelation.target.kind");
+    }
+    if (leashTiles !== undefined && (!isFiniteInt(leashTiles) || leashTiles < 1)) {
+      throw new Error("Invalid AddRelation.leashTiles");
+    }
+    if (alertSquadId !== undefined && (!isFiniteInt(alertSquadId) || alertSquadId < 0)) {
+      throw new Error("Invalid AddRelation.alertSquadId");
+    }
+    if (
+      alertAction !== undefined &&
+      (typeof alertAction !== "string" || !VALID_ALERT_ACTIONS.has(alertAction))
+    ) {
+      throw new Error("Invalid AddRelation.alertAction");
+    }
+    if (requireWarhornCrossZ !== undefined && typeof requireWarhornCrossZ !== "boolean") {
+      throw new Error("Invalid AddRelation.requireWarhornCrossZ");
+    }
+    if (supplyItemCode !== undefined && typeof supplyItemCode !== "string") {
+      throw new Error("Invalid AddRelation.supplyItemCode");
+    }
+    if (watchX !== undefined && !isFiniteInt(watchX)) throw new Error("Invalid AddRelation.watchX");
+    if (watchY !== undefined && !isFiniteInt(watchY)) throw new Error("Invalid AddRelation.watchY");
+    if (watchZ !== undefined && !isFiniteInt(watchZ)) throw new Error("Invalid AddRelation.watchZ");
+    return {
+      kind: "AddRelation",
+      relationKind: relationKind as RelationKind,
+      actorUnitId: asUnitId(actorUnitId),
+      target: parsedTarget,
+      ...(leashTiles !== undefined ? { leashTiles } : {}),
+      ...(alertSquadId !== undefined ? { alertSquadId: asSquadId(alertSquadId) } : {}),
+      ...(alertAction !== undefined ? { alertAction: alertAction as AlertAction } : {}),
+      ...(requireWarhornCrossZ !== undefined ? { requireWarhornCrossZ } : {}),
+      ...(supplyItemCode !== undefined ? { supplyItemCode } : {}),
+      ...(watchX !== undefined ? { watchX } : {}),
+      ...(watchY !== undefined ? { watchY } : {}),
+      ...(watchZ !== undefined ? { watchZ } : {}),
+    };
+  }
+  if (kind === "RemoveRelation") {
+    const { relationId } = raw;
+    if (!isFiniteInt(relationId) || relationId < 0) {
+      throw new Error("Invalid RemoveRelation command payload");
+    }
+    return { kind: "RemoveRelation", relationId: asRelationId(relationId) };
+  }
+  if (kind === "ExileUnit") {
+    const { unitId } = raw;
+    if (!isFiniteInt(unitId) || unitId < 0) {
+      throw new Error("Invalid ExileUnit command payload");
+    }
+    return { kind: "ExileUnit", unitId: asUnitId(unitId) };
+  }
   if (kind === "SetEconomyPolicy") {
     const out: {
       kind: "SetEconomyPolicy";
@@ -1110,7 +1417,6 @@ export function validateCommand(raw: unknown): Command {
     "BUILD_BEACON",
   ]);
   const VALID_OUTPOST_KINDS = new Set(["LOGGING", "GRANGE", "SALTWORKS", "WATCHTOWER"]);
-  const VALID_WEAPON_TIERS = new Set(["CRUDE", "IRON", "STEEL"]);
   const VALID_WEAPON_MATS = new Set(["COPPER", "IRON", "STEEL"]);
   const VALID_TREATY_KINDS = new Set([
     "OPEN_TRADE",
@@ -1789,6 +2095,61 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
             stationTile: s.stationTile,
             memberIds: Object.freeze([...s.memberIds]),
             uniformCount: s.uniform.length,
+            leash: s.leash,
+            leashRadius: s.leashRadius,
+            formation: s.formation,
+            leaderUnitId: s.leaderUnitId,
+            focusTargetId: s.focusTargetId,
+            alerted: s.alerted,
+          }),
+        );
+      }
+      return Object.freeze(out);
+    },
+    listRelations(): readonly RelationSnapshot[] {
+      const out: RelationSnapshot[] = [];
+      const ids = [...world.relations.entries.keys()].sort((a, b) => a - b);
+      for (const id of ids) {
+        const rel = world.relations.entries.get(id);
+        if (rel === undefined || !rel.alive) continue;
+        out.push(
+          Object.freeze({
+            id: rel.id,
+            kind: rel.kind,
+            actorUnitId: rel.actorUnitId,
+            target: rel.target,
+            leashTiles: rel.leashTiles,
+            alertSquadId: rel.alertSquadId,
+            alertAction: rel.alertAction,
+            requireWarhornCrossZ: rel.requireWarhornCrossZ,
+            supplyItemCode: rel.supplyItemCode,
+            watchTile: rel.watchTile,
+            activeShiftOwner: rel.activeShiftOwner,
+          }),
+        );
+      }
+      return Object.freeze(out);
+    },
+    listSieges(): readonly SiegeSnapshot[] {
+      const out: SiegeSnapshot[] = [];
+      const ids = [...world.tactical.sieges.keys()].sort((a, b) => a - b);
+      for (const id of ids) {
+        const sg = world.tactical.sieges.get(id);
+        if (sg === undefined) continue;
+        out.push(
+          Object.freeze({
+            id: sg.id,
+            armyId: sg.armyId,
+            factionId: sg.factionId,
+            phase: sg.phase,
+            objective: sg.objective,
+            weaponTier: sg.weaponTier,
+            morale: sg.morale,
+            casualties: sg.casualties,
+            initialStrength: sg.initialStrength,
+            memberCount: sg.memberIds.length,
+            sapperCount: sg.sapperIds.length,
+            scoutCount: sg.scoutIds.length,
           }),
         );
       }
@@ -2021,17 +2382,24 @@ export * from "./ipc";
 export * from "./worker-bus";
 
 export type {
+  AlertAction,
   BuildingStatus,
   CivCommand,
   CivEvent,
   DebugEntityKind,
   DesignationFlag,
   EconomyPolicy,
+  EngagementLeash,
+  FormationKind,
   HitZone,
   LiquidKind,
   MedicalState,
   MoodState,
   PlateMode,
+  RelationKind,
+  RelationTarget,
+  SiegeObjectiveKind,
+  SiegePhase,
   SimCommand,
   SimEvent,
   SpatterFlag,

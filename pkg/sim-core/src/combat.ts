@@ -111,6 +111,12 @@ export function rollCraftedItemQuality(world: WorldState, skill: number): ItemQu
   return ItemQuality.STANDARD;
 }
 
+export interface StrikeOptions {
+  readonly isRanged?: boolean;
+  readonly highGround?: boolean;
+  readonly hasBolts?: boolean;
+}
+
 export function resolveCombatStrike(
   world: WorldState,
   attackerId: UnitId | null,
@@ -121,6 +127,7 @@ export function resolveCombatStrike(
     readonly cancelActiveJob: (world: WorldState, unitId: UnitId, events: SimEvent[]) => void;
   },
   overrideTrapMaterialId?: MaterialId,
+  options?: StrikeOptions,
 ): void {
   const uc = world.units.columns;
   if (getU8(uc.alive, defenderId) === 0) return;
@@ -142,6 +149,7 @@ export function resolveCombatStrike(
   let qualityBonus = 0;
   let skill = 0;
   let isHostileAttacker = false;
+  const isRanged = options?.isRanged === true;
 
   if (overrideTrapMaterialId !== undefined) {
     weaponHardness = getMaterialDef(world.raws, overrideTrapMaterialId).hardness;
@@ -152,29 +160,40 @@ export function resolveCombatStrike(
     isHostileAttacker = getU8(uc.faction, attackerId) === 1;
     skill = getU8(uc.skillCombat, attackerId);
     const equipped = getUnitEquippedItems(world.placement, attackerId);
+    const preferredTag = isRanged ? "RANGED" : "WEAPON";
     for (const itemId of equipped) {
       if (getU8(world.items.columns.alive, itemId) === 0) continue;
       const itDef = getItemTypeDef(
         world.raws,
         asItemTypeId(getU16(world.items.columns.itemTypeId, itemId)),
       );
-      if (itDef.tags.includes("WEAPON")) {
+      if (itDef.tags.includes(preferredTag)) {
         const matDef = getMaterialDef(
           world.raws,
           asMaterialId(getU16(world.items.columns.materialId, itemId)),
         );
         weaponHardness = Math.max(weaponHardness, matDef.hardness);
-        edged = itDef.tags.includes("EDGED");
+        edged = isRanged ? options?.hasBolts === true : itDef.tags.includes("EDGED");
         qualityBonus = getU8(world.items.columns.quality, itemId);
         break;
       }
     }
+    if (isRanged) {
+      if (options?.hasBolts === true) {
+        weaponHardness = Math.max(weaponHardness, 5);
+        edged = true;
+      }
+      if (options?.highGround === true) {
+        qualityBonus += 2;
+      }
+    }
   }
 
-  // 3. Evaluate defender armor in the struck zone.
+  // 3. Evaluate defender armor in the struck zone + shield mitigation.
   const armorTag = armorTagForZone(zone);
   let armorHardness = 0;
   let armorQuality = 0;
+  let shieldBonus = 0;
   const defEquipped = getUnitEquippedItems(world.placement, defenderId);
   for (const itemId of defEquipped) {
     if (getU8(world.items.columns.alive, itemId) === 0) continue;
@@ -189,6 +208,12 @@ export function resolveCombatStrike(
       );
       armorHardness = Math.max(armorHardness, matDef.hardness);
       armorQuality = Math.max(armorQuality, getU8(world.items.columns.quality, itemId));
+    } else if (itDef.tags.includes("SHIELD")) {
+      const matDef = getMaterialDef(
+        world.raws,
+        asMaterialId(getU16(world.items.columns.materialId, itemId)),
+      );
+      shieldBonus = Math.max(shieldBonus, Math.floor(matDef.hardness * 0.8 + 2));
     }
   }
 
@@ -196,10 +221,12 @@ export function resolveCombatStrike(
     (isHostileAttacker ? 8 + nextInt(world.prng, 4) : 10) +
     Math.floor(skill / 4) +
     weaponHardness * 2 +
-    qualityBonus;
-  const mitigation = Math.floor(armorHardness * 1.8 + armorQuality * 1.5);
+    qualityBonus +
+    (isRanged && options?.highGround === true ? 3 : 0);
+  const mitigation = Math.floor(armorHardness * 1.8 + armorQuality * 1.5) + shieldBonus;
   const rawDamage = Math.max(2, baseAttack - mitigation);
-  const penetrated = armorHardness === 0 || weaponHardness + qualityBonus > armorHardness;
+  const effectiveArmor = armorHardness + Math.floor(shieldBonus / 2);
+  const penetrated = effectiveArmor === 0 || weaponHardness + qualityBonus > effectiveArmor;
 
   let appliedWounds = WoundFlag.NONE;
   if (penetrated || rawDamage >= 12) {

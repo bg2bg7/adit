@@ -11,6 +11,7 @@ import {
   formatKeybindHintBar,
   getFilteredItems,
   inspectCursorTile,
+  RELATION_KINDS,
 } from "./ui";
 
 export interface LayerQuadCounts {
@@ -447,14 +448,108 @@ export function buildFrameGeometry(
   pushSolidRect(mapBatch, cx, cy + th - 2, tw, 2, 238, 214, 96, 255);
   layerCounts.overlays += 2;
 
-  // --- Right 9x18 UI Sidebar (or full-window Therapist Matrix) ---
+  // LOOK mode tether highlight overlays linking cursor unit to relations & squad stations.
+  const lookTetherSummaries: string[] = [];
+  if (ui.mode === "LOOK") {
+    const cursorInsp = inspectCursorTile(snapshot, ui.cursorX, ui.cursorY, raws);
+    const focusUnitId = cursorInsp.cell.topUnitId;
+    if (focusUnitId > 0) {
+      const unitById = new Map<number, (typeof snapshot.meta.units)[number]>();
+      for (const u of snapshot.meta.units) unitById.set(u.id, u);
+      const drawTetherTo = (tx: number, ty: number, tz: number, color: RgbaColor): void => {
+        if (tz !== snapshot.meta.camZ) return;
+        const fx = cursorInsp.worldX;
+        const fy = cursorInsp.worldY;
+        const steps = Math.max(1, Math.max(Math.abs(tx - fx), Math.abs(ty - fy)));
+        for (let s = 1; s <= steps; s++) {
+          const sx = Math.round(fx + ((tx - fx) * s) / steps) - snapshot.meta.camX;
+          const sy = Math.round(fy + ((ty - fy) * s) / steps) - snapshot.meta.camY;
+          if (sx < 0 || sx >= snapshot.viewCols || sy < 0 || sy >= snapshot.viewRows) continue;
+          const isEnd = s === steps;
+          pushSolidRect(
+            mapBatch,
+            sx * tw + (isEnd ? 1 : Math.floor(tw / 2) - 2),
+            sy * th + (isEnd ? 1 : Math.floor(th / 2) - 2),
+            isEnd ? tw - 2 : 4,
+            isEnd ? th - 2 : 4,
+            color[0],
+            color[1],
+            color[2],
+            isEnd ? 115 : 220,
+          );
+          layerCounts.overlays += 1;
+        }
+      };
+
+      for (const rel of snapshot.meta.relations) {
+        if (
+          rel.actorUnitId !== focusUnitId &&
+          !(rel.targetKind === "UNIT" && rel.targetUnitId === focusUnitId)
+        ) {
+          continue;
+        }
+        if (rel.targetKind === "UNIT") {
+          const otherId = rel.actorUnitId === focusUnitId ? rel.targetUnitId : rel.actorUnitId;
+          const other = unitById.get(otherId);
+          if (other !== undefined) {
+            drawTetherTo(other.x, other.y, other.z, [80, 220, 240, 255]);
+          }
+          lookTetherSummaries.push(`${rel.kind}: #${rel.actorUnitId}->#${rel.targetUnitId}`);
+        } else {
+          lookTetherSummaries.push(`${rel.kind}: #${rel.actorUnitId}->ROLE`);
+        }
+        if (rel.watchX !== null && rel.watchY !== null && rel.watchZ !== null) {
+          drawTetherTo(rel.watchX, rel.watchY, rel.watchZ, [240, 200, 70, 255]);
+        }
+      }
+      for (const sq of snapshot.meta.squads) {
+        if (!sq.memberIds.includes(focusUnitId)) continue;
+        if (sq.stationX !== null && sq.stationY !== null && sq.stationZ !== null) {
+          drawTetherTo(sq.stationX, sq.stationY, sq.stationZ, [120, 240, 120, 255]);
+          lookTetherSummaries.push(`Squad ${sq.name} (${sq.leash})`);
+        }
+      }
+    }
+  }
+
+  // --- Right 9x18 UI Sidebar (or full-window Therapist / Treasury / Civ / Relations modal) ---
   const bg = pal(tileset, 0);
   const fg = pal(tileset, 15);
   const dim = pal(tileset, 7);
   const hi = pal(tileset, 14);
   const cyan = pal(tileset, 11);
 
-  if (ui.mode === "THERAPIST") {
+  if (ui.mode === "RELATIONS") {
+    pushSolidRect(uiBatch, 0, 0, totalWidthPx, totalHeightPx, bg[0], bg[1], bg[2], 246);
+    const rLine = (rowIdx: number, text: string, color: RgbaColor = fg): void => {
+      if (uh * (rowIdx + 1) > totalHeightPx - uh) return;
+      drawText(uiBatch, text, uw * 2, uh * rowIdx, uw, uh, color);
+    };
+    const selKind = RELATION_KINDS[ui.relationKindIndex] ?? "ESCORT";
+    rLine(1, "ADIT STANDING AGENT RELATIONS", hi);
+    rLine(2, `Add Kind (h/l): [${selKind}]   (a:Add  x:Remove  j/k:Select)`, cyan);
+    if (snapshot.meta.relations.length === 0) {
+      rLine(4, "  (No active standing relations)", dim);
+    } else {
+      for (let i = 0; i < Math.min(snapshot.meta.relations.length, 24); i++) {
+        const rel = snapshot.meta.relations[i];
+        if (rel === undefined) continue;
+        const selected = i === ui.relationsCursor;
+        const targetLabel =
+          rel.targetKind === "UNIT"
+            ? `Unit #${rel.targetUnitId}`
+            : `ROLE(bits=${rel.targetLaborBit}, Z:${rel.targetZMin}..${rel.targetZMax})`;
+        const sqPart = rel.alertSquadId > 0 ? ` Squad:#${rel.alertSquadId}` : "";
+        rLine(
+          4 + i,
+          `${selected ? ">" : " "} #${rel.id} ${rel.kind} Actor:#${rel.actorUnitId} -> ${targetLabel} [Leash:${rel.leashTiles}${sqPart}]`,
+          selected ? hi : fg,
+        );
+      }
+    }
+    drawText(uiBatch, formatKeybindHintBar(ui), uw, totalHeightPx - uh - 2, uw, uh, cyan);
+    layerCounts.ui = uiBatch.quadCount;
+  } else if (ui.mode === "THERAPIST") {
     pushSolidRect(uiBatch, 0, 0, totalWidthPx, totalHeightPx, bg[0], bg[1], bg[2], 245);
     drawText(
       uiBatch,
@@ -718,6 +813,9 @@ export function buildFrameGeometry(
 
     const insp = inspectCursorTile(snapshot, ui.cursorX, ui.cursorY, raws);
     line(`Look: ${insp.summary}`, fg);
+    for (const ts of lookTetherSummaries.slice(0, 4)) {
+      line(`  Tether: ${ts}`, cyan);
+    }
     line(`Msg: ${ui.statusMessage}`, dim);
     rowY += Math.floor(uh / 2);
 

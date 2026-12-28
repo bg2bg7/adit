@@ -509,3 +509,19 @@ requiresSmoothedFloor = false
 blocksMovement = false
 isDoor = false
 labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "FORTIFICATION"
+name = "Fortification"
+kind = "BARRIER"
+width = 1
+height = 1
+glyph = "H"
+buildTicks = 8
+buildItemCodes = ["BLOCK", "BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = true
+isDoor = false
+labor = "CONSTRUCTION"

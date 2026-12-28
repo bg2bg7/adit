@@ -12,6 +12,7 @@ import { decodeSnapshotCell, SNAPSHOT_MAX_ZWATCHES, ZWATCH_SIZE } from "@adit/pr
 import {
   ALL_LABOR_TAGS,
   asBuildingId,
+  asRelationId,
   asUnitId,
   asWorkOrderId,
   LABOR_BIT_BY_TAG,
@@ -32,7 +33,17 @@ export type UiMode =
   | "QUICKFORT"
   | "THERAPIST"
   | "TREASURY"
-  | "CIV_MAP";
+  | "CIV_MAP"
+  | "RELATIONS";
+
+export const RELATION_KINDS: readonly (
+  | "ESCORT"
+  | "WATCH_AND_ALERT"
+  | "SUPPLY_FEED"
+  | "BUDDY_PAIR"
+  | "CLEAR_BEHIND"
+  | "RELIEVE_SHIFT"
+)[] = ["ESCORT", "WATCH_AND_ALERT", "SUPPLY_FEED", "BUDDY_PAIR", "CLEAR_BEHIND", "RELIEVE_SHIFT"];
 
 export type CivSubView = "MAP" | "DIPLOMACY" | "EXPEDITIONS";
 
@@ -122,6 +133,8 @@ export interface ClientUiState {
   civFactionCursor: number;
   civTreatyKindIndex: number;
   civOutpostKindIndex: number;
+  relationsCursor: number;
+  relationKindIndex: number;
   paneIndex: number;
   statusMessage: string;
 }
@@ -153,6 +166,8 @@ export function createClientUiState(cameraZ = 0): ClientUiState {
     civFactionCursor: 0,
     civTreatyKindIndex: 0,
     civOutpostKindIndex: 0,
+    relationsCursor: 0,
+    relationKindIndex: 0,
     paneIndex: 0,
     statusMessage: "Ready",
   };
@@ -286,7 +301,7 @@ export function loadQuickfortPreview(
 export function formatKeybindHintBar(ui: ClientUiState): string {
   switch (ui.mode) {
     case "NORMAL":
-      return "d:Dig b:Build p:Stock i:Zone q:Query k:Look u:Units e:Econ c:Civ j:Jobs z:Stocks W:ZWatch Tab:Therapist";
+      return "d:Dig b:Build p:Stock i:Zone q:Query k:Look r:Rel u:Units e:Econ c:Civ j:Jobs z:Stocks W:ZWatch Tab:Therapist";
     case "DESIGNATE":
       return "d:Mine h:Chan u:Up j:Dn i:UD r:Ramp s:Smooth x:Cancel Enter:Corner Esc:Back";
     case "BUILD":
@@ -298,7 +313,9 @@ export function formatKeybindHintBar(ui: ClientUiState): string {
     case "QUERY":
       return "r:Queue p:Pull l:Toggle s:Suspend x:Cancel Esc:Back";
     case "LOOK":
-      return "hjkl/Arrows:Move [Z-N] cross-z Esc:Back";
+      return "hjkl/Arrows:Move [Z-N] Tethers highlighted Esc:Back";
+    case "RELATIONS":
+      return "j/k:Sel h/l:Kind a:Add x:Remove Esc:Back";
     case "THERAPIST":
       return "hjkl:Cell Space:Toggle l:Lock s:Sort Enter:Apply Esc:Back";
     case "TREASURY":
@@ -399,6 +416,76 @@ export function handleKeyInput(
   if (key === "F5") {
     actions.push({ kind: "RELOAD_TILESET" });
     ui.statusMessage = "Reloaded tileset";
+    return { commands, actions };
+  }
+
+  // Handle Relations standing-orders modal.
+  if (ui.mode === "RELATIONS") {
+    const rels = snapshot.meta.relations;
+    if (key === "Escape") {
+      popMode(ui);
+      return { commands, actions };
+    }
+    if (key === "j" || key === "ArrowDown") {
+      ui.relationsCursor = Math.min(Math.max(0, rels.length - 1), ui.relationsCursor + 1);
+      return { commands, actions };
+    }
+    if (key === "k" || key === "ArrowUp") {
+      ui.relationsCursor = Math.max(0, ui.relationsCursor - 1);
+      return { commands, actions };
+    }
+    if (key === "h" || key === "ArrowLeft") {
+      ui.relationKindIndex =
+        (ui.relationKindIndex - 1 + RELATION_KINDS.length) % RELATION_KINDS.length;
+      return { commands, actions };
+    }
+    if (key === "l" || key === "ArrowRight") {
+      ui.relationKindIndex = (ui.relationKindIndex + 1) % RELATION_KINDS.length;
+      return { commands, actions };
+    }
+    if (key === "a" || key === "Enter") {
+      const citizens = snapshot.meta.units.filter((u) => u.faction === 0);
+      const cell = decodeSnapshotCell(snapshot, ui.cursorX, ui.cursorY);
+      const cursorActor = citizens.find((u) => u.id === cell.topUnitId);
+      const actor = cursorActor ?? citizens[0];
+      const partner = citizens.find((u) => actor !== undefined && u.id !== actor.id);
+      const relKind = RELATION_KINDS[ui.relationKindIndex] ?? "ESCORT";
+      if (actor !== undefined) {
+        if (partner !== undefined) {
+          commands.push({
+            kind: "AddRelation",
+            relationKind: relKind,
+            actorUnitId: asUnitId(actor.id),
+            target: { kind: "UNIT", unitId: asUnitId(partner.id) },
+            leashTiles: 3,
+          });
+          ui.statusMessage = `Added ${relKind} #${actor.id} -> #${partner.id}`;
+        } else {
+          commands.push({
+            kind: "AddRelation",
+            relationKind: relKind,
+            actorUnitId: asUnitId(actor.id),
+            target: {
+              kind: "ROLE_IN_ZONE",
+              laborBit: 1,
+              zMin: ui.cameraZ,
+              zMax: ui.cameraZ,
+            },
+            leashTiles: 3,
+          });
+          ui.statusMessage = `Added ${relKind} #${actor.id} -> ROLE(MINING)`;
+        }
+      }
+      return { commands, actions };
+    }
+    if (key === "x" || key === "Delete") {
+      const sel = rels[Math.min(Math.max(0, ui.relationsCursor), Math.max(0, rels.length - 1))];
+      if (sel !== undefined) {
+        commands.push({ kind: "RemoveRelation", relationId: asRelationId(sel.id) });
+        ui.statusMessage = `Removed relation #${sel.id}`;
+      }
+      return { commands, actions };
+    }
     return { commands, actions };
   }
 
@@ -854,6 +941,9 @@ export function handleKeyInput(
       pushMode(ui, "QUERY");
     } else if (key === "k") {
       pushMode(ui, "LOOK");
+    } else if (key === "r") {
+      ui.relationsCursor = 0;
+      pushMode(ui, "RELATIONS");
     } else if (key === "u") {
       ui.activeList = {
         title: "Units",
