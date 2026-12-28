@@ -6,11 +6,11 @@
 
 ## Current Status
 
-- **Active Phase:** `Phase 8 (docs/PHASE_8_GOVERNORS_ARENA.md)` — **Complete** on `phase-8/governors-arena` (ready for merge into `main`)
+- **Active Phase:** `Phase 8 (docs/PHASE_8_GOVERNORS_ARENA.md)` — **Complete & merged into `main`** (from `phase-8/governors-arena`)
 - **Completed Phases:** Phases 1–8 complete (`SIM_SCHEMA_VERSION = 6` / `ADIT_WORLD_V6`, `CIV_SCHEMA_VERSION = 2` / `ADIT_CIV_V2`); Phases 9–12 untouched per contract.
-- **Branch Strategy:** Commit verified remediation on `phase-8/governors-arena`, then merge cleanly (`--no-ff`) into `main`.
+- **Branch Strategy:** `phase-8/governors-arena` merged cleanly (`--no-ff`) into `main`; create a new feature branch for future work.
 
-## Verified Baseline (`phase-8/governors-arena` — Phase 8 Complete)
+## Verified Baseline (`main` — Phase 8 Complete)
 
 - [x] `bun run typecheck` — 0 errors (strict-plus TS 5.9.x across 6 workspaces + `scripts/`)
 - [x] `bun run lint` — 0 errors / 0 warnings (Biome 2.x, 134 files checked)
