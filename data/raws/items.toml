@@ -95,3 +95,150 @@ name = "Barrel"
 stackable = false
 maxStack = 1
 tags = ["CONTAINER", "FURNITURE"]
+
+[[item]]
+id = "FUEL"
+name = "Fuel"
+stackable = true
+maxStack = 100
+tags = ["REFINED", "FUEL", "BULK"]
+
+[[item]]
+id = "ASH"
+name = "Ash"
+stackable = true
+maxStack = 100
+tags = ["REFINED", "ASH"]
+
+[[item]]
+id = "LYE"
+name = "Lye"
+stackable = true
+maxStack = 100
+tags = ["REFINED", "LYE"]
+
+[[item]]
+id = "TALLOW"
+name = "Tallow"
+stackable = true
+maxStack = 100
+tags = ["RAW", "TALLOW"]
+
+[[item]]
+id = "SOAP_BAR"
+name = "Soap Bar"
+stackable = true
+maxStack = 100
+tags = ["REFINED", "SOAP", "MEDICAL_SUPPLY"]
+
+[[item]]
+id = "SAND"
+name = "Sand"
+stackable = true
+maxStack = 100
+tags = ["RAW", "SAND", "BULK"]
+
+[[item]]
+id = "GLASS_GOODS"
+name = "Glass Goods"
+stackable = true
+maxStack = 100
+tags = ["REFINED", "GLASS", "GOODS"]
+
+[[item]]
+id = "GLASS_WINDOW"
+name = "Glass Window"
+stackable = false
+maxStack = 1
+tags = ["FURNITURE", "WINDOW", "GLASS"]
+
+[[item]]
+id = "MECHANISM"
+name = "Mechanism"
+stackable = false
+maxStack = 1
+tags = ["MECHANISM", "COMPONENT"]
+
+[[item]]
+id = "CAGE"
+name = "Cage"
+stackable = false
+maxStack = 1
+tags = ["CAGE", "FURNITURE"]
+
+[[item]]
+id = "SWORD"
+name = "Sword"
+stackable = false
+maxStack = 1
+tags = ["WEAPON", "EDGED", "EQUIPPABLE"]
+
+[[item]]
+id = "WAR_HAMMER"
+name = "War Hammer"
+stackable = false
+maxStack = 1
+tags = ["WEAPON", "BLUNT", "EQUIPPABLE"]
+
+[[item]]
+id = "HELM"
+name = "Helm"
+stackable = false
+maxStack = 1
+tags = ["ARMOR", "ARMOR_HEAD", "EQUIPPABLE"]
+
+[[item]]
+id = "BREASTPLATE"
+name = "Breastplate"
+stackable = false
+maxStack = 1
+tags = ["ARMOR", "ARMOR_TORSO", "EQUIPPABLE"]
+
+[[item]]
+id = "GAUNTLETS"
+name = "Gauntlets"
+stackable = false
+maxStack = 1
+tags = ["ARMOR", "ARMOR_ARMS", "EQUIPPABLE"]
+
+[[item]]
+id = "GREAVES"
+name = "Greaves"
+stackable = false
+maxStack = 1
+tags = ["ARMOR", "ARMOR_LEGS", "EQUIPPABLE"]
+
+[[item]]
+id = "THREAD"
+name = "Thread"
+stackable = true
+maxStack = 100
+tags = ["MEDICAL_SUPPLY", "THREAD"]
+
+[[item]]
+id = "CLOTH"
+name = "Cloth"
+stackable = true
+maxStack = 100
+tags = ["MEDICAL_SUPPLY", "CLOTH"]
+
+[[item]]
+id = "SPLINT"
+name = "Splint"
+stackable = true
+maxStack = 100
+tags = ["MEDICAL_SUPPLY", "SPLINT"]
+
+[[item]]
+id = "TRACTION_BENCH"
+name = "Traction Bench"
+stackable = false
+maxStack = 1
+tags = ["FURNITURE", "TRACTION_BENCH"]
+
+[[item]]
+id = "CHEST"
+name = "Chest"
+stackable = false
+maxStack = 1
+tags = ["CONTAINER", "FURNITURE", "CHEST"]

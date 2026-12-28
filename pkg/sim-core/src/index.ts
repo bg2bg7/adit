@@ -1,5 +1,17 @@
+export {
+  type HitZone,
+  ItemQuality,
+  MedicalState,
+  WoundFlag,
+} from "./combat";
 export { type DioramaHarness, type DioramaSpec, loadDiorama } from "./diorama";
 export { type EmbarkOptions, generateEmbarkWorld } from "./embark";
+export {
+  type FluidEndpoint,
+  getEffectiveItemTemperature,
+  setWorldLiquid,
+  wakeFluidAt,
+} from "./fluids";
 export {
   CHUNK_COLUMN_SPECS,
   CHUNK_SIZE,
@@ -14,12 +26,16 @@ export {
   getTileFlagsAt,
   getTileLiquid,
   getTileLiquidAt,
+  getTileLiquidKind,
+  getTileLiquidKindAt,
   getTileMaterial,
   getTileMaterialAt,
   getTileShape,
   getTileShapeAt,
   getTileSpatter,
   getTileSpatterAt,
+  getTileTemperature,
+  getTileTemperatureAt,
   hasStairDown,
   hasStairUp,
   inBounds,
@@ -29,12 +45,19 @@ export {
   isTileWalkable,
   isTileWalkableAt,
   isWalkableShape,
+  LiquidKind,
   SpatterFlag,
   setTileDesignationAt,
   setTileFlagsAt,
   setTileGeometry,
   setTileLiquid,
   setTileSpatter,
+  setTileTemperatureAt,
+  TEMP_AMBIENT,
+  TEMP_FIRE,
+  TEMP_FREEZE,
+  TEMP_IGNITE,
+  TEMP_MAGMA,
   TileFlag,
   TileShape,
   type VoxelGrid,
@@ -85,6 +108,7 @@ export {
   spawnUnit,
   splitItemStack,
   stepWorld,
+  syncBarrierTileFlagsAndRegions,
   THIRST_THRESHOLD,
   UNIT_COLUMN_SPECS,
   UnitFaction,
@@ -111,8 +135,16 @@ export {
   getBuildingCenterTile,
   isBuildingAlive,
   isDoorBuildingTile,
+  PlateMode,
   type WorkshopReactionTask,
 } from "./stores/buildings";
+export {
+  isSquadAlive,
+  type SquadEntry,
+  type SquadSchedule,
+  type SquadStore,
+  type UniformSlotSpec,
+} from "./stores/squads";
 export {
   getStockpileAtTile,
   isStockpileAlive,
@@ -136,6 +168,11 @@ export {
   ZoneRole,
   type ZoneStore,
 } from "./stores/zones";
+export {
+  type LinkTable,
+  MECHANICAL_DELAY_TICKS,
+  type PendingToggle,
+} from "./tables/links";
 export {
   findFirstFreeItemInRegion,
   getFreeItemsInRegion,

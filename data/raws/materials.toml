@@ -125,3 +125,99 @@ materialClass = "DRINK"
 digTicks = 1
 hardness = 1
 mineDropItem = "NONE"
+
+[[material]]
+id = "PIG_IRON"
+name = "Pig Iron"
+materialClass = "METAL"
+digTicks = 15
+hardness = 6
+mineDropItem = "NONE"
+
+[[material]]
+id = "STEEL"
+name = "Steel"
+materialClass = "METAL"
+digTicks = 20
+hardness = 10
+mineDropItem = "NONE"
+
+[[material]]
+id = "CHARCOAL"
+name = "Charcoal"
+materialClass = "COAL"
+digTicks = 4
+hardness = 1
+mineDropItem = "NONE"
+
+[[material]]
+id = "COKE"
+name = "Coke"
+materialClass = "COAL"
+digTicks = 5
+hardness = 2
+mineDropItem = "NONE"
+
+[[material]]
+id = "ASH"
+name = "Wood Ash"
+materialClass = "CHEMICAL"
+digTicks = 2
+hardness = 1
+mineDropItem = "NONE"
+
+[[material]]
+id = "LYE"
+name = "Lye"
+materialClass = "CHEMICAL"
+digTicks = 2
+hardness = 1
+mineDropItem = "NONE"
+
+[[material]]
+id = "TALLOW"
+name = "Tallow"
+materialClass = "FOOD"
+digTicks = 2
+hardness = 1
+mineDropItem = "NONE"
+
+[[material]]
+id = "SOAP"
+name = "Soap"
+materialClass = "CHEMICAL"
+digTicks = 2
+hardness = 1
+mineDropItem = "NONE"
+
+[[material]]
+id = "SILICA_SAND"
+name = "Silica Sand"
+materialClass = "SAND"
+digTicks = 4
+hardness = 1
+mineDropItem = "SAND"
+
+[[material]]
+id = "GREEN_GLASS"
+name = "Green Glass"
+materialClass = "GLASS"
+digTicks = 8
+hardness = 5
+mineDropItem = "NONE"
+
+[[material]]
+id = "CLEAR_GLASS"
+name = "Clear Glass"
+materialClass = "GLASS"
+digTicks = 9
+hardness = 6
+mineDropItem = "NONE"
+
+[[material]]
+id = "CAVE_SILK"
+name = "Cave Silk"
+materialClass = "CLOTH"
+digTicks = 2
+hardness = 2
+mineDropItem = "NONE"

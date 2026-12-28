@@ -3,27 +3,35 @@ import {
   asItemId,
   asItemTypeId,
   asJobId,
+  asMaterialId,
   asReactionId,
   asRegionId,
+  asSquadId,
   asStockpileId,
   asTileIndex,
   asUnitId,
   asWorkOrderId,
   asZoneId,
+  type ItemId,
   type ItemTypeId,
+  type JobId,
   type MaterialClass,
   type RawRegistry,
   requireCreatureTypeId,
   requireItemTypeId,
+  requireMaterialId,
+  requireWorkshopTypeId,
   type TileIndex,
   type UnitId,
 } from "@adit/raws";
+import type { FluidEndpoint } from "./fluids";
 import {
   CHUNK_COLUMN_SPECS,
   CHUNK_VOLUME,
   createVoxelGrid,
   type DesignationFlag,
   getTileDesignationAt,
+  type LiquidKind,
   setTileDesignationAt,
 } from "./grid";
 import { createPathScratch } from "./pathfinding";
@@ -56,6 +64,12 @@ import {
 } from "./soa/schema";
 import { BUILDING_COLUMN_SPECS, type WorkshopReactionTask } from "./stores/buildings";
 import {
+  createSquadStore,
+  type SquadEntry,
+  type SquadSchedule,
+  type UniformSlotSpec,
+} from "./stores/squads";
+import {
   STOCKPILE_COLUMN_SPECS,
   type StockpileFilter,
   type StockpilePresetCode,
@@ -63,6 +77,7 @@ import {
 } from "./stores/stockpiles";
 import type { WorkOrderCondition, WorkOrderConditionOp, WorkOrderEntry } from "./stores/workorders";
 import { ZONE_COLUMN_SPECS } from "./stores/zones";
+import { addMechanismLink, createLinkTable } from "./tables/links";
 import {
   addFreeItemToIndex,
   createPlacementTable,
@@ -101,11 +116,14 @@ const SectionTag = {
   ZONES: 13,
   BUILDINGS: 14,
   WORK_ORDERS: 15,
+  FLUIDS_AND_TEMP: 16,
+  LINKS: 17,
+  SQUADS: 18,
 } as const;
 
 export function hashWorld(world: WorldState): string {
   const h = createHasher64();
-  hashString(h, "ADIT_WORLD_V2");
+  hashString(h, "ADIT_WORLD_V3");
   hashU32(h, world.schemaVersion);
   hashU32(h, world.tick);
   hashU32(h, world.grid.width);
@@ -263,6 +281,74 @@ export function hashWorld(world: WorldState): string {
       hashU32(h, c.itemTypeId);
       hashString(h, c.op);
       hashI32(h, c.threshold);
+    }
+  }
+
+  // Job extraInputs
+  const extraJobIds = [...world.jobs.extraInputs.keys()].sort((a, b) => a - b);
+  hashU32(h, extraJobIds.length);
+  for (const jId of extraJobIds) {
+    const list = world.jobs.extraInputs.get(jId) ?? [];
+    hashU32(h, jId);
+    hashU32(h, list.length);
+    for (const itemId of list) hashU32(h, itemId);
+  }
+
+  // Fluids & temperature active sets + endpoints
+  const afc = [...world.activeFluidChunks].sort((a, b) => a - b);
+  hashU32(h, afc.length);
+  for (const ci of afc) hashU32(h, ci);
+  const att = [...world.activeTempTiles].sort((a, b) => a - b);
+  hashU32(h, att.length);
+  for (const ti of att) hashU32(h, ti);
+  const epTiles = [...world.fluidEndpoints.keys()].sort((a, b) => a - b);
+  hashU32(h, epTiles.length);
+  for (const ti of epTiles) {
+    const ep = world.fluidEndpoints.get(ti);
+    if (ep === undefined) continue;
+    hashU32(h, ti);
+    hashU32(h, ep.kind);
+    hashString(h, ep.mode);
+  }
+  hashU32(h, world.surfaceFreezeActive ? 1 : 0);
+
+  // Mechanism links & pending toggles
+  const trigIds = [...world.links.linksByTrigger.keys()].sort((a, b) => a - b);
+  hashU32(h, trigIds.length);
+  for (const trigId of trigIds) {
+    const targets = [...(world.links.linksByTrigger.get(trigId) ?? [])].sort((a, b) => a - b);
+    hashU32(h, trigId);
+    hashU32(h, targets.length);
+    for (const tid of targets) hashU32(h, tid);
+  }
+  hashU32(h, world.links.pendingToggles.length);
+  for (const pt of world.links.pendingToggles) {
+    hashU32(h, pt.targetId);
+    hashU32(h, pt.executeTick);
+    hashI32(h, pt.desiredState);
+  }
+
+  // Squads
+  hashU32(h, world.squads.nextId);
+  const sqIds = [...world.squads.entries.keys()].sort((a, b) => a - b);
+  hashU32(h, sqIds.length);
+  for (const sqId of sqIds) {
+    const sq = world.squads.entries.get(sqId);
+    if (sq === undefined) continue;
+    hashU32(h, sq.id);
+    hashU32(h, sq.alive ? 1 : 0);
+    hashString(h, sq.name);
+    hashString(h, sq.schedule);
+    hashU32(h, sq.stationTile !== null ? 1 : 0);
+    if (sq.stationTile !== null) hashU32(h, sq.stationTile);
+    const members = [...sq.memberIds].sort((a, b) => a - b);
+    hashU32(h, members.length);
+    for (const m of members) hashU32(h, m);
+    hashU32(h, sq.uniform.length);
+    for (const u of sq.uniform) {
+      hashU32(h, u.itemTypeId);
+      hashU32(h, u.materialId !== undefined ? 1 : 0);
+      if (u.materialId !== undefined) hashU32(h, u.materialId);
     }
   }
 
@@ -481,6 +567,14 @@ export function serializeWorld(world: WorldState): Uint8Array {
       JOB_COLUMN_SPECS,
       world.jobs.columns,
     );
+    const extraJobIds = [...world.jobs.extraInputs.keys()].sort((a, b) => a - b);
+    writeU32(s, extraJobIds.length);
+    for (const jId of extraJobIds) {
+      const list = world.jobs.extraInputs.get(jId) ?? [];
+      writeU32(s, jId);
+      writeU32(s, list.length);
+      for (const itemId of list) writeU32(s, itemId);
+    }
   });
 
   writeTlvSection(w, SectionTag.PLACEMENT, (s) => {
@@ -619,6 +713,67 @@ export function serializeWorld(world: WorldState): Uint8Array {
         writeU32(s, c.itemTypeId);
         writeString(s, c.op);
         writeI32(s, c.threshold);
+      }
+    }
+  });
+
+  writeTlvSection(w, SectionTag.FLUIDS_AND_TEMP, (s) => {
+    const afc = [...world.activeFluidChunks].sort((a, b) => a - b);
+    writeU32(s, afc.length);
+    for (const ci of afc) writeU32(s, ci);
+    const att = [...world.activeTempTiles].sort((a, b) => a - b);
+    writeU32(s, att.length);
+    for (const ti of att) writeU32(s, ti);
+    const epTiles = [...world.fluidEndpoints.keys()].sort((a, b) => a - b);
+    writeU32(s, epTiles.length);
+    for (const ti of epTiles) {
+      const ep = world.fluidEndpoints.get(ti);
+      if (ep === undefined) continue;
+      writeU32(s, ti);
+      writeU8(s, ep.kind);
+      writeString(s, ep.mode);
+    }
+    writeU8(s, world.surfaceFreezeActive ? 1 : 0);
+  });
+
+  writeTlvSection(w, SectionTag.LINKS, (s) => {
+    const trigIds = [...world.links.linksByTrigger.keys()].sort((a, b) => a - b);
+    writeU32(s, trigIds.length);
+    for (const trigId of trigIds) {
+      const targets = [...(world.links.linksByTrigger.get(trigId) ?? [])].sort((a, b) => a - b);
+      writeU32(s, trigId);
+      writeU32(s, targets.length);
+      for (const tid of targets) writeU32(s, tid);
+    }
+    writeU32(s, world.links.pendingToggles.length);
+    for (const pt of world.links.pendingToggles) {
+      writeU32(s, pt.targetId);
+      writeU32(s, pt.executeTick);
+      writeI32(s, pt.desiredState);
+    }
+  });
+
+  writeTlvSection(w, SectionTag.SQUADS, (s) => {
+    writeU32(s, world.squads.nextId);
+    const sqIds = [...world.squads.entries.keys()].sort((a, b) => a - b);
+    writeU32(s, sqIds.length);
+    for (const sqId of sqIds) {
+      const sq = world.squads.entries.get(sqId);
+      if (sq === undefined) continue;
+      writeU32(s, sq.id);
+      writeU8(s, sq.alive ? 1 : 0);
+      writeString(s, sq.name);
+      writeString(s, sq.schedule);
+      writeU8(s, sq.stationTile !== null ? 1 : 0);
+      if (sq.stationTile !== null) writeU32(s, sq.stationTile);
+      const members = [...sq.memberIds].sort((a, b) => a - b);
+      writeU32(s, members.length);
+      for (const m of members) writeU32(s, m);
+      writeU32(s, sq.uniform.length);
+      for (const u of sq.uniform) {
+        writeU32(s, u.itemTypeId);
+        writeU8(s, u.materialId !== undefined ? 1 : 0);
+        if (u.materialId !== undefined) writeU32(s, u.materialId);
       }
     }
   });
@@ -773,7 +928,21 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
 
   const unitsData = readStoreSection(SectionTag.UNITS, UNIT_COLUMN_SPECS, "UNITS");
   const itemsData = readStoreSection(SectionTag.ITEMS, ITEM_COLUMN_SPECS, "ITEMS");
-  const jobsData = readStoreSection(SectionTag.JOBS, JOB_COLUMN_SPECS, "JOBS");
+  const jobsBytes = sections.get(SectionTag.JOBS);
+  if (jobsBytes === undefined) throw new Error("Save missing JOBS section");
+  const jr = createReader(jobsBytes);
+  const jobsBase = readStore(jr, JOB_COLUMN_SPECS, "JOBS");
+  const jobExtraInputs = new Map<JobId, ItemId[]>();
+  {
+    const extraCount = readU32(jr);
+    for (let i = 0; i < extraCount; i++) {
+      const jId = asJobId(readU32(jr));
+      const len = readU32(jr);
+      const list: ItemId[] = [];
+      for (let j = 0; j < len; j++) list.push(asItemId(readU32(jr)));
+      jobExtraInputs.set(jId, list);
+    }
+  }
 
   const placement = createPlacementTable(itemsData.capacity);
   const placeSection = sections.get(SectionTag.PLACEMENT);
@@ -985,6 +1154,79 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     }
   }
 
+  // Fluids & temperature
+  const ftBytes = sections.get(SectionTag.FLUIDS_AND_TEMP);
+  if (ftBytes === undefined) throw new Error("Save missing FLUIDS_AND_TEMP section");
+  const ftr = createReader(ftBytes);
+  const activeFluidChunks = new Set<number>();
+  const afcLen = readU32(ftr);
+  for (let i = 0; i < afcLen; i++) activeFluidChunks.add(readU32(ftr));
+  const activeTempTiles = new Set<TileIndex>();
+  const attLen = readU32(ftr);
+  for (let i = 0; i < attLen; i++) activeTempTiles.add(asTileIndex(readU32(ftr)));
+  const fluidEndpoints = new Map<TileIndex, FluidEndpoint>();
+  const epLen = readU32(ftr);
+  for (let i = 0; i < epLen; i++) {
+    const ti = asTileIndex(readU32(ftr));
+    const kind = readU8(ftr) as Exclude<LiquidKind, 0>;
+    const mode = readString(ftr) as "SOURCE" | "DRAIN";
+    fluidEndpoints.set(ti, { kind, mode });
+  }
+  const surfaceFreezeActive = readU8(ftr) === 1;
+
+  // Links
+  const linksBytes = sections.get(SectionTag.LINKS);
+  if (linksBytes === undefined) throw new Error("Save missing LINKS section");
+  const lr = createReader(linksBytes);
+  const links = createLinkTable();
+  const trigCount = readU32(lr);
+  for (let i = 0; i < trigCount; i++) {
+    const trigId = asBuildingId(readU32(lr));
+    const tLen = readU32(lr);
+    for (let j = 0; j < tLen; j++) {
+      addMechanismLink(links, trigId, asBuildingId(readU32(lr)));
+    }
+  }
+  const pendingLen = readU32(lr);
+  for (let i = 0; i < pendingLen; i++) {
+    const targetId = asBuildingId(readU32(lr));
+    const executeTick = readU32(lr);
+    const desiredState = readI32(lr);
+    links.pendingToggles.push({ targetId, executeTick, desiredState });
+  }
+
+  // Squads
+  const sqBytes = sections.get(SectionTag.SQUADS);
+  if (sqBytes === undefined) throw new Error("Save missing SQUADS section");
+  const sqr = createReader(sqBytes);
+  const squads = createSquadStore();
+  squads.nextId = readU32(sqr);
+  const sqCount = readU32(sqr);
+  for (let i = 0; i < sqCount; i++) {
+    const id = asSquadId(readU32(sqr));
+    const alive = readU8(sqr) === 1;
+    const name = readString(sqr);
+    const schedule = readString(sqr) as SquadSchedule;
+    const hasStation = readU8(sqr) === 1;
+    const stationTile = hasStation ? asTileIndex(readU32(sqr)) : null;
+    const mLen = readU32(sqr);
+    const memberIds: UnitId[] = [];
+    for (let j = 0; j < mLen; j++) memberIds.push(asUnitId(readU32(sqr)));
+    const uLen = readU32(sqr);
+    const uniform: UniformSlotSpec[] = [];
+    for (let j = 0; j < uLen; j++) {
+      const itemTypeId = asItemTypeId(readU32(sqr));
+      const hasMat = readU8(sqr) === 1;
+      const materialId = hasMat ? asMaterialId(readU32(sqr)) : undefined;
+      uniform.push({
+        itemTypeId,
+        ...(materialId !== undefined ? { materialId } : {}),
+      });
+    }
+    const entry: SquadEntry = { id, alive, name, schedule, stationTile, memberIds, uniform };
+    squads.entries.set(id, entry);
+  }
+
   const world: WorldState = {
     schemaVersion,
     tick,
@@ -999,7 +1241,12 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
       paths,
     },
     items: itemsData,
-    jobs: jobsData,
+    jobs: {
+      capacity: jobsBase.capacity,
+      nextId: jobsBase.nextId,
+      columns: jobsBase.columns,
+      extraInputs: jobExtraInputs,
+    },
     placement,
     reservations,
     stockpiles: {
@@ -1028,6 +1275,12 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
       nextId: woNextId,
       entries: woEntries,
     },
+    links,
+    squads,
+    activeFluidChunks,
+    activeTempTiles,
+    fluidEndpoints,
+    surfaceFreezeActive,
     designatedTiles,
     pathScratch: createPathScratch(grid.tileCount),
     pickItemTypeId: requireItemTypeId(raws, "PICK"),
@@ -1037,6 +1290,17 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     mealItemTypeId: requireItemTypeId(raws, "MEAL"),
     plantItemTypeId: requireItemTypeId(raws, "PLANT"),
     seedItemTypeId: requireItemTypeId(raws, "SEED"),
+    obsidianMaterialId: requireMaterialId(raws, "OBSIDIAN"),
+    floorHatchWorkshopTypeId: requireWorkshopTypeId(raws, "FLOOR_HATCH"),
+    screwPumpWorkshopTypeId: requireWorkshopTypeId(raws, "SCREW_PUMP"),
+    leverWorkshopTypeId: requireWorkshopTypeId(raws, "LEVER"),
+    plateWorkshopTypeId: requireWorkshopTypeId(raws, "PRESSURE_PLATE"),
+    weaponTrapWorkshopTypeId: requireWorkshopTypeId(raws, "WEAPON_TRAP"),
+    cageTrapWorkshopTypeId: requireWorkshopTypeId(raws, "CAGE_TRAP"),
+    threadItemTypeId: requireItemTypeId(raws, "THREAD"),
+    clothItemTypeId: requireItemTypeId(raws, "CLOTH"),
+    splintItemTypeId: requireItemTypeId(raws, "SPLINT"),
+    soapBarItemTypeId: requireItemTypeId(raws, "SOAP_BAR"),
   };
 
   const actualHashHex = hashWorld(world);

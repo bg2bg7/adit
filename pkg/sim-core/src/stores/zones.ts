@@ -13,6 +13,8 @@ export const ZoneRole = {
   BEDROOM: 1,
   DINING: 2,
   MEETING: 3,
+  HOSPITAL: 4,
+  BARRACKS: 5,
 } as const;
 export type ZoneRole = (typeof ZoneRole)[keyof typeof ZoneRole];
 

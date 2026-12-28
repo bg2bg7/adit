@@ -7,6 +7,7 @@ import {
   asMaterialId,
   asReactionId,
   asRegionId,
+  asSquadId,
   asStockpileId,
   asTileIndex,
   asUnitId,
@@ -30,6 +31,7 @@ import {
   type RawRegistry,
   type ReactionId,
   type RegionId,
+  type SquadId,
   type StockpileId,
   type TileIndex,
   type UnitId,
@@ -41,10 +43,15 @@ import type {
   BuildingStatus,
   DebugEntityKind,
   DesignationFlag,
+  HitZone,
+  LiquidKind,
+  MedicalState,
+  PlateMode,
   ReadonlyWorldState,
   SimCommand,
   SimEvent,
   SpatterFlag,
+  SquadSchedule,
   StockpilePresetCode,
   TileShape,
   UnitFaction,
@@ -72,6 +79,9 @@ export interface UnitSnapshot {
   readonly hunger: number;
   readonly fatigue: number;
   readonly activeJobId: JobId;
+  readonly woundFlags: number;
+  readonly medicalState: MedicalState;
+  readonly squadId: SquadId;
   readonly skills: readonly number[];
 }
 
@@ -81,6 +91,7 @@ export interface ItemSnapshot {
   readonly itemCode: string;
   readonly materialId: MaterialId;
   readonly count: number;
+  readonly quality: number;
   readonly locationKind: number;
   readonly locationTarget: number;
   readonly reserved: boolean;
@@ -114,7 +125,20 @@ export interface BuildingSnapshot {
   readonly requiresSmoothedFloor: boolean;
   readonly cropReady: boolean;
   readonly cropTicksRemaining: number;
+  readonly activeState: number;
+  readonly direction: number;
+  readonly trapArmed: boolean;
+  readonly cagedUnitId: UnitId;
   readonly queueLength: number;
+}
+
+export interface SquadSnapshot {
+  readonly id: SquadId;
+  readonly name: string;
+  readonly schedule: SquadSchedule;
+  readonly stationTile: TileIndex | null;
+  readonly memberIds: readonly UnitId[];
+  readonly uniformCount: number;
 }
 
 export interface WorkOrderSnapshot {
@@ -148,6 +172,8 @@ export interface ReadonlyWorldView {
   getTileMaterial(x: number, y: number, z: number): MaterialId;
   getTileFlags(x: number, y: number, z: number): number;
   getTileLiquid(x: number, y: number, z: number): number;
+  getTileLiquidKind(x: number, y: number, z: number): LiquidKind;
+  getTileTemperature(x: number, y: number, z: number): number;
   getTileSpatter(x: number, y: number, z: number): SpatterFlag;
   getTileDesignation(x: number, y: number, z: number): DesignationFlag;
   getTileRegion(x: number, y: number, z: number): RegionId;
@@ -156,6 +182,8 @@ export interface ReadonlyWorldView {
   getTileStockpileId(x: number, y: number, z: number): StockpileId;
   getTileZoneRoles(x: number, y: number, z: number): readonly ZoneRole[];
   getFreeItemsInRegion(itemTypeId: ItemTypeId, regionId: RegionId): readonly ItemId[];
+  getActiveFluidChunkCount(): number;
+  getActiveTempTileCount(): number;
   listIdleUnits(): readonly UnitId[];
   listUnits(): readonly UnitSnapshot[];
   getUnitInfo(unitId: UnitId): UnitSnapshot | null;
@@ -164,6 +192,11 @@ export interface ReadonlyWorldView {
   listStockpiles(): readonly StockpileSnapshot[];
   listZones(): readonly ZoneSnapshot[];
   listBuildings(): readonly BuildingSnapshot[];
+  listSquads(): readonly SquadSnapshot[];
+  listLinks(): readonly {
+    readonly triggerId: BuildingId;
+    readonly targetIds: readonly BuildingId[];
+  }[];
   listWorkOrders(): readonly WorkOrderSnapshot[];
   getJobQueueSummary(): JobQueueSummary;
   getTileItemCount(x: number, y: number, z: number): number;
@@ -193,6 +226,29 @@ const VALID_DEBUG_ENTITY_KINDS: ReadonlySet<string> = new Set<DebugEntityKind>([
   "CHAIR",
   "DOOR",
   "RAIDER",
+  "BAR",
+  "BLOCK",
+  "FUEL",
+  "ASH",
+  "LYE",
+  "TALLOW",
+  "SOAP_BAR",
+  "SAND",
+  "GLASS_GOODS",
+  "GLASS_WINDOW",
+  "MECHANISM",
+  "CAGE",
+  "SWORD",
+  "WAR_HAMMER",
+  "HELM",
+  "BREASTPLATE",
+  "GAUNTLETS",
+  "GREAVES",
+  "THREAD",
+  "CLOTH",
+  "SPLINT",
+  "TRACTION_BENCH",
+  "CHEST",
 ]);
 
 const VALID_PRESETS: ReadonlySet<string> = new Set<StockpilePresetCode>([
@@ -209,6 +265,13 @@ const VALID_PRESETS: ReadonlySet<string> = new Set<StockpilePresetCode>([
 
 const VALID_OPS: ReadonlySet<string> = new Set<WorkOrderConditionOp>(["LT", "LTE", "GT", "GTE"]);
 const VALID_EDGES: ReadonlySet<string> = new Set(["NORTH", "SOUTH", "EAST", "WEST"]);
+const VALID_SCHEDULES: ReadonlySet<string> = new Set<SquadSchedule>([
+  "OFF_DUTY",
+  "TRAIN",
+  "STATION",
+  "KILL",
+]);
+const VALID_ENDPOINT_MODES: ReadonlySet<string> = new Set(["SOURCE", "DRAIN", "CLEAR"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -223,7 +286,7 @@ function isValidDesignation(value: unknown): value is Exclude<DesignationFlag, 0
 }
 
 function isValidZoneRole(value: unknown): value is Exclude<ZoneRole, 0> {
-  return isFiniteInt(value) && value >= 1 && value <= 3;
+  return isFiniteInt(value) && value >= 1 && value <= 5;
 }
 
 function isValidPreset(value: unknown): value is StockpilePresetCode {
@@ -269,7 +332,8 @@ export function validateCommand(raw: unknown): Command {
     return { kind: "CancelDesignation", x0, y0, z0, x1, y1, z1 };
   }
   if (kind === "SpawnDebugEntity") {
-    const { entityKind, x, y, z, materialCode, count, laborMask, onlyAssignedLabors } = raw;
+    const { entityKind, x, y, z, materialCode, count, laborMask, onlyAssignedLabors, quality } =
+      raw;
     if (!isValidDebugKind(entityKind) || !isFiniteInt(x) || !isFiniteInt(y) || !isFiniteInt(z)) {
       throw new Error("Invalid SpawnDebugEntity command payload");
     }
@@ -285,6 +349,9 @@ export function validateCommand(raw: unknown): Command {
     if (onlyAssignedLabors !== undefined && typeof onlyAssignedLabors !== "boolean") {
       throw new Error("SpawnDebugEntity.onlyAssignedLabors must be a boolean");
     }
+    if (quality !== undefined && (!isFiniteInt(quality) || quality < 0 || quality > 4)) {
+      throw new Error("SpawnDebugEntity.quality must be an integer 0..4");
+    }
     return {
       kind: "SpawnDebugEntity",
       entityKind,
@@ -295,6 +362,7 @@ export function validateCommand(raw: unknown): Command {
       ...(count !== undefined ? { count } : {}),
       ...(laborMask !== undefined ? { laborMask } : {}),
       ...(onlyAssignedLabors !== undefined ? { onlyAssignedLabors } : {}),
+      ...(quality !== undefined ? { quality } : {}),
     };
   }
   if (kind === "CreateStockpile") {
@@ -487,7 +555,7 @@ export function validateCommand(raw: unknown): Command {
     return { kind: "DeleteZone", zoneId: asZoneId(zoneId) };
   }
   if (kind === "PlaceBuilding") {
-    const { workshopCode, x, y, z, width, height, requiresSmoothedFloor } = raw;
+    const { workshopCode, x, y, z, width, height, requiresSmoothedFloor, direction } = raw;
     if (
       typeof workshopCode !== "string" ||
       workshopCode.length === 0 ||
@@ -506,6 +574,9 @@ export function validateCommand(raw: unknown): Command {
     if (requiresSmoothedFloor !== undefined && typeof requiresSmoothedFloor !== "boolean") {
       throw new Error("PlaceBuilding.requiresSmoothedFloor must be boolean");
     }
+    if (direction !== undefined && (!isFiniteInt(direction) || direction < 0 || direction > 3)) {
+      throw new Error("PlaceBuilding.direction must be an integer 0..3");
+    }
     return {
       kind: "PlaceBuilding",
       workshopCode,
@@ -515,6 +586,7 @@ export function validateCommand(raw: unknown): Command {
       ...(width !== undefined ? { width } : {}),
       ...(height !== undefined ? { height } : {}),
       ...(requiresSmoothedFloor !== undefined ? { requiresSmoothedFloor } : {}),
+      ...(direction !== undefined ? { direction } : {}),
     };
   }
   if (kind === "CancelBuilding") {
@@ -641,6 +713,184 @@ export function validateCommand(raw: unknown): Command {
       ...(z !== undefined ? { z } : {}),
     };
   }
+  if (kind === "LinkBuildings") {
+    const { triggerId, targetId } = raw;
+    if (!isFiniteInt(triggerId) || triggerId < 0 || !isFiniteInt(targetId) || targetId < 0) {
+      throw new Error("Invalid LinkBuildings command payload");
+    }
+    return {
+      kind: "LinkBuildings",
+      triggerId: asBuildingId(triggerId),
+      targetId: asBuildingId(targetId),
+    };
+  }
+  if (kind === "PullLever") {
+    const { buildingId } = raw;
+    if (!isFiniteInt(buildingId) || buildingId < 0) {
+      throw new Error("Invalid PullLever command payload");
+    }
+    return { kind: "PullLever", buildingId: asBuildingId(buildingId) };
+  }
+  if (kind === "ConfigurePressurePlate") {
+    const { buildingId, mode, minWeight, minFluid, maxFluid, hostileOnly } = raw;
+    if (!isFiniteInt(buildingId) || buildingId < 0 || !isFiniteInt(mode) || mode < 0 || mode > 3) {
+      throw new Error("Invalid ConfigurePressurePlate command payload");
+    }
+    if (minWeight !== undefined && (!isFiniteInt(minWeight) || minWeight < 0)) {
+      throw new Error("ConfigurePressurePlate.minWeight must be non-negative int");
+    }
+    if (minFluid !== undefined && (!isFiniteInt(minFluid) || minFluid < 0 || minFluid > 7)) {
+      throw new Error("ConfigurePressurePlate.minFluid must be int 0..7");
+    }
+    if (maxFluid !== undefined && (!isFiniteInt(maxFluid) || maxFluid < 0 || maxFluid > 7)) {
+      throw new Error("ConfigurePressurePlate.maxFluid must be int 0..7");
+    }
+    if (hostileOnly !== undefined && typeof hostileOnly !== "boolean") {
+      throw new Error("ConfigurePressurePlate.hostileOnly must be boolean");
+    }
+    return {
+      kind: "ConfigurePressurePlate",
+      buildingId: asBuildingId(buildingId),
+      mode: mode as PlateMode,
+      ...(minWeight !== undefined ? { minWeight } : {}),
+      ...(minFluid !== undefined ? { minFluid } : {}),
+      ...(maxFluid !== undefined ? { maxFluid } : {}),
+      ...(hostileOnly !== undefined ? { hostileOnly } : {}),
+    };
+  }
+  if (kind === "SetBuildingActive") {
+    const { buildingId, active } = raw;
+    if (!isFiniteInt(buildingId) || buildingId < 0 || typeof active !== "boolean") {
+      throw new Error("Invalid SetBuildingActive command payload");
+    }
+    return { kind: "SetBuildingActive", buildingId: asBuildingId(buildingId), active };
+  }
+  if (kind === "ConfigureFluidEndpoint") {
+    const { x, y, z, mode, liquidKind } = raw;
+    if (
+      !isFiniteInt(x) ||
+      !isFiniteInt(y) ||
+      !isFiniteInt(z) ||
+      typeof mode !== "string" ||
+      !VALID_ENDPOINT_MODES.has(mode)
+    ) {
+      throw new Error("Invalid ConfigureFluidEndpoint command payload");
+    }
+    if (
+      liquidKind !== undefined &&
+      (!isFiniteInt(liquidKind) || (liquidKind !== 1 && liquidKind !== 2))
+    ) {
+      throw new Error("ConfigureFluidEndpoint.liquidKind must be 1 (WATER) or 2 (MAGMA)");
+    }
+    return {
+      kind: "ConfigureFluidEndpoint",
+      x,
+      y,
+      z,
+      mode: mode as "SOURCE" | "DRAIN" | "CLEAR",
+      ...(liquidKind !== undefined ? { liquidKind: liquidKind as Exclude<LiquidKind, 0> } : {}),
+    };
+  }
+  if (kind === "SpawnLiquid") {
+    const { x, y, z, depth, liquidKind } = raw;
+    if (
+      !isFiniteInt(x) ||
+      !isFiniteInt(y) ||
+      !isFiniteInt(z) ||
+      !isFiniteInt(depth) ||
+      depth < 0 ||
+      depth > 7 ||
+      !isFiniteInt(liquidKind) ||
+      liquidKind < 0 ||
+      liquidKind > 2
+    ) {
+      throw new Error("Invalid SpawnLiquid command payload");
+    }
+    return {
+      kind: "SpawnLiquid",
+      x,
+      y,
+      z,
+      depth,
+      liquidKind: liquidKind as LiquidKind,
+    };
+  }
+  if (kind === "SetSurfaceFreeze") {
+    const { active } = raw;
+    if (typeof active !== "boolean") {
+      throw new Error("Invalid SetSurfaceFreeze command payload");
+    }
+    return { kind: "SetSurfaceFreeze", active };
+  }
+  if (kind === "CreateSquad") {
+    const { name } = raw;
+    if (typeof name !== "string" || name.length === 0) {
+      throw new Error("Invalid CreateSquad command payload");
+    }
+    return { kind: "CreateSquad", name };
+  }
+  if (kind === "AssignSquadMember") {
+    const { squadId, unitId } = raw;
+    if (!isFiniteInt(squadId) || squadId < 0 || !isFiniteInt(unitId) || unitId < 0) {
+      throw new Error("Invalid AssignSquadMember command payload");
+    }
+    return {
+      kind: "AssignSquadMember",
+      squadId: asSquadId(squadId),
+      unitId: asUnitId(unitId),
+    };
+  }
+  if (kind === "SetSquadSchedule") {
+    const { squadId, schedule, stationX, stationY, stationZ } = raw;
+    if (
+      !isFiniteInt(squadId) ||
+      squadId < 0 ||
+      typeof schedule !== "string" ||
+      !VALID_SCHEDULES.has(schedule)
+    ) {
+      throw new Error("Invalid SetSquadSchedule command payload");
+    }
+    if (stationX !== undefined && !isFiniteInt(stationX)) {
+      throw new Error("SetSquadSchedule.stationX must be int");
+    }
+    if (stationY !== undefined && !isFiniteInt(stationY)) {
+      throw new Error("SetSquadSchedule.stationY must be int");
+    }
+    if (stationZ !== undefined && !isFiniteInt(stationZ)) {
+      throw new Error("SetSquadSchedule.stationZ must be int");
+    }
+    return {
+      kind: "SetSquadSchedule",
+      squadId: asSquadId(squadId),
+      schedule: schedule as SquadSchedule,
+      ...(stationX !== undefined ? { stationX } : {}),
+      ...(stationY !== undefined ? { stationY } : {}),
+      ...(stationZ !== undefined ? { stationZ } : {}),
+    };
+  }
+  if (kind === "SetSquadUniform") {
+    const { squadId, slots } = raw;
+    if (!isFiniteInt(squadId) || squadId < 0 || !Array.isArray(slots)) {
+      throw new Error("Invalid SetSquadUniform command payload");
+    }
+    const parsedSlots: { itemCode: string; materialCode?: string }[] = [];
+    for (const s of slots) {
+      if (!isRecord(s)) throw new Error("SetSquadUniform slot must be object");
+      const itemCode = s["itemCode"];
+      const materialCode = s["materialCode"];
+      if (typeof itemCode !== "string" || itemCode.length === 0) {
+        throw new Error("SetSquadUniform slot.itemCode must be non-empty string");
+      }
+      if (materialCode !== undefined && typeof materialCode !== "string") {
+        throw new Error("SetSquadUniform slot.materialCode must be string");
+      }
+      parsedSlots.push({
+        itemCode,
+        ...(materialCode !== undefined ? { materialCode } : {}),
+      });
+    }
+    return { kind: "SetSquadUniform", squadId: asSquadId(squadId), slots: parsedSlots };
+  }
   if (kind === "AdvanceCivDay") {
     const dayIndex = raw["dayIndex"];
     if (!isFiniteInt(dayIndex) || dayIndex < 0) {
@@ -681,6 +931,7 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
       itemCode: typeDef?.code ?? "UNKNOWN",
       materialId: asMaterialId(world.items.columns.materialId[itemId] ?? 0),
       count: world.items.columns.count[itemId] ?? 0,
+      quality: world.items.columns.quality[itemId] ?? 0,
       locationKind: world.placement.locationKind[itemId] ?? 0,
       locationTarget: world.placement.locationTarget[itemId] ?? 0,
       reserved: world.reservations.jobByResource.has(`1:${itemId}`),
@@ -709,6 +960,9 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
       hunger: uc.hunger[unitId] ?? 0,
       fatigue: uc.fatigue[unitId] ?? 0,
       activeJobId: asJobId(uc.activeJobId[unitId] ?? 0),
+      woundFlags: uc.woundFlags[unitId] ?? 0,
+      medicalState: (uc.medicalState[unitId] ?? 0) as MedicalState,
+      squadId: asSquadId(uc.squadId[unitId] ?? 0),
       skills: Object.freeze([
         uc.skillMining[unitId] ?? 0,
         uc.skillHauling[unitId] ?? 0,
@@ -719,6 +973,9 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
         uc.skillCooking[unitId] ?? 0,
         uc.skillConstruction[unitId] ?? 0,
         uc.skillCombat[unitId] ?? 0,
+        uc.skillMechanics[unitId] ?? 0,
+        uc.skillMedical[unitId] ?? 0,
+        uc.skillMetalcraft[unitId] ?? 0,
       ]),
     });
   };
@@ -746,6 +1003,14 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
     getTileLiquid(x: number, y: number, z: number): number {
       const { chunk, offset } = resolveTile(x, y, z);
       return chunk.liquidDepth[offset] ?? 0;
+    },
+    getTileLiquidKind(x: number, y: number, z: number): LiquidKind {
+      const { chunk, offset } = resolveTile(x, y, z);
+      return (chunk.liquidKind[offset] ?? 0) as LiquidKind;
+    },
+    getTileTemperature(x: number, y: number, z: number): number {
+      const { chunk, offset } = resolveTile(x, y, z);
+      return chunk.temperature[offset] ?? 1000;
     },
     getTileSpatter(x: number, y: number, z: number): SpatterFlag {
       const { chunk, offset } = resolveTile(x, y, z);
@@ -791,6 +1056,12 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
       const bucket = world.placement.freeItemsByTypeAndRegion.get(itemTypeId)?.get(regionId);
       if (bucket === undefined) return Object.freeze([]);
       return Object.freeze([...bucket].sort((a, b) => a - b));
+    },
+    getActiveFluidChunkCount(): number {
+      return world.activeFluidChunks.size;
+    },
+    getActiveTempTileCount(): number {
+      return world.activeTempTiles.size;
     },
     listIdleUnits(): readonly UnitId[] {
       const idle: UnitId[] = [];
@@ -890,9 +1161,46 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
             requiresSmoothedFloor: (bc.requiresSmoothedFloor[bId] ?? 0) === 1,
             cropReady: (bc.cropReady[bId] ?? 0) === 1,
             cropTicksRemaining: bc.cropTicksRemaining[bId] ?? 0,
+            activeState: bc.activeState[bId] ?? 0,
+            direction: bc.direction[bId] ?? 0,
+            trapArmed: (bc.trapArmed[bId] ?? 0) === 1,
+            cagedUnitId: asUnitId(bc.cagedUnitId[bId] ?? 0),
             queueLength: world.buildings.reactionQueues.get(bId)?.length ?? 0,
           }),
         );
+      }
+      return Object.freeze(out);
+    },
+    listSquads(): readonly SquadSnapshot[] {
+      const out: SquadSnapshot[] = [];
+      const ids = [...world.squads.entries.keys()].sort((a, b) => a - b);
+      for (const id of ids) {
+        const s = world.squads.entries.get(id);
+        if (s === undefined || !s.alive) continue;
+        out.push(
+          Object.freeze({
+            id: s.id,
+            name: s.name,
+            schedule: s.schedule,
+            stationTile: s.stationTile,
+            memberIds: Object.freeze([...s.memberIds]),
+            uniformCount: s.uniform.length,
+          }),
+        );
+      }
+      return Object.freeze(out);
+    },
+    listLinks(): readonly {
+      readonly triggerId: BuildingId;
+      readonly targetIds: readonly BuildingId[];
+    }[] {
+      const out: { readonly triggerId: BuildingId; readonly targetIds: readonly BuildingId[] }[] =
+        [];
+      const ids = [...world.links.linksByTrigger.keys()].sort((a, b) => a - b);
+      for (const triggerId of ids) {
+        const targets = world.links.linksByTrigger.get(triggerId);
+        if (targets === undefined || targets.length === 0) continue;
+        out.push(Object.freeze({ triggerId, targetIds: Object.freeze([...targets]) }));
       }
       return Object.freeze(out);
     },
@@ -1002,9 +1310,14 @@ export type {
   CivEvent,
   DebugEntityKind,
   DesignationFlag,
+  HitZone,
+  LiquidKind,
+  MedicalState,
+  PlateMode,
   SimCommand,
   SimEvent,
   SpatterFlag,
+  SquadSchedule,
   StockpilePresetCode,
   TileShape,
   UnitFaction,

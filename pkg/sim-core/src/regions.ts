@@ -1,6 +1,7 @@
 import { asRegionId, NO_REGION, type RegionId, type TileIndex } from "@adit/raws";
 import {
   coordsToIndex,
+  getTileFlags,
   getTileShape,
   hasStairDown,
   hasStairUp,
@@ -8,7 +9,8 @@ import {
   indexToX,
   indexToY,
   indexToZ,
-  isWalkableShape,
+  isTileWalkable,
+  TileFlag,
   TileShape,
   type VoxelGrid,
 } from "./grid";
@@ -80,7 +82,13 @@ export function forEachWalkableNeighbor(
   const y = indexToY(grid, tileIdx);
   const z = indexToZ(grid, tileIdx);
   const shape = getTileShape(grid, x, y, z);
-  if (!isWalkableShape(shape)) return;
+  if (!isTileWalkable(grid, x, y, z)) return;
+
+  const isBarrierPinchWall = (bx: number, by: number, bz: number): boolean => {
+    const bShape = getTileShape(grid, bx, by, bz);
+    if (bShape === TileShape.SOLID_WALL) return true;
+    return (getTileFlags(grid, bx, by, bz) & TileFlag.BARRIER_BLOCKS_MOVE) !== 0;
+  };
 
   // 1. Same-Z 8-way movement (symmetric diagonal corner-pinch prevention).
   for (let dy = -1; dy <= 1; dy++) {
@@ -89,12 +97,9 @@ export function forEachWalkableNeighbor(
       const nx = x + dx;
       const ny = y + dy;
       if (!inBounds(grid, nx, ny, z)) continue;
-      const nShape = getTileShape(grid, nx, ny, z);
-      if (!isWalkableShape(nShape)) continue;
+      if (!isTileWalkable(grid, nx, ny, z)) continue;
       if (dx !== 0 && dy !== 0) {
-        const adjA = getTileShape(grid, x + dx, y, z);
-        const adjB = getTileShape(grid, x, y + dy, z);
-        if (adjA === TileShape.SOLID_WALL && adjB === TileShape.SOLID_WALL) {
+        if (isBarrierPinchWall(x + dx, y, z) && isBarrierPinchWall(x, y + dy, z)) {
           continue;
         }
         visit(coordsToIndex(grid, nx, ny, z), 1414);
@@ -107,28 +112,33 @@ export function forEachWalkableNeighbor(
   // 2. Vertical stair transitions.
   if (hasStairUp(shape) && inBounds(grid, x, y, z + 1)) {
     const upShape = getTileShape(grid, x, y, z + 1);
-    if (hasStairDown(upShape)) {
+    if (hasStairDown(upShape) && isTileWalkable(grid, x, y, z + 1)) {
       visit(coordsToIndex(grid, x, y, z + 1), 1000);
     }
   }
   if (hasStairDown(shape) && inBounds(grid, x, y, z - 1)) {
     const downShape = getTileShape(grid, x, y, z - 1);
-    if (hasStairUp(downShape)) {
+    if (hasStairUp(downShape) && isTileWalkable(grid, x, y, z - 1)) {
       visit(coordsToIndex(grid, x, y, z - 1), 1000);
     }
   }
 
-  // 3. Symmetric 3D ramp-up transitions: (x, y, z) is RAMP_UP with OPEN_SPACE directly above.
+  // 3. Symmetric 3D ramp-up transitions: (x, y, z) is RAMP_UP with OPEN_SPACE (and no bridge/barrier) directly above.
+  const isClearRampHeadroom = (hx: number, hy: number, hz: number): boolean => {
+    if (getTileShape(grid, hx, hy, hz) !== TileShape.OPEN_SPACE) return false;
+    const hf = getTileFlags(grid, hx, hy, hz);
+    return (hf & (TileFlag.BRIDGE_FLOOR | TileFlag.BARRIER_BLOCKS_MOVE)) === 0;
+  };
+
   if (shape === TileShape.RAMP_UP && inBounds(grid, x, y, z + 1)) {
-    const aboveShape = getTileShape(grid, x, y, z + 1);
-    if (aboveShape === TileShape.OPEN_SPACE) {
+    if (isClearRampHeadroom(x, y, z + 1)) {
       for (let dy = -1; dy <= 1; dy++) {
         for (let dx = -1; dx <= 1; dx++) {
           if (dx === 0 && dy === 0) continue;
           const nx = x + dx;
           const ny = y + dy;
           if (!inBounds(grid, nx, ny, z + 1)) continue;
-          if (isWalkableShape(getTileShape(grid, nx, ny, z + 1))) {
+          if (isTileWalkable(grid, nx, ny, z + 1)) {
             visit(coordsToIndex(grid, nx, ny, z + 1), 1000);
           }
         }
@@ -136,7 +146,7 @@ export function forEachWalkableNeighbor(
     }
   }
 
-  // 4. Reverse ramp-down transitions: adjacent (x + dx, y + dy, z - 1) is RAMP_UP with OPEN_SPACE at (x + dx, y + dy, z).
+  // 4. Reverse ramp-down transitions: adjacent (x + dx, y + dy, z - 1) is walkable RAMP_UP with clear headroom above.
   if (inBounds(grid, x, y, z - 1)) {
     for (let dy = -1; dy <= 1; dy++) {
       for (let dx = -1; dx <= 1; dx++) {
@@ -144,8 +154,11 @@ export function forEachWalkableNeighbor(
         const nx = x + dx;
         const ny = y + dy;
         if (!inBounds(grid, nx, ny, z)) continue;
-        if (getTileShape(grid, nx, ny, z) !== TileShape.OPEN_SPACE) continue;
-        if (getTileShape(grid, nx, ny, z - 1) === TileShape.RAMP_UP) {
+        if (!isClearRampHeadroom(nx, ny, z)) continue;
+        if (
+          getTileShape(grid, nx, ny, z - 1) === TileShape.RAMP_UP &&
+          isTileWalkable(grid, nx, ny, z - 1)
+        ) {
           visit(coordsToIndex(grid, nx, ny, z - 1), 1000);
         }
       }
@@ -167,7 +180,7 @@ export function computeReferenceRegionsBfs(grid: VoxelGrid): Uint32Array {
     const x = indexToX(grid, startIdx);
     const y = indexToY(grid, startIdx);
     const z = indexToZ(grid, startIdx);
-    if (!isWalkableShape(getTileShape(grid, x, y, z))) continue;
+    if (!isTileWalkable(grid, x, y, z)) continue;
 
     const rid = nextId++;
     out[startIdx] = rid;
@@ -344,7 +357,7 @@ export function updateRegionsForChangedTiles(
     const x = indexToX(grid, idx);
     const y = indexToY(grid, idx);
     const z = indexToZ(grid, idx);
-    const walkable = isWalkableShape(getTileShape(grid, x, y, z));
+    const walkable = isTileWalkable(grid, x, y, z);
     if (!walkable) {
       setTileRegionRaw(regions, idx, NO_REGION, onChange);
     } else {
@@ -358,7 +371,7 @@ export function updateRegionsForChangedTiles(
     const x = indexToX(grid, idx);
     const y = indexToY(grid, idx);
     const z = indexToZ(grid, idx);
-    if (!isWalkableShape(getTileShape(grid, x, y, z))) {
+    if (!isTileWalkable(grid, x, y, z)) {
       setTileRegionRaw(regions, idx, NO_REGION, onChange);
       continue;
     }

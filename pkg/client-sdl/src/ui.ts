@@ -86,7 +86,7 @@ export interface ClientUiState {
   selectedDesignation: 1 | 2 | 3 | 4 | 5 | 6 | 7 | "CANCEL";
   selectedWorkshopCode: string | null;
   selectedStockpilePreset: StockpilePresetCode;
-  selectedZoneRole: 1 | 2 | 3;
+  selectedZoneRole: 1 | 2 | 3 | 4 | 5;
   quickfortGhosts: readonly GhostOverlayTile[];
   quickfortCommands: readonly Command[];
   zWatches: ZWatchConfig[];
@@ -248,7 +248,7 @@ export function formatKeybindHintBar(ui: ClientUiState): string {
     case "ZONE":
       return "j/k:Role f:FloodFill Enter:Corner Esc:Back";
     case "QUERY":
-      return "r:Queue s:Suspend x:Cancel Esc:Back";
+      return "r:Queue p:Pull l:Toggle s:Suspend x:Cancel Esc:Back";
     case "LOOK":
       return "hjkl/Arrows:Move [Z-N] cross-z Esc:Back";
     case "THERAPIST":
@@ -319,6 +319,8 @@ function makeZoneList(): FilterableListState {
       { id: "1", label: "Bedroom" },
       { id: "2", label: "Dining Hall" },
       { id: "3", label: "Meeting Area" },
+      { id: "4", label: "Hospital" },
+      { id: "5", label: "Barracks" },
     ],
     cursor: 0,
     filtering: false,
@@ -703,7 +705,9 @@ export function handleKeyInput(
     if (key === "f") {
       if (ui.activeList !== null) {
         const sel = getFilteredItems(ui.activeList)[ui.activeList.cursor];
-        if (sel !== undefined) ui.selectedZoneRole = Number.parseInt(sel.id, 10) as 1 | 2 | 3;
+        if (sel !== undefined) {
+          ui.selectedZoneRole = Number.parseInt(sel.id, 10) as 1 | 2 | 3 | 4 | 5;
+        }
       }
       commands.push({
         kind: "FloodFillZone",
@@ -718,7 +722,9 @@ export function handleKeyInput(
     if (key === "Enter") {
       if (ui.activeList !== null) {
         const sel = getFilteredItems(ui.activeList)[ui.activeList.cursor];
-        if (sel !== undefined) ui.selectedZoneRole = Number.parseInt(sel.id, 10) as 1 | 2 | 3;
+        if (sel !== undefined) {
+          ui.selectedZoneRole = Number.parseInt(sel.id, 10) as 1 | 2 | 3 | 4 | 5;
+        }
         ui.activeList = null;
       }
       if (ui.pendingBoxStart === null) {
@@ -750,6 +756,19 @@ export function handleKeyInput(
           kind: "ToggleBuildingSuspend",
           buildingId: asBuildingId(cell.buildingId),
           suspended: !cell.buildingUserSuspended,
+        });
+      } else if (key === "p") {
+        commands.push({
+          kind: "PullLever",
+          buildingId: asBuildingId(cell.buildingId),
+        });
+      } else if (key === "l") {
+        const b = snapshot.meta.buildings.find((it) => it.id === cell.buildingId);
+        const currentlyActive = b !== undefined ? b.activeState === 1 : false;
+        commands.push({
+          kind: "SetBuildingActive",
+          buildingId: asBuildingId(cell.buildingId),
+          active: !currentlyActive,
         });
       } else if (key === "x") {
         commands.push({

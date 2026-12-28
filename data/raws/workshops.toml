@@ -141,3 +141,307 @@ requiresSmoothedFloor = false
 blocksMovement = false
 isDoor = true
 labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "WOOD_FURNACE"
+name = "Wood Furnace"
+kind = "WORKSHOP"
+width = 3
+height = 3
+glyph = "W"
+buildTicks = 12
+buildItemCodes = ["BOULDER", "BLOCK"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "METALCRAFT"
+
+[[workshop]]
+id = "SMELTER"
+name = "Smelter"
+kind = "WORKSHOP"
+width = 3
+height = 3
+glyph = "F"
+buildTicks = 14
+buildItemCodes = ["BOULDER", "BLOCK"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "METALCRAFT"
+
+[[workshop]]
+id = "METALS_FORGE"
+name = "Metalsmith's Forge"
+kind = "WORKSHOP"
+width = 3
+height = 3
+glyph = "A"
+buildTicks = 14
+buildItemCodes = ["BOULDER", "BLOCK", "BAR"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "METALCRAFT"
+
+[[workshop]]
+id = "ASHERY"
+name = "Ashery"
+kind = "WORKSHOP"
+width = 3
+height = 3
+glyph = "Y"
+buildTicks = 12
+buildItemCodes = ["LOG", "BOULDER", "BLOCK"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "METALCRAFT"
+
+[[workshop]]
+id = "SOAP_MAKER"
+name = "Soap Maker's Workshop"
+kind = "WORKSHOP"
+width = 3
+height = 3
+glyph = "O"
+buildTicks = 12
+buildItemCodes = ["LOG", "BOULDER", "BLOCK"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "METALCRAFT"
+
+[[workshop]]
+id = "GLASS_FURNACE"
+name = "Glass Furnace"
+kind = "WORKSHOP"
+width = 3
+height = 3
+glyph = "G"
+buildTicks = 14
+buildItemCodes = ["BOULDER", "BLOCK"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "METALCRAFT"
+
+[[workshop]]
+id = "MECHANIC_WORKSHOP"
+name = "Mechanic's Workshop"
+kind = "WORKSHOP"
+width = 3
+height = 3
+glyph = "E"
+buildTicks = 12
+buildItemCodes = ["BOULDER", "BLOCK"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "MECHANICS"
+
+[[workshop]]
+id = "TRACTION_BENCH_BUILDING"
+name = "Traction Bench"
+kind = "FURNITURE"
+width = 1
+height = 1
+glyph = "t"
+buildTicks = 6
+buildItemCodes = ["TRACTION_BENCH"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "CHEST_BUILDING"
+name = "Chest"
+kind = "FURNITURE"
+width = 1
+height = 1
+glyph = "c"
+buildTicks = 5
+buildItemCodes = ["CHEST"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "GLASS_WINDOW_BUILDING"
+name = "Glass Window"
+kind = "FURNITURE"
+width = 1
+height = 1
+glyph = "w"
+buildTicks = 6
+buildItemCodes = ["GLASS_WINDOW"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "LEVER"
+name = "Lever"
+kind = "TRIGGER"
+width = 1
+height = 1
+glyph = "L"
+buildTicks = 6
+buildItemCodes = ["MECHANISM"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "MECHANICS"
+
+[[workshop]]
+id = "PRESSURE_PLATE"
+name = "Pressure Plate"
+kind = "TRIGGER"
+width = 1
+height = 1
+glyph = "^"
+buildTicks = 6
+buildItemCodes = ["MECHANISM"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "MECHANICS"
+
+[[workshop]]
+id = "FLOODGATE"
+name = "Floodgate"
+kind = "BARRIER"
+width = 1
+height = 1
+glyph = "X"
+buildTicks = 6
+buildItemCodes = ["BOULDER", "BLOCK"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = true
+isDoor = false
+labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "DRAWBRIDGE"
+name = "Drawbridge"
+kind = "BARRIER"
+width = 1
+height = 1
+glyph = "="
+buildTicks = 8
+buildItemCodes = ["BOULDER", "BLOCK", "LOG"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "VERTICAL_BARS"
+name = "Vertical Bars"
+kind = "BARRIER"
+width = 1
+height = 1
+glyph = "|"
+buildTicks = 6
+buildItemCodes = ["BAR"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = true
+isDoor = false
+labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "FLOOR_HATCH"
+name = "Floor Hatch"
+kind = "BARRIER"
+width = 1
+height = 1
+glyph = "_"
+buildTicks = 6
+buildItemCodes = ["DOOR", "BLOCK"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "WEAPON_TRAP"
+name = "Weapon Trap"
+kind = "TRAP"
+width = 1
+height = 1
+glyph = "%"
+buildTicks = 8
+buildItemCodes = ["MECHANISM", "SWORD", "WAR_HAMMER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "MECHANICS"
+
+[[workshop]]
+id = "CAGE_TRAP"
+name = "Cage Trap"
+kind = "TRAP"
+width = 1
+height = 1
+glyph = "&"
+buildTicks = 8
+buildItemCodes = ["CAGE"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "MECHANICS"
+
+[[workshop]]
+id = "SCREW_PUMP"
+name = "Screw Pump"
+kind = "PUMP"
+width = 1
+height = 1
+glyph = "P"
+buildTicks = 10
+buildItemCodes = ["BLOCK", "LOG"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "MECHANICS"

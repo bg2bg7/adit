@@ -5,6 +5,7 @@ export const ResourceKind = {
   TILE: 2,
   WORKSHOP_SLOT: 3,
   BUILDING: 4,
+  UNIT: 5,
 } as const;
 export type ResourceKind = (typeof ResourceKind)[keyof typeof ResourceKind];
 
@@ -30,7 +31,8 @@ export function parseResourceKey(key: ResourceKey): ResourceRef {
     (kind !== ResourceKind.ITEM &&
       kind !== ResourceKind.TILE &&
       kind !== ResourceKind.WORKSHOP_SLOT &&
-      kind !== ResourceKind.BUILDING) ||
+      kind !== ResourceKind.BUILDING &&
+      kind !== ResourceKind.UNIT) ||
     !Number.isInteger(id) ||
     id < 0
   ) {

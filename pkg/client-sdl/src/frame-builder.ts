@@ -267,8 +267,19 @@ export function buildFrameGeometry(
       // --- Layer 2: Fractional N/7 vertical fluid fill + surface spatter tint ---
       if (cell.liquidDepth > 0) {
         const fillH = Math.max(2, Math.round((th * Math.min(7, cell.liquidDepth)) / 7));
-        const blue = dimColor(pal(tileset, 9), cell.depthOffset);
-        pushSolidRect(mapBatch, px, py + th - fillH, tw, fillH, blue[0], blue[1], blue[2], 190);
+        const isMagma = cell.liquidKind === 2;
+        const fluidColor = dimColor(pal(tileset, isMagma ? 12 : 9), cell.depthOffset);
+        pushSolidRect(
+          mapBatch,
+          px,
+          py + th - fillH,
+          tw,
+          fillH,
+          fluidColor[0],
+          fluidColor[1],
+          fluidColor[2],
+          isMagma ? 215 : 190,
+        );
         layerCounts.fluid += 1;
       }
       if (cell.spatterFlag > 0) {
@@ -289,7 +300,11 @@ export function buildFrameGeometry(
             ? [80, 120, 210, 50]
             : cell.zoneRole === 2
               ? [210, 180, 70, 50]
-              : [70, 190, 110, 50];
+              : cell.zoneRole === 4
+                ? [220, 220, 235, 65] // HOSPITAL
+                : cell.zoneRole === 5
+                  ? [195, 75, 75, 55] // BARRACKS
+                  : [70, 190, 110, 50];
         pushSolidRect(mapBatch, px, py, tw, th, zc[0], zc[1], zc[2], zc[3]);
         layerCounts.structures += 1;
       }
@@ -504,11 +519,19 @@ export function buildFrameGeometry(
           const w0 = zCells[(ry * ZWATCH_SIZE + rx) * 2] ?? 0;
           const w1 = zCells[(ry * ZWATCH_SIZE + rx) * 2 + 1] ?? 0;
           const shape = w0 & 0xff;
-          const liquid = (w0 >>> 8) & 0xff;
+          const liquid = (w0 >>> 8) & 0x0f;
+          const liquidKind = (w0 >>> 12) & 0x0f;
           const unitId = w1 & 0xffff;
           const ch =
             unitId > 0 ? 0x40 : liquid > 0 ? 0x7e : shape === 1 ? 0x23 : shape === 0 ? 0x20 : 0x2e;
-          const c = unitId > 0 ? hi : liquid > 0 ? pal(tileset, 9) : dim;
+          const c =
+            unitId > 0
+              ? hi
+              : liquid > 0
+                ? liquidKind === 2
+                  ? pal(tileset, 12)
+                  : pal(tileset, 9)
+                : dim;
           pushQuad(
             uiBatch,
             pipX + rx * 6,

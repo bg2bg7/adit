@@ -140,3 +140,312 @@ outputItemCodes = ["PLANT", "SEED"]
 outputCounts = [3, 1]
 outputMaterialCodes = ["PLUMP_HELMET", "PLUMP_HELMET"]
 growTicks = 60
+
+[[reaction]]
+id = "BURN_CHARCOAL"
+name = "Make Charcoal"
+workshopCode = "WOOD_FURNACE"
+labor = "METALCRAFT"
+workTicks = 10
+inputItemCodes = ["LOG"]
+inputCounts = [1]
+outputItemCodes = ["FUEL"]
+outputCounts = [2]
+outputMaterialCodes = ["CHARCOAL"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_ASH"
+name = "Burn Wood Ash"
+workshopCode = "WOOD_FURNACE"
+labor = "METALCRAFT"
+workTicks = 10
+inputItemCodes = ["LOG"]
+inputCounts = [1]
+outputItemCodes = ["ASH"]
+outputCounts = [2]
+outputMaterialCodes = ["ASH"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_COKE"
+name = "Make Coke from Coal"
+workshopCode = "SMELTER"
+labor = "METALCRAFT"
+workTicks = 10
+inputItemCodes = ["BOULDER"]
+inputCounts = [1]
+inputMaterialFilters = ["COAL"]
+outputItemCodes = ["FUEL"]
+outputCounts = [3]
+outputMaterialCodes = ["COKE"]
+growTicks = 0
+
+[[reaction]]
+id = "SMELT_IRON"
+name = "Smelt Iron Ore"
+workshopCode = "SMELTER"
+labor = "METALCRAFT"
+workTicks = 12
+inputItemCodes = ["BOULDER", "FUEL"]
+inputCounts = [1, 1]
+inputMaterialFilters = ["IRON_ORE", "ANY"]
+outputItemCodes = ["BAR"]
+outputCounts = [2]
+outputMaterialCodes = ["IRON"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_PIG_IRON"
+name = "Smelt Pig Iron Bars"
+workshopCode = "SMELTER"
+labor = "METALCRAFT"
+workTicks = 14
+inputItemCodes = ["BAR", "BOULDER", "FUEL"]
+inputCounts = [1, 1, 1]
+inputMaterialFilters = ["IRON", "FLUX", "ANY"]
+outputItemCodes = ["BAR"]
+outputCounts = [1]
+outputMaterialCodes = ["PIG_IRON"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_STEEL"
+name = "Smelt Steel Bars"
+workshopCode = "SMELTER"
+labor = "METALCRAFT"
+workTicks = 16
+inputItemCodes = ["BAR", "BOULDER", "BOULDER", "FUEL"]
+inputCounts = [1, 1, 1, 1]
+inputMaterialFilters = ["PIG_IRON", "IRON_ORE", "FLUX", "ANY"]
+outputItemCodes = ["BAR"]
+outputCounts = [2]
+outputMaterialCodes = ["STEEL"]
+growTicks = 0
+
+[[reaction]]
+id = "FORGE_SWORD"
+name = "Forge Sword"
+workshopCode = "METALS_FORGE"
+labor = "METALCRAFT"
+workTicks = 14
+inputItemCodes = ["BAR", "FUEL"]
+inputCounts = [1, 1]
+inputMaterialFilters = ["METAL", "ANY"]
+outputItemCodes = ["SWORD"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "FORGE_WAR_HAMMER"
+name = "Forge War Hammer"
+workshopCode = "METALS_FORGE"
+labor = "METALCRAFT"
+workTicks = 14
+inputItemCodes = ["BAR", "FUEL"]
+inputCounts = [1, 1]
+inputMaterialFilters = ["METAL", "ANY"]
+outputItemCodes = ["WAR_HAMMER"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "FORGE_HELM"
+name = "Forge Helm"
+workshopCode = "METALS_FORGE"
+labor = "METALCRAFT"
+workTicks = 14
+inputItemCodes = ["BAR", "FUEL"]
+inputCounts = [1, 1]
+inputMaterialFilters = ["METAL", "ANY"]
+outputItemCodes = ["HELM"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "FORGE_BREASTPLATE"
+name = "Forge Breastplate"
+workshopCode = "METALS_FORGE"
+labor = "METALCRAFT"
+workTicks = 16
+inputItemCodes = ["BAR", "FUEL"]
+inputCounts = [1, 1]
+inputMaterialFilters = ["METAL", "ANY"]
+outputItemCodes = ["BREASTPLATE"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "FORGE_GAUNTLETS"
+name = "Forge Gauntlets"
+workshopCode = "METALS_FORGE"
+labor = "METALCRAFT"
+workTicks = 12
+inputItemCodes = ["BAR", "FUEL"]
+inputCounts = [1, 1]
+inputMaterialFilters = ["METAL", "ANY"]
+outputItemCodes = ["GAUNTLETS"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "FORGE_GREAVES"
+name = "Forge Greaves"
+workshopCode = "METALS_FORGE"
+labor = "METALCRAFT"
+workTicks = 14
+inputItemCodes = ["BAR", "FUEL"]
+inputCounts = [1, 1]
+inputMaterialFilters = ["METAL", "ANY"]
+outputItemCodes = ["GREAVES"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_LYE"
+name = "Make Lye from Ash"
+workshopCode = "ASHERY"
+labor = "METALCRAFT"
+workTicks = 10
+inputItemCodes = ["ASH"]
+inputCounts = [1]
+outputItemCodes = ["LYE"]
+outputCounts = [1]
+outputMaterialCodes = ["LYE"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_SOAP"
+name = "Make Soap"
+workshopCode = "SOAP_MAKER"
+labor = "METALCRAFT"
+workTicks = 10
+inputItemCodes = ["TALLOW", "LYE"]
+inputCounts = [1, 1]
+outputItemCodes = ["SOAP_BAR"]
+outputCounts = [2]
+outputMaterialCodes = ["SOAP"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_GREEN_GLASS_GOODS"
+name = "Make Green Glass Goods"
+workshopCode = "GLASS_FURNACE"
+labor = "METALCRAFT"
+workTicks = 12
+inputItemCodes = ["SAND", "FUEL"]
+inputCounts = [1, 1]
+outputItemCodes = ["GLASS_GOODS"]
+outputCounts = [2]
+outputMaterialCodes = ["GREEN_GLASS"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_GREEN_GLASS_WINDOW"
+name = "Make Green Glass Window"
+workshopCode = "GLASS_FURNACE"
+labor = "METALCRAFT"
+workTicks = 14
+inputItemCodes = ["SAND", "FUEL"]
+inputCounts = [1, 1]
+outputItemCodes = ["GLASS_WINDOW"]
+outputCounts = [1]
+outputMaterialCodes = ["GREEN_GLASS"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_CLEAR_GLASS_GOODS"
+name = "Make Clear Glass Goods"
+workshopCode = "GLASS_FURNACE"
+labor = "METALCRAFT"
+workTicks = 14
+inputItemCodes = ["SAND", "ASH", "FUEL"]
+inputCounts = [1, 1, 1]
+outputItemCodes = ["GLASS_GOODS"]
+outputCounts = [2]
+outputMaterialCodes = ["CLEAR_GLASS"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_CLEAR_GLASS_WINDOW"
+name = "Make Clear Glass Window"
+workshopCode = "GLASS_FURNACE"
+labor = "METALCRAFT"
+workTicks = 16
+inputItemCodes = ["SAND", "ASH", "FUEL"]
+inputCounts = [1, 1, 1]
+outputItemCodes = ["GLASS_WINDOW"]
+outputCounts = [1]
+outputMaterialCodes = ["CLEAR_GLASS"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_MECHANISM"
+name = "Construct Rock Mechanism"
+workshopCode = "MECHANIC_WORKSHOP"
+labor = "MECHANICS"
+workTicks = 10
+inputItemCodes = ["BOULDER"]
+inputCounts = [1]
+outputItemCodes = ["MECHANISM"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_TRACTION_BENCH"
+name = "Construct Traction Bench"
+workshopCode = "MECHANIC_WORKSHOP"
+labor = "MECHANICS"
+workTicks = 12
+inputItemCodes = ["TABLE", "MECHANISM"]
+inputCounts = [1, 1]
+outputItemCodes = ["TRACTION_BENCH"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_SPLINT"
+name = "Construct Wooden Splint"
+workshopCode = "CARPENTER"
+labor = "CARPENTRY"
+workTicks = 8
+inputItemCodes = ["LOG"]
+inputCounts = [1]
+outputItemCodes = ["SPLINT"]
+outputCounts = [2]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_CAGE"
+name = "Construct Wooden Cage"
+workshopCode = "CARPENTER"
+labor = "CARPENTRY"
+workTicks = 10
+inputItemCodes = ["LOG"]
+inputCounts = [1]
+outputItemCodes = ["CAGE"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_CHEST"
+name = "Construct Wooden Chest"
+workshopCode = "CARPENTER"
+labor = "CARPENTRY"
+workTicks = 10
+inputItemCodes = ["LOG"]
+inputCounts = [1]
+outputItemCodes = ["CHEST"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0

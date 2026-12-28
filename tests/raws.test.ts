@@ -58,11 +58,14 @@ describe("@adit/raws TOML loader and immutable registry", () => {
   test("resolves functional rock classes, tools, stackables, Phase 2 workshops, reactions, and creatures", () => {
     const raws = createStarterRawRegistry();
     expect(raws.materialsById[MAT_AIR]).toBeUndefined();
-    expect(NUM_LABORS).toBe(9);
-    expect(ALL_LABOR_TAGS.length).toBe(9);
+    expect(NUM_LABORS).toBe(12);
+    expect(ALL_LABOR_TAGS.length).toBe(12);
 
     const limestone = getMaterialDef(raws, requireMaterialId(raws, "LIMESTONE"));
     const obsidian = getMaterialDef(raws, requireMaterialId(raws, "OBSIDIAN"));
+    const steel = getMaterialDef(raws, requireMaterialId(raws, "STEEL"));
+    const sand = getMaterialDef(raws, requireMaterialId(raws, "SILICA_SAND"));
+    const soap = getMaterialDef(raws, requireMaterialId(raws, "SOAP"));
     const loam = getMaterialDef(raws, requireMaterialId(raws, "LOAM"));
     const plumpHelmet = getMaterialDef(raws, requireMaterialId(raws, "PLUMP_HELMET"));
     const wine = getMaterialDef(raws, requireMaterialId(raws, "DWARVEN_WINE"));
@@ -75,6 +78,10 @@ describe("@adit/raws TOML loader and immutable registry", () => {
     expect(limestone.materialClass).toBe("FLUX");
     expect(limestone.mineDropItemTypeId).toBe(boulderId);
     expect(obsidian.materialClass).toBe("OBSIDIAN");
+    expect(steel.materialClass).toBe("METAL");
+    expect(steel.hardness).toBe(10);
+    expect(sand.materialClass).toBe("SAND");
+    expect(soap.materialClass).toBe("CHEMICAL");
     expect(loam.mineDropItemTypeId).toBe(NO_ITEM_TYPE);
     expect(plumpHelmet.materialClass).toBe("PLANT");
     expect(wine.materialClass).toBe("DRINK");
@@ -101,6 +108,17 @@ describe("@adit/raws TOML loader and immutable registry", () => {
     expect(brew.workshopTypeId).toBe(stillId);
     expect(brew.outputCounts).toEqual([5, 1]);
     expect(brew.outputMaterialCodes).toEqual(["DWARVEN_WINE", "PLUMP_HELMET"]);
+    expect(brew.inputMaterialFilters).toEqual(["ANY"]);
+
+    const makeSteel = getReactionDef(raws, requireReactionId(raws, "MAKE_STEEL"));
+    expect(makeSteel.inputMaterialFilters).toEqual(["PIG_IRON", "IRON_ORE", "FLUX", "ANY"]);
+    expect(makeSteel.outputMaterialCodes).toEqual(["STEEL"]);
+
+    const makeSoap = getReactionDef(raws, requireReactionId(raws, "MAKE_SOAP"));
+    expect(makeSoap.outputMaterialCodes).toEqual(["SOAP"]);
+
+    const makeClearGlass = getReactionDef(raws, requireReactionId(raws, "MAKE_CLEAR_GLASS_WINDOW"));
+    expect(makeClearGlass.outputMaterialCodes).toEqual(["CLEAR_GLASS"]);
 
     const carpReactions = getReactionsForWorkshop(raws, requireWorkshopTypeId(raws, "CARPENTER"));
     expect(carpReactions.length).toBeGreaterThanOrEqual(4);

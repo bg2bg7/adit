@@ -107,7 +107,7 @@ export const SNAPSHOT_MAX_ZWATCHES = 2;
 export const CELL_STRIDE_U32 = 8;
 // Field offsets per cell (Uint32Array):
 // 0: shape | (materialId << 8) | (depthOffset << 24)
-// 1: tileFlags | (liquidDepth << 8) | (spatter << 16) | (designation << 24)
+// 1: tileFlags | ((liquidDepth & 0xf) << 8) | ((liquidKind & 0xf) << 12) | (spatter << 16) | (designation << 24)
 // 2: cliffMask | (stockpileId << 8) | (zoneRole << 24)
 // 3: buildingId | (workshopTypeId << 16) | (buildingStatus << 28)
 // 4: topItemTypeId | (topItemMatId << 16)
@@ -135,6 +135,7 @@ export interface SnapshotCellView {
   readonly visibleZ: number;
   readonly tileFlags: number;
   readonly liquidDepth: number;
+  readonly liquidKind: number;
   readonly spatterFlag: number;
   readonly designationFlag: number;
   readonly cliffMask: number;
@@ -202,6 +203,7 @@ export interface SnapshotMetadata {
     readonly width: number;
     readonly height: number;
     readonly userSuspended: boolean;
+    readonly activeState: number;
     readonly queueLength: number;
   }[];
   readonly workOrders: readonly {
@@ -336,6 +338,7 @@ export function publishSnapshot(
       const matId = view.getTileMaterial(wx, wy, visibleZ);
       const tileFlags = view.getTileFlags(wx, wy, visibleZ);
       const liquid = view.getTileLiquid(wx, wy, visibleZ);
+      const liquidKind = view.getTileLiquidKind(wx, wy, visibleZ);
       const spatter = view.getTileSpatter(wx, wy, visibleZ);
       const desig = view.getTileDesignation(wx, wy, visibleZ);
       const cliffMask = computeCliffMask(view, wx, wy, visibleZ);
@@ -362,7 +365,7 @@ export function publishSnapshot(
       cells[base + 0] = (shape & 0xff) | ((matId & 0xffff) << 8) | ((depthOffset & 0xff) << 24);
       cells[base + 1] =
         (tileFlags & 0xff) |
-        ((liquid & 0xff) << 8) |
+        (((liquid & 0x0f) | ((liquidKind & 0x0f) << 4)) << 8) |
         ((spatter & 0xff) << 16) |
         ((desig & 0xff) << 24);
       cells[base + 2] = (cliffMask & 0xff) | ((spId & 0xffff) << 8) | ((zoneRole & 0xff) << 24);
@@ -400,9 +403,13 @@ export function publishSnapshot(
         if (wx < 0 || wx >= view.width || wy < 0 || wy >= view.height) continue;
         const shape = view.getTileShape(wx, wy, wz);
         const liquid = view.getTileLiquid(wx, wy, wz);
+        const liquidKind = view.getTileLiquidKind(wx, wy, wz);
         const bId = view.getTileBuildingId(wx, wy, wz);
         const u = unitByCoord.get(wx + wy * view.width + wz * view.width * view.height);
-        zWatchU32[idx] = (shape & 0xff) | ((liquid & 0xff) << 8) | ((bId > 0 ? 1 : 0) << 16);
+        zWatchU32[idx] =
+          (shape & 0xff) |
+          (((liquid & 0x0f) | ((liquidKind & 0x0f) << 4)) << 8) |
+          ((bId > 0 ? 1 : 0) << 16);
         zWatchU32[idx + 1] = u !== undefined ? (u.id & 0xffff) | ((u.faction & 0xff) << 16) : 0;
       }
     }
@@ -449,6 +456,7 @@ export function publishSnapshot(
       width: b.width,
       height: b.height,
       userSuspended: b.userSuspended,
+      activeState: b.activeState,
       queueLength: b.queueLength,
     })),
     workOrders: workOrders.slice(0, 32).map((w) => ({
@@ -533,7 +541,8 @@ export function decodeSnapshotCell(
     materialId: (w0 >>> 8) & 0xffff,
     depthOffset: (w0 >>> 24) & 0xff,
     tileFlags: w1 & 0xff,
-    liquidDepth: (w1 >>> 8) & 0xff,
+    liquidDepth: (w1 >>> 8) & 0x0f,
+    liquidKind: (w1 >>> 12) & 0x0f,
     spatterFlag: (w1 >>> 16) & 0xff,
     designationFlag: (w1 >>> 24) & 0xff,
     cliffMask: w2 & 0xff,

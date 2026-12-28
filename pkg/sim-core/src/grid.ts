@@ -34,7 +34,23 @@ export const TileFlag = {
   SMOOTHED: 1 << 2,
   OUTSIDE: 1 << 3,
   HAS_RAMP_BELOW: 1 << 4,
+  BARRIER_BLOCKS_MOVE: 1 << 5,
+  BARRIER_BLOCKS_FLUID: 1 << 6,
+  BRIDGE_FLOOR: 1 << 7,
 } as const;
+
+export const LiquidKind = {
+  NONE: 0,
+  WATER: 1,
+  MAGMA: 2,
+} as const;
+export type LiquidKind = (typeof LiquidKind)[keyof typeof LiquidKind];
+
+export const TEMP_FREEZE = 900;
+export const TEMP_AMBIENT = 1000;
+export const TEMP_IGNITE = 1600;
+export const TEMP_FIRE = 1800;
+export const TEMP_MAGMA = 2500;
 
 export const SpatterFlag = {
   NONE: 0,
@@ -48,6 +64,8 @@ export const CHUNK_COLUMN_SPECS = [
   { name: "materialId", dtype: "u16" },
   { name: "tileShape", dtype: "u8" },
   { name: "liquidDepth", dtype: "u8" },
+  { name: "liquidKind", dtype: "u8" },
+  { name: "temperature", dtype: "u16" },
   { name: "designationFlags", dtype: "u8" },
   { name: "tileFlags", dtype: "u8" },
   { name: "spatterFlag", dtype: "u8" },
@@ -85,7 +103,9 @@ export function createVoxelGrid(width: number, height: number, depth: number): V
   const totalChunks = chunksX * chunksY * chunksZ;
   const chunks: ChunkColumns[] = [];
   for (let i = 0; i < totalChunks; i++) {
-    chunks.push(allocateColumnsFromSpecs(CHUNK_COLUMN_SPECS, CHUNK_VOLUME));
+    const chunk = allocateColumnsFromSpecs(CHUNK_COLUMN_SPECS, CHUNK_VOLUME);
+    chunk.temperature.fill(TEMP_AMBIENT);
+    chunks.push(chunk);
   }
   return {
     width,
@@ -243,21 +263,54 @@ export function setTileSpatter(
   chunk.spatterFlag[offset] = spatter;
 }
 
+export function getTileLiquidKind(grid: VoxelGrid, x: number, y: number, z: number): LiquidKind {
+  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
+  return getU8(chunk.liquidKind, offset) as LiquidKind;
+}
+
+export function getTileLiquidKindAt(grid: VoxelGrid, idx: TileIndex): LiquidKind {
+  const { chunk, offset } = resolveByIndex(grid, idx);
+  return getU8(chunk.liquidKind, offset) as LiquidKind;
+}
+
+export function getTileTemperature(grid: VoxelGrid, x: number, y: number, z: number): number {
+  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
+  return getU16(chunk.temperature, offset);
+}
+
+export function getTileTemperatureAt(grid: VoxelGrid, idx: TileIndex): number {
+  const { chunk, offset } = resolveByIndex(grid, idx);
+  return getU16(chunk.temperature, offset);
+}
+
+export function setTileTemperatureAt(grid: VoxelGrid, idx: TileIndex, temp: number): void {
+  const { chunk, offset } = resolveByIndex(grid, idx);
+  chunk.temperature[offset] = Math.max(0, Math.min(65535, temp | 0));
+}
+
 export function setTileLiquid(
   grid: VoxelGrid,
   x: number,
   y: number,
   z: number,
   depth: number,
+  kind: LiquidKind = LiquidKind.WATER,
 ): void {
   const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
   const shape = getU8(chunk.tileShape, offset) as TileShape;
-  if (shape === TileShape.SOLID_WALL) {
+  const flags = getU8(chunk.tileFlags, offset);
+  const clamped = Math.max(0, Math.min(7, depth | 0));
+  if (
+    shape === TileShape.SOLID_WALL ||
+    (flags & TileFlag.BARRIER_BLOCKS_FLUID) !== 0 ||
+    clamped === 0
+  ) {
     chunk.liquidDepth[offset] = 0;
+    chunk.liquidKind[offset] = LiquidKind.NONE;
     return;
   }
-  const clamped = Math.max(0, Math.min(7, depth | 0));
   chunk.liquidDepth[offset] = clamped;
+  chunk.liquidKind[offset] = kind === LiquidKind.NONE ? LiquidKind.WATER : kind;
 }
 
 export function getTileLiquidAt(grid: VoxelGrid, idx: TileIndex): number {
@@ -277,11 +330,25 @@ export function isWalkableShape(shape: TileShape): boolean {
 
 export function isTileWalkable(grid: VoxelGrid, x: number, y: number, z: number): boolean {
   if (!inBounds(grid, x, y, z)) return false;
-  return isWalkableShape(getTileShape(grid, x, y, z));
+  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
+  const flags = getU8(chunk.tileFlags, offset);
+  if ((flags & TileFlag.BARRIER_BLOCKS_MOVE) !== 0) return false;
+  const shape = getU8(chunk.tileShape, offset) as TileShape;
+  return (
+    isWalkableShape(shape) ||
+    (shape === TileShape.OPEN_SPACE && (flags & TileFlag.BRIDGE_FLOOR) !== 0)
+  );
 }
 
 export function isTileWalkableAt(grid: VoxelGrid, idx: TileIndex): boolean {
-  return isWalkableShape(getTileShapeAt(grid, idx));
+  const { chunk, offset } = resolveByIndex(grid, idx);
+  const flags = getU8(chunk.tileFlags, offset);
+  if ((flags & TileFlag.BARRIER_BLOCKS_MOVE) !== 0) return false;
+  const shape = getU8(chunk.tileShape, offset) as TileShape;
+  return (
+    isWalkableShape(shape) ||
+    (shape === TileShape.OPEN_SPACE && (flags & TileFlag.BRIDGE_FLOOR) !== 0)
+  );
 }
 
 export function setTileGeometry(
@@ -306,7 +373,8 @@ export function setTileGeometry(
   if (shape === TileShape.SOLID_WALL) {
     flags |= TileFlag.BLOCKS_SIGHT;
     chunk.liquidDepth[offset] = 0;
-  } else {
+    chunk.liquidKind[offset] = LiquidKind.NONE;
+  } else if ((flags & TileFlag.BARRIER_BLOCKS_FLUID) === 0) {
     flags &= ~TileFlag.BLOCKS_SIGHT;
   }
   if (naturalFlag === true) {

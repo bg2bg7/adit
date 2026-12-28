@@ -27,7 +27,11 @@ export type MaterialClass =
   | "METAL"
   | "PLANT"
   | "DRINK"
-  | "FOOD";
+  | "FOOD"
+  | "SAND"
+  | "GLASS"
+  | "CHEMICAL"
+  | "CLOTH";
 
 export type LaborTag =
   | "MINING"
@@ -38,7 +42,10 @@ export type LaborTag =
   | "FARMING"
   | "COOKING"
   | "CONSTRUCTION"
-  | "COMBAT";
+  | "COMBAT"
+  | "MECHANICS"
+  | "MEDICAL"
+  | "METALCRAFT";
 
 export const LABOR_BIT_MINING = 1 << 0;
 export const LABOR_BIT_HAULING = 1 << 1;
@@ -49,6 +56,9 @@ export const LABOR_BIT_FARMING = 1 << 5;
 export const LABOR_BIT_COOKING = 1 << 6;
 export const LABOR_BIT_CONSTRUCTION = 1 << 7;
 export const LABOR_BIT_COMBAT = 1 << 8;
+export const LABOR_BIT_MECHANICS = 1 << 9;
+export const LABOR_BIT_MEDICAL = 1 << 10;
+export const LABOR_BIT_METALCRAFT = 1 << 11;
 
 export const ALL_LABOR_TAGS: readonly LaborTag[] = Object.freeze([
   "MINING",
@@ -60,6 +70,9 @@ export const ALL_LABOR_TAGS: readonly LaborTag[] = Object.freeze([
   "COOKING",
   "CONSTRUCTION",
   "COMBAT",
+  "MECHANICS",
+  "MEDICAL",
+  "METALCRAFT",
 ]);
 
 export const NUM_LABORS = ALL_LABOR_TAGS.length;
@@ -74,6 +87,9 @@ export const LABOR_BIT_BY_TAG: Readonly<Record<LaborTag, number>> = Object.freez
   COOKING: LABOR_BIT_COOKING,
   CONSTRUCTION: LABOR_BIT_CONSTRUCTION,
   COMBAT: LABOR_BIT_COMBAT,
+  MECHANICS: LABOR_BIT_MECHANICS,
+  MEDICAL: LABOR_BIT_MEDICAL,
+  METALCRAFT: LABOR_BIT_METALCRAFT,
 });
 
 export const LABOR_INDEX_BY_TAG: Readonly<Record<LaborTag, number>> = Object.freeze({
@@ -86,9 +102,13 @@ export const LABOR_INDEX_BY_TAG: Readonly<Record<LaborTag, number>> = Object.fre
   COOKING: 6,
   CONSTRUCTION: 7,
   COMBAT: 8,
+  MECHANICS: 9,
+  MEDICAL: 10,
+  METALCRAFT: 11,
 });
 
-export type WorkshopKind = "WORKSHOP" | "FARM_PLOT" | "FURNITURE";
+export type WorkshopKind =
+  "WORKSHOP" | "FARM_PLOT" | "FURNITURE" | "TRIGGER" | "BARRIER" | "TRAP" | "PUMP";
 
 const VALID_MATERIAL_CLASSES: ReadonlySet<string> = new Set<MaterialClass>([
   "FLUX",
@@ -104,6 +124,10 @@ const VALID_MATERIAL_CLASSES: ReadonlySet<string> = new Set<MaterialClass>([
   "PLANT",
   "DRINK",
   "FOOD",
+  "SAND",
+  "GLASS",
+  "CHEMICAL",
+  "CLOTH",
 ]);
 
 const VALID_LABOR_TAGS: ReadonlySet<string> = new Set<LaborTag>(ALL_LABOR_TAGS);
@@ -111,6 +135,10 @@ const VALID_WORKSHOP_KINDS: ReadonlySet<string> = new Set<WorkshopKind>([
   "WORKSHOP",
   "FARM_PLOT",
   "FURNITURE",
+  "TRIGGER",
+  "BARRIER",
+  "TRAP",
+  "PUMP",
 ]);
 
 function isLaborTag(value: string): value is LaborTag {
@@ -181,6 +209,7 @@ export interface ReactionDef {
   readonly workTicks: number;
   readonly inputItemTypeIds: readonly ItemTypeId[];
   readonly inputCounts: readonly number[];
+  readonly inputMaterialFilters: readonly string[];
   readonly outputItemTypeIds: readonly ItemTypeId[];
   readonly outputCounts: readonly number[];
   readonly outputMaterialCodes: readonly string[];
@@ -201,13 +230,22 @@ export interface RawRegistry {
 }
 
 function assertExactKeys(table: TomlTable, allowed: readonly string[], ctx: string): void {
-  const allowedSet = new Set(allowed);
+  assertKeys(table, allowed, [], ctx);
+}
+
+function assertKeys(
+  table: TomlTable,
+  required: readonly string[],
+  optional: readonly string[],
+  ctx: string,
+): void {
+  const allowedSet = new Set([...required, ...optional]);
   for (const key of Object.keys(table)) {
     if (!allowedSet.has(key)) {
       throw new Error(`Unexpected field "${key}" in ${ctx}`);
     }
   }
-  for (const key of allowed) {
+  for (const key of required) {
     if (!(key in table)) {
       throw new Error(`Missing required field "${key}" in ${ctx}`);
     }
@@ -520,7 +558,7 @@ export function compileRawRegistry(sources: RawTomlSources): RawRegistry {
     const table = reactTables[i];
     if (table === undefined) continue;
     const ctx = `reactions.toml [[reaction]] #${i + 1}`;
-    assertExactKeys(
+    assertKeys(
       table,
       [
         "id",
@@ -535,6 +573,7 @@ export function compileRawRegistry(sources: RawTomlSources): RawRegistry {
         "outputMaterialCodes",
         "growTicks",
       ],
+      ["inputMaterialFilters"],
       ctx,
     );
     const code = requireString(table, "id", ctx);
@@ -564,6 +603,23 @@ export function compileRawRegistry(sources: RawTomlSources): RawRegistry {
         throw new Error(`Unknown inputItemCode "${ic}" in ${ctx}`);
       }
       inputItemTypeIds.push(resolved);
+    }
+
+    let inputMaterialFilters: readonly string[];
+    if ("inputMaterialFilters" in table) {
+      inputMaterialFilters = requireStringArray(table, "inputMaterialFilters", ctx);
+      if (inputMaterialFilters.length !== inputItemCodes.length) {
+        throw new Error(
+          `Reaction "${code}" inputMaterialFilters and inputItemCodes length mismatch`,
+        );
+      }
+      for (const mf of inputMaterialFilters) {
+        if (mf !== "ANY" && !isMaterialClass(mf) && !(mf in materialIdByCode)) {
+          throw new Error(`Unknown inputMaterialFilter "${mf}" in ${ctx}`);
+        }
+      }
+    } else {
+      inputMaterialFilters = Object.freeze(inputItemCodes.map(() => "ANY"));
     }
 
     const outputItemCodes = requireStringArray(table, "outputItemCodes", ctx);
@@ -603,6 +659,7 @@ export function compileRawRegistry(sources: RawTomlSources): RawRegistry {
       workTicks,
       inputItemTypeIds: Object.freeze(inputItemTypeIds),
       inputCounts,
+      inputMaterialFilters,
       outputItemTypeIds: Object.freeze(outputItemTypeIds),
       outputCounts,
       outputMaterialCodes,

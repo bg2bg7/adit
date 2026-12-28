@@ -11,7 +11,14 @@ import {
   type WorkOrderId,
   type WorkshopTypeId,
 } from "@adit/raws";
-import { coordsToIndex, inBounds, isTileWalkable, type VoxelGrid } from "../grid";
+import {
+  coordsToIndex,
+  getTileShape,
+  inBounds,
+  isTileWalkable,
+  TileShape,
+  type VoxelGrid,
+} from "../grid";
 import { getU8, getU16 } from "../soa/access";
 import {
   allocateColumnsFromSpecs,
@@ -29,6 +36,14 @@ export const BuildingStatus = {
 } as const;
 export type BuildingStatus = (typeof BuildingStatus)[keyof typeof BuildingStatus];
 
+export const PlateMode = {
+  NONE: 0,
+  UNIT_WEIGHT: 1,
+  FLUID_DEPTH: 2,
+  BOTH: 3,
+} as const;
+export type PlateMode = (typeof PlateMode)[keyof typeof PlateMode];
+
 export const BUILDING_COLUMN_SPECS = [
   { name: "alive", dtype: "u8" },
   { name: "workshopTypeId", dtype: "u16" },
@@ -45,6 +60,17 @@ export const BUILDING_COLUMN_SPECS = [
   { name: "cropTicksRemaining", dtype: "i32" },
   { name: "cropReady", dtype: "u8" },
   { name: "ownerUnitId", dtype: "u32" },
+  { name: "activeState", dtype: "u8" },
+  { name: "direction", dtype: "u8" },
+  { name: "pullRequested", dtype: "u8" },
+  { name: "plateMode", dtype: "u8" },
+  { name: "plateMinWeight", dtype: "u16" },
+  { name: "plateMinFluid", dtype: "u8" },
+  { name: "plateMaxFluid", dtype: "u8" },
+  { name: "plateHostileOnly", dtype: "u8" },
+  { name: "plateTriggered", dtype: "u8" },
+  { name: "trapArmed", dtype: "u8" },
+  { name: "cagedUnitId", dtype: "u32" },
 ] as const satisfies readonly ColumnSpec[];
 
 export interface WorkshopReactionTask {
@@ -106,18 +132,41 @@ export function canPlaceBuildingFootprint(
   originZ: number,
   width: number,
   height: number,
+  allowOpenSpace = false,
 ): boolean {
+  let touchesWalkable = false;
   for (let dy = 0; dy < height; dy++) {
     for (let dx = 0; dx < width; dx++) {
       const x = originX + dx;
       const y = originY + dy;
       if (!inBounds(grid, x, y, originZ)) return false;
-      if (!isTileWalkable(grid, x, y, originZ)) return false;
+      const walkable = isTileWalkable(grid, x, y, originZ);
+      if (walkable) {
+        touchesWalkable = true;
+      } else if (!(allowOpenSpace && getTileShape(grid, x, y, originZ) === TileShape.OPEN_SPACE)) {
+        return false;
+      }
       const tileIdx = coordsToIndex(grid, x, y, originZ);
       if (store.buildingByTile.has(tileIdx)) return false;
     }
   }
-  return true;
+  if (!allowOpenSpace) return true;
+  if (touchesWalkable) return true;
+  for (let dy = 0; dy < height; dy++) {
+    for (let dx = 0; dx < width; dx++) {
+      const x = originX + dx;
+      const y = originY + dy;
+      if (
+        isTileWalkable(grid, x - 1, y, originZ) ||
+        isTileWalkable(grid, x + 1, y, originZ) ||
+        isTileWalkable(grid, x, y - 1, originZ) ||
+        isTileWalkable(grid, x, y + 1, originZ)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function createBuildingRecord(
@@ -131,8 +180,21 @@ export function createBuildingRecord(
   height: number,
   buildTicks: number,
   requiresSmoothedFloor: boolean,
+  allowOpenSpace = false,
+  direction = 0,
 ): BuildingId | null {
-  if (!canPlaceBuildingFootprint(store, grid, originX, originY, originZ, width, height)) {
+  if (
+    !canPlaceBuildingFootprint(
+      store,
+      grid,
+      originX,
+      originY,
+      originZ,
+      width,
+      height,
+      allowOpenSpace,
+    )
+  ) {
     return null;
   }
   const id = asBuildingId(store.nextId++);
@@ -153,6 +215,17 @@ export function createBuildingRecord(
   c.cropTicksRemaining[id] = 0;
   c.cropReady[id] = 0;
   c.ownerUnitId[id] = NO_UNIT;
+  c.activeState[id] = 0;
+  c.direction[id] = direction & 3;
+  c.pullRequested[id] = 0;
+  c.plateMode[id] = PlateMode.NONE;
+  c.plateMinWeight[id] = 0;
+  c.plateMinFluid[id] = 1;
+  c.plateMaxFluid[id] = 7;
+  c.plateHostileOnly[id] = 0;
+  c.plateTriggered[id] = 0;
+  c.trapArmed[id] = 1;
+  c.cagedUnitId[id] = NO_UNIT;
 
   for (let dy = 0; dy < height; dy++) {
     for (let dx = 0; dx < width; dx++) {
@@ -185,6 +258,8 @@ export function removeBuildingRecord(
   store.reactionQueues.delete(buildingId);
   c.alive[buildingId] = 0;
   c.status[buildingId] = BuildingStatus.NONE;
+  c.ownerUnitId[buildingId] = NO_UNIT;
+  c.cagedUnitId[buildingId] = NO_UNIT;
 }
 
 export function getBuildingCenterTile(
@@ -199,6 +274,50 @@ export function getBuildingCenterTile(
   const w = getU8(c.width, buildingId);
   const h = getU8(c.height, buildingId);
   return coordsToIndex(grid, ox + (w >> 1), oy + (h >> 1), oz);
+}
+
+export function getBuildingWorkAnchorTile(
+  store: BuildingStore,
+  grid: VoxelGrid,
+  buildingId: BuildingId,
+): TileIndex | null {
+  const center = getBuildingCenterTile(store, grid, buildingId);
+  const c = store.columns;
+  const ox = getU16(c.originX, buildingId);
+  const oy = getU16(c.originY, buildingId);
+  const oz = getU16(c.originZ, buildingId);
+  const w = getU8(c.width, buildingId);
+  const h = getU8(c.height, buildingId);
+  const cx = ox + (w >> 1);
+  const cy = oy + (h >> 1);
+  if (isTileWalkable(grid, cx, cy, oz)) return center;
+  // Nearest walkable tile inside footprint.
+  for (let dy = 0; dy < h; dy++) {
+    for (let dx = 0; dx < w; dx++) {
+      if (isTileWalkable(grid, ox + dx, oy + dy, oz)) {
+        return coordsToIndex(grid, ox + dx, oy + dy, oz);
+      }
+    }
+  }
+  // Nearest 4-adjacent walkable bank tile on originZ.
+  const dirs = [
+    [-1, 0],
+    [1, 0],
+    [0, -1],
+    [0, 1],
+  ] as const;
+  for (let dy = 0; dy < h; dy++) {
+    for (let dx = 0; dx < w; dx++) {
+      for (const [mx, my] of dirs) {
+        const nx = ox + dx + mx;
+        const ny = oy + dy + my;
+        if (inBounds(grid, nx, ny, oz) && isTileWalkable(grid, nx, ny, oz)) {
+          return coordsToIndex(grid, nx, ny, oz);
+        }
+      }
+    }
+  }
+  return null;
 }
 
 export function enqueueBuildingReaction(
