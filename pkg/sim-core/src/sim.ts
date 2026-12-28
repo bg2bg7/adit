@@ -89,14 +89,19 @@ import {
   type FluidCallbacks,
   type FluidEndpoint,
   setWorldLiquid,
+  stepAquifers,
   stepFluids,
   stepTemperatures,
+  wakeAdjacentAquifers,
   wakeFluidAt,
+  wakeTempAround,
 } from "./fluids";
 import {
+  AquiferKind,
   coordsToIndex,
   createVoxelGrid,
   DesignationFlag,
+  getTileAquiferAt,
   getTileDesignationAt,
   getTileFlagsAt,
   getTileLiquid,
@@ -107,19 +112,27 @@ import {
   getTileShape,
   getTileShapeAt,
   getTileSpatterAt,
+  getTileStratumLayerAt,
   inBounds,
   indexToX,
   indexToY,
   indexToZ,
+  isTileRevealedAt,
   isTileWalkable,
   isTileWalkableAt,
   LiquidKind,
   SpatterFlag,
+  StratumLayer,
+  setTileAquiferAt,
   setTileDesignationAt,
   setTileFlagsAt,
+  setTileFortOwnedAt,
   setTileGeometry,
   setTileLiquid,
+  setTilePrioritySealAt,
+  setTileRevealedAt,
   TileFlag,
+  TileMetaFlag,
   TileShape,
   type VoxelGrid,
 } from "./grid";
@@ -277,6 +290,7 @@ import {
 } from "./tables/reservation";
 import {
   createTacticalState,
+  deploySquadForBreach,
   findNearestSafeTileForUnit,
   findSiegeForUnit,
   registerLostScoutContact,
@@ -285,6 +299,7 @@ import {
   type SiegePhase,
   stepSiegeControllers,
   stepSquadBrains,
+  stepTacticalBreaches,
   stepTacticalRelations,
   type TacticalCallbacks,
   type TacticalState,
@@ -293,9 +308,10 @@ import {
   tryAssignRelationJob,
   unitHasRangedWeapon,
   unitHasReachWeapon,
+  yieldBreachGuardForMason,
 } from "./tactics";
 
-export const SIM_SCHEMA_VERSION = 5;
+export const SIM_SCHEMA_VERSION = 6;
 export const HAUL_BATCH_SIZE = 10;
 export const WORK_ORDER_EVAL_INTERVAL = 20;
 export const THIRST_THRESHOLD = 400;
@@ -351,6 +367,7 @@ export const JobKind = {
   SUPPLY_FEED: 29,
   SAPPER_BREACH: 30,
   RETREAT_EDGE: 31,
+  CONSTRUCT_TERRAIN: 32,
 } as const;
 export type JobKind = (typeof JobKind)[keyof typeof JobKind];
 
@@ -476,6 +493,19 @@ export interface JobStore {
   readonly extraInputs: Map<JobId, ItemId[]>;
 }
 
+export type TerrainConstructKind = "WALL" | "FLOOR" | "STAIR_UP" | "STAIR_DOWN" | "STAIR_UP_DOWN";
+
+export interface ConstructionPlan {
+  readonly kind: TerrainConstructKind;
+  readonly prioritySeal: boolean;
+}
+
+export interface TickDiagnostics {
+  hellAiTicks: number;
+  hellFluidTicks: number;
+  hellTempTicks: number;
+}
+
 export interface WorldState {
   readonly schemaVersion: number;
   tick: number;
@@ -502,12 +532,17 @@ export interface WorldState {
   fortressRenown: number;
   readonly activeFluidChunks: Set<number>;
   readonly activeTempTiles: Set<TileIndex>;
+  readonly activeAquiferTiles: Set<TileIndex>;
   readonly fluidEndpoints: Map<TileIndex, FluidEndpoint>;
   surfaceFreezeActive: boolean;
   /** Deterministic sorted set of designated tile indices awaiting or undergoing mining/smoothing. */
   readonly designatedTiles: Set<TileIndex>;
+  /** Pending terrain construction designations (`WALL`, `FLOOR`, stairs). */
+  readonly constructions: Map<TileIndex, ConstructionPlan>;
   /** Transient reusable A* scratch buffer (not serialized or hashed). */
   readonly pathScratch: PathScratch;
+  /** Non-hashed, non-serialized observational counters reset at the start of every stepWorld(). */
+  tickDiagnostics?: TickDiagnostics | undefined;
   /** Convenience cached raw IDs. */
   readonly pickItemTypeId: ItemTypeId;
   readonly dwarfCreatureTypeId: CreatureTypeId;
@@ -569,9 +604,11 @@ export type ReadonlyWorldState = {
   readonly fortressRenown: number;
   readonly activeFluidChunks: ReadonlySet<number>;
   readonly activeTempTiles: ReadonlySet<TileIndex>;
+  readonly activeAquiferTiles: ReadonlySet<TileIndex>;
   readonly fluidEndpoints: ReadonlyMap<TileIndex, FluidEndpoint>;
   readonly surfaceFreezeActive: boolean;
   readonly designatedTiles: ReadonlySet<TileIndex>;
+  readonly constructions: ReadonlyMap<TileIndex, ConstructionPlan>;
 };
 
 export type DebugEntityKind =
@@ -650,6 +687,31 @@ export type SimCommand =
       readonly x1: number;
       readonly y1: number;
       readonly z1: number;
+    }
+  | {
+      readonly kind: "DesignateConstruct";
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly constructKind: TerrainConstructKind;
+      readonly prioritySeal?: boolean;
+    }
+  | {
+      readonly kind: "DesignateConstructBox";
+      readonly x0: number;
+      readonly y0: number;
+      readonly z0: number;
+      readonly x1: number;
+      readonly y1: number;
+      readonly z1: number;
+      readonly constructKind: TerrainConstructKind;
+      readonly prioritySeal?: boolean;
+    }
+  | {
+      readonly kind: "CancelConstruct";
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
     }
   | {
       readonly kind: "SpawnDebugEntity";
@@ -1016,6 +1078,10 @@ export type SimCommand =
       readonly grainPlants: number;
       readonly roughGems: number;
       readonly craftGoods: number;
+    }
+  | {
+      readonly kind: "SetCautiousExcavation";
+      readonly enabled: boolean;
     };
 
 export type SimEvent =
@@ -1036,6 +1102,17 @@ export type SimEvent =
       readonly x: number;
       readonly y: number;
       readonly z: number;
+    }
+  | {
+      readonly kind: "TerrainConstructed";
+      readonly tick: number;
+      readonly tileIndex: TileIndex;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly constructKind: TerrainConstructKind;
+      readonly materialId: MaterialId;
+      readonly prioritySeal: boolean;
     }
   | {
       readonly kind: "JobCompleted";
@@ -1250,6 +1327,21 @@ export type SimEvent =
       readonly y: number;
       readonly z: number;
       readonly tool: "DIG" | "RAM";
+    }
+  | {
+      readonly kind: "CavernBreached";
+      readonly tick: number;
+      readonly tile: TileIndex;
+      readonly layer: StratumLayer;
+      readonly exposedTiles: number;
+      readonly hostilesSpotted: number;
+    }
+  | {
+      readonly kind: "BreachSealed";
+      readonly tick: number;
+      readonly breachId: number;
+      readonly tile: TileIndex;
+      readonly layer: StratumLayer;
     };
 
 export function createWorld(options: {
@@ -1284,6 +1376,9 @@ export function createWorld(options: {
         );
       }
     }
+  }
+  for (const chunk of grid.chunks) {
+    chunk.tileMeta.fill(TileMetaFlag.REVEALED);
   }
   rebuildAllRegions(grid, regions);
 
@@ -1331,10 +1426,13 @@ export function createWorld(options: {
     fortressRenown: 0,
     activeFluidChunks: new Set<number>(),
     activeTempTiles: new Set<TileIndex>(),
+    activeAquiferTiles: new Set<TileIndex>(),
     fluidEndpoints: new Map<TileIndex, FluidEndpoint>(),
     surfaceFreezeActive: false,
     designatedTiles: new Set<TileIndex>(),
+    constructions: new Map<TileIndex, ConstructionPlan>(),
     pathScratch: createPathScratch(grid.tileCount),
+    tickDiagnostics: { hellAiTicks: 0, hellFluidTicks: 0, hellTempTicks: 0 },
     pickItemTypeId: requireItemTypeId(raws, "PICK"),
     dwarfCreatureTypeId: requireCreatureTypeId(raws, "DWARF"),
     raiderCreatureTypeId: requireCreatureTypeId(raws, "GOBLIN_RAIDER"),
@@ -1733,13 +1831,83 @@ function canDesignateTile(
     case DesignationFlag.RAMP:
       return shape === TileShape.SOLID_WALL || shape === TileShape.FLOOR;
     case DesignationFlag.SMOOTH: {
-      if (shape !== TileShape.FLOOR) return false;
+      if (shape !== TileShape.FLOOR && shape !== TileShape.SOLID_WALL) return false;
       const flags = getTileFlagsAt(world.grid, coordsToIndex(world.grid, x, y, z));
       return (flags & TileFlag.SMOOTHED) === 0;
     }
     default:
       return assertNever(designation);
   }
+}
+
+function constructKindToShape(kind: TerrainConstructKind): TileShape {
+  switch (kind) {
+    case "WALL":
+      return TileShape.SOLID_WALL;
+    case "FLOOR":
+      return TileShape.FLOOR;
+    case "STAIR_UP":
+      return TileShape.STAIR_UP;
+    case "STAIR_DOWN":
+      return TileShape.STAIR_DOWN;
+    case "STAIR_UP_DOWN":
+      return TileShape.STAIR_UP_DOWN;
+    default:
+      return assertNever(kind);
+  }
+}
+
+function canConstructTerrainAt(
+  world: WorldState,
+  x: number,
+  y: number,
+  z: number,
+  kind: TerrainConstructKind,
+): boolean {
+  if (!inBounds(world.grid, x, y, z)) return false;
+  const tileIdx = coordsToIndex(world.grid, x, y, z);
+  const bId = getBuildingAtTile(world.buildings, tileIdx);
+  if (bId !== NO_BUILDING && isBuildingAlive(world.buildings, bId)) return false;
+  const shape = getTileShape(world.grid, x, y, z);
+  switch (kind) {
+    case "WALL":
+      return shape !== TileShape.SOLID_WALL;
+    case "FLOOR":
+      return shape !== TileShape.SOLID_WALL && shape !== TileShape.FLOOR;
+    case "STAIR_UP":
+      return shape !== TileShape.SOLID_WALL && shape !== TileShape.STAIR_UP;
+    case "STAIR_DOWN":
+      return shape !== TileShape.SOLID_WALL && shape !== TileShape.STAIR_DOWN;
+    case "STAIR_UP_DOWN":
+      return shape !== TileShape.SOLID_WALL && shape !== TileShape.STAIR_UP_DOWN;
+    default:
+      return assertNever(kind);
+  }
+}
+
+function applyConstructionDesignation(
+  world: WorldState,
+  x: number,
+  y: number,
+  z: number,
+  kind: TerrainConstructKind,
+  prioritySeal: boolean,
+  events: SimEvent[],
+): void {
+  if (!canConstructTerrainAt(world, x, y, z, kind)) return;
+  const tileIdx = coordsToIndex(world.grid, x, y, z);
+  const existing = world.constructions.get(tileIdx);
+  if (existing !== undefined) {
+    if (existing.kind === kind && existing.prioritySeal === prioritySeal) return;
+    if (existing.kind !== kind) {
+      const rj = getReservingJob(world.reservations, ResourceKind.TILE, tileIdx);
+      if (rj !== NO_JOB && getU8(world.jobs.columns.kind, rj) === JobKind.CONSTRUCT_TERRAIN) {
+        cancelJob(world, rj, "DESIGNATION_CANCELLED", events);
+      }
+    }
+  }
+  world.constructions.set(tileIdx, { kind, prioritySeal });
+  setTilePrioritySealAt(world.grid, tileIdx, prioritySeal);
 }
 
 function releaseJobAndReindexItems(world: WorldState, jobId: JobId): void {
@@ -2449,6 +2617,51 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
           }
         }
       }
+      break;
+    }
+
+    case "DesignateConstruct": {
+      applyConstructionDesignation(
+        world,
+        cmd.x,
+        cmd.y,
+        cmd.z,
+        cmd.constructKind,
+        cmd.prioritySeal === true,
+        events,
+      );
+      break;
+    }
+
+    case "DesignateConstructBox": {
+      const minX = Math.max(0, Math.min(cmd.x0, cmd.x1));
+      const maxX = Math.min(world.grid.width - 1, Math.max(cmd.x0, cmd.x1));
+      const minY = Math.max(0, Math.min(cmd.y0, cmd.y1));
+      const maxY = Math.min(world.grid.height - 1, Math.max(cmd.y0, cmd.y1));
+      const minZ = Math.max(0, Math.min(cmd.z0, cmd.z1));
+      const maxZ = Math.min(world.grid.depth - 1, Math.max(cmd.z0, cmd.z1));
+      const prioritySeal = cmd.prioritySeal === true;
+
+      for (let z = minZ; z <= maxZ; z++) {
+        for (let y = minY; y <= maxY; y++) {
+          for (let x = minX; x <= maxX; x++) {
+            applyConstructionDesignation(world, x, y, z, cmd.constructKind, prioritySeal, events);
+          }
+        }
+      }
+      break;
+    }
+
+    case "CancelConstruct": {
+      if (!inBounds(world.grid, cmd.x, cmd.y, cmd.z)) break;
+      const tileIdx = coordsToIndex(world.grid, cmd.x, cmd.y, cmd.z);
+      world.constructions.delete(tileIdx);
+      setTilePrioritySealAt(world.grid, tileIdx, false);
+      const jobId = getReservingJob(world.reservations, ResourceKind.TILE, tileIdx);
+      if (jobId !== NO_JOB && getU8(world.jobs.columns.kind, jobId) === JobKind.CONSTRUCT_TERRAIN) {
+        cancelJob(world, jobId, "DESIGNATION_CANCELLED", events);
+      }
+      wakeAdjacentAquifers(world, cmd.x, cmd.y, cmd.z);
       break;
     }
 
@@ -3732,6 +3945,11 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
         expeditionId: cmd.expeditionId,
         targetNodeId: cmd.targetNodeId,
       });
+      break;
+    }
+
+    case "SetCautiousExcavation": {
+      world.tactical.cautiousExcavation = cmd.enabled;
       break;
     }
 
@@ -5512,6 +5730,8 @@ function assignJobs(world: WorldState): void {
   for (let rawId = 1; rawId < world.units.nextId; rawId++) {
     const uId = asUnitId(rawId);
     if (getU8(uc.alive, uId) === 0) continue;
+    const uTile = asTileIndex(getU32(uc.tileIndex, uId));
+    if (!isTileRevealedAt(world.grid, uTile)) continue;
     const faction = getU8(uc.faction, uId);
     if (faction === UnitFaction.LIVESTOCK) continue;
     if (faction === UnitFaction.HOSTILE) {
@@ -5539,6 +5759,13 @@ function assignJobs(world: WorldState): void {
   const tacCb = makeTacticalCallbacks();
   for (const hId of hostiles) {
     if (getU8(uc.status, hId) !== UnitStatus.IDLE) continue;
+    const hTile = asTileIndex(getU32(uc.tileIndex, hId));
+    if (
+      getTileStratumLayerAt(world.grid, hTile) === StratumLayer.HELL &&
+      world.tickDiagnostics !== undefined
+    ) {
+      world.tickDiagnostics.hellAiTicks++;
+    }
     tryAssignHostileTacticalJob(world, hId, citizens, tacCb);
   }
 
@@ -5564,6 +5791,21 @@ function assignJobs(world: WorldState): void {
   }
   miningTargets.sort((a, b) => a - b);
   smoothTargets.sort((a, b) => a - b);
+
+  const prioritySealTargets: TileIndex[] = [];
+  const terrainConstructTargets: TileIndex[] = [];
+  if (world.constructions.size > 0) {
+    for (const [tileIdx, plan] of world.constructions) {
+      if (isResourceReserved(world.reservations, ResourceKind.TILE, tileIdx)) continue;
+      if (plan.prioritySeal) {
+        prioritySealTargets.push(tileIdx);
+      } else {
+        terrainConstructTargets.push(tileIdx);
+      }
+    }
+    prioritySealTargets.sort((a, b) => a - b);
+    terrainConstructTargets.sort((a, b) => a - b);
+  }
 
   const readyBuildings: BuildingId[] = [];
   const harvestFarms: BuildingId[] = [];
@@ -5658,12 +5900,22 @@ function assignJobs(world: WorldState): void {
     // 3c. Domestic luxury shopping at Market zones (strictly excludes restricted stock tags)
     if (tryAssignShopLuxury(world, unitId, unitTile, unitRegion)) continue;
 
+    // 3d. Hard preemption for PRIORITY_SEAL terrain constructions (even if mining skill >> masonry skill)
+    if (
+      prioritySealTargets.length > 0 &&
+      canUnitTakeLabor(world, unitId, LABOR_BIT_MASONRY) >= 0 &&
+      tryAssignTerrainConstruction(world, unitId, unitTile, unitRegion, prioritySealTargets)
+    ) {
+      continue;
+    }
+
     // 4. Score available work categories via hybrid labor matching
     const candidates: {
       category:
         | "MINE"
         | "SMOOTH"
         | "CONSTRUCT"
+        | "CONSTRUCT_TERRAIN"
         | "HARVEST"
         | "REACTION"
         | "HAUL"
@@ -5695,6 +5947,11 @@ function assignJobs(world: WorldState): void {
     const buildScore =
       readyBuildings.length > 0 ? canUnitTakeLabor(world, unitId, LABOR_BIT_CONSTRUCTION) : -1;
     if (buildScore >= 0) candidates.push({ category: "CONSTRUCT", score: buildScore + 3 });
+    const terrainBuildScore =
+      terrainConstructTargets.length > 0 ? canUnitTakeLabor(world, unitId, LABOR_BIT_MASONRY) : -1;
+    if (terrainBuildScore >= 0) {
+      candidates.push({ category: "CONSTRUCT_TERRAIN", score: terrainBuildScore + 3 });
+    }
     const harvestScore =
       harvestFarms.length > 0 ? canUnitTakeLabor(world, unitId, LABOR_BIT_FARMING) : -1;
     if (harvestScore >= 0) candidates.push({ category: "HARVEST", score: harvestScore + 4 });
@@ -5732,6 +5989,14 @@ function assignJobs(world: WorldState): void {
         assigned = tryAssignSmoothing(world, unitId, unitTile, unitRegion, smoothTargets);
       } else if (cand.category === "CONSTRUCT") {
         assigned = tryAssignConstruction(world, unitId, unitTile, unitRegion, readyBuildings);
+      } else if (cand.category === "CONSTRUCT_TERRAIN") {
+        assigned = tryAssignTerrainConstruction(
+          world,
+          unitId,
+          unitTile,
+          unitRegion,
+          terrainConstructTargets,
+        );
       } else if (cand.category === "HARVEST") {
         assigned = tryAssignFarmHarvest(world, unitId, unitTile, unitRegion, harvestFarms);
       } else if (cand.category === "REACTION") {
@@ -5841,11 +6106,15 @@ function tryAssignSmoothing(
   smoothTargets: TileIndex[],
 ): boolean {
   const ordered = smoothTargets
-    .filter(
-      (t) =>
-        getTileRegion(world.regions, t) === unitRegion &&
-        !isResourceReserved(world.reservations, ResourceKind.TILE, t),
-    )
+    .filter((t) => {
+      if (isResourceReserved(world.reservations, ResourceKind.TILE, t)) return false;
+      if (getTileShapeAt(world.grid, t) === TileShape.SOLID_WALL) {
+        return findMiningWorkTiles(world.grid, t).some(
+          (wt) => getTileRegion(world.regions, wt) === unitRegion,
+        );
+      }
+      return getTileRegion(world.regions, t) === unitRegion;
+    })
     .map((t) => ({ tile: t, dist: manhattan3D(world.grid, unitTile, t) }))
     .sort((a, b) => a.dist - b.dist || a.tile - b.tile);
 
@@ -5854,8 +6123,23 @@ function tryAssignSmoothing(
     const entry = ordered[i];
     if (entry === undefined) continue;
     const targetTile = entry.tile;
-    const path = findPath3D(world.grid, world.regions, unitTile, targetTile, world.pathScratch);
-    if (path === null) continue;
+    const isWall = getTileShapeAt(world.grid, targetTile) === TileShape.SOLID_WALL;
+    let workTile = targetTile;
+    let path: TileIndex[] | null = null;
+    if (isWall) {
+      const choice = chooseReachableWorkTile(world, unitTile, targetTile);
+      if (choice === null) continue;
+      workTile = choice.workTile;
+      path = choice.path;
+    } else {
+      path = findPath3D(world.grid, world.regions, unitTile, targetTile, world.pathScratch);
+      if (path === null) {
+        const choice = chooseReachableWorkTile(world, unitTile, targetTile);
+        if (choice === null) continue;
+        workTile = choice.workTile;
+        path = choice.path;
+      }
+    }
     const jobId = allocateJob(world);
     if (!reserveResource(world.reservations, jobId, ResourceKind.TILE, targetTile)) {
       world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
@@ -5866,7 +6150,7 @@ function tryAssignSmoothing(
     jc.step[jobId] = path.length === 0 ? JobStep.WORK : JobStep.MOVE_TO_WORK;
     jc.unitId[jobId] = unitId;
     jc.targetTile[jobId] = targetTile;
-    jc.workTile[jobId] = targetTile;
+    jc.workTile[jobId] = workTile;
     jc.designation[jobId] = DesignationFlag.SMOOTH;
     jc.laborBit[jobId] = LABOR_BIT_MASONRY;
     jc.ticksRemaining[jobId] = applySkillSpeedup(
@@ -5966,6 +6250,86 @@ function tryAssignConstruction(
     world.units.columns.status[unitId] = UnitStatus.WORKING;
     world.units.columns.activeJobId[unitId] = jobId;
     world.units.paths.set(unitId, path);
+    return true;
+  }
+  return false;
+}
+
+function tryAssignTerrainConstruction(
+  world: WorldState,
+  unitId: UnitId,
+  unitTile: TileIndex,
+  unitRegion: RegionId,
+  targets: TileIndex[],
+): boolean {
+  if (targets.length === 0) return false;
+  const blockTypeId = requireItemTypeId(world.raws, "BLOCK");
+  const boulderTypeId = requireItemTypeId(world.raws, "BOULDER");
+  const logTypeId = requireItemTypeId(world.raws, "LOG");
+  const materialPriority = [blockTypeId, boulderTypeId, logTypeId] as const;
+
+  const ordered = targets
+    .filter(
+      (t) =>
+        world.constructions.has(t) && !isResourceReserved(world.reservations, ResourceKind.TILE, t),
+    )
+    .map((t) => ({ tile: t, prioritySeal: world.constructions.get(t)?.prioritySeal === true }))
+    .sort((a, b) => (a.prioritySeal ? 0 : 1) - (b.prioritySeal ? 0 : 1) || a.tile - b.tile);
+
+  for (const entry of ordered) {
+    const targetTile = entry.tile;
+    let chosenItemId: ItemId = NO_ITEM;
+    let chosenItemTypeId: ItemTypeId = NO_ITEM_TYPE;
+    let itemPath: TileIndex[] | null = null;
+    let chosenWorkTile: TileIndex | null = null;
+
+    for (const candTypeId of materialPriority) {
+      const found = findClosestFreeItemOfTypeInRegion(world, candTypeId, unitRegion, targetTile, 1);
+      if (found === NO_ITEM) continue;
+      const itemTile = asTileIndex(getItemLocationTarget(world.placement, found));
+      const p = findPath3D(world.grid, world.regions, unitTile, itemTile, world.pathScratch);
+      if (p === null) continue;
+      const workChoice = chooseReachableWorkTile(world, itemTile, targetTile);
+      if (workChoice === null) continue;
+      chosenItemId = found;
+      chosenItemTypeId = candTypeId;
+      itemPath = p;
+      chosenWorkTile = workChoice.workTile;
+      break;
+    }
+
+    if (chosenItemId === NO_ITEM || itemPath === null || chosenWorkTile === null) continue;
+
+    const jobId = allocateJob(world);
+    if (!reserveResource(world.reservations, jobId, ResourceKind.TILE, targetTile)) {
+      world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
+      continue;
+    }
+    const splitId = splitItemStack(world, chosenItemId, 1);
+    if (!reserveResource(world.reservations, jobId, ResourceKind.ITEM, splitId)) {
+      releaseResource(world.reservations, jobId, ResourceKind.TILE, targetTile);
+      world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
+      continue;
+    }
+    removeFreeItemFromIndex(world.placement, splitId, chosenItemTypeId, unitRegion);
+
+    const jc = world.jobs.columns;
+    jc.kind[jobId] = JobKind.CONSTRUCT_TERRAIN;
+    jc.step[jobId] = JobStep.FETCH_ITEM;
+    jc.unitId[jobId] = unitId;
+    jc.targetTile[jobId] = targetTile;
+    jc.workTile[jobId] = chosenWorkTile;
+    jc.itemId[jobId] = splitId;
+    jc.itemCount[jobId] = 1;
+    jc.laborBit[jobId] = LABOR_BIT_MASONRY;
+    jc.ticksRemaining[jobId] = applySkillSpeedup(
+      6,
+      getU8(world.units.columns.skillMasonry, unitId),
+    );
+    world.units.columns.status[unitId] = UnitStatus.WORKING;
+    world.units.columns.activeJobId[unitId] = jobId;
+    world.units.columns.moveCooldown[unitId] = 0;
+    world.units.paths.set(unitId, itemPath);
     return true;
   }
   return false;
@@ -6250,16 +6614,308 @@ function dropStandingUnitsFromOpenSpace(
   }
 }
 
+function revealCavityOnBreach(
+  world: WorldState,
+  breachTile: TileIndex,
+  fortSeedTile: TileIndex | null,
+  fortRegionBefore: RegionId,
+  events: SimEvent[],
+  extraSeedTiles: readonly TileIndex[] = [],
+): void {
+  const g = world.grid;
+  const bx = indexToX(g, breachTile);
+  const by = indexToY(g, breachTile);
+  const bz = indexToZ(g, breachTile);
+
+  setTileRevealedAt(g, breachTile, true);
+
+  const queue: TileIndex[] = [];
+  const seen = new Set<TileIndex>();
+  const revealWallShell = (wx: number, wy: number, wz: number): void => {
+    for (let dz = -1; dz <= 1; dz++) {
+      const nz = wz + dz;
+      if (nz < 0 || nz >= g.depth) continue;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = wy + dy;
+        if (ny < 0 || ny >= g.height) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0 && dz === 0) continue;
+          const nx = wx + dx;
+          if (nx < 0 || nx >= g.width) continue;
+          const nIdx = coordsToIndex(g, nx, ny, nz);
+          if (getTileShapeAt(g, nIdx) === TileShape.SOLID_WALL && !isTileRevealedAt(g, nIdx)) {
+            setTileRevealedAt(g, nIdx, true);
+            if (getTileAquiferAt(g, nIdx) !== AquiferKind.NONE) {
+              wakeAdjacentAquifers(world, nx, ny, nz);
+            }
+          }
+        }
+      }
+    }
+  };
+
+  const enqueueCavityNeighbors = (idx: TileIndex): void => {
+    const cx = indexToX(g, idx);
+    const cy = indexToY(g, idx);
+    const cz = indexToZ(g, idx);
+
+    forEachWalkableNeighbor(g, idx, (nIdx) => {
+      if (!isTileRevealedAt(g, nIdx) && !seen.has(nIdx)) {
+        seen.add(nIdx);
+        queue.push(nIdx);
+      }
+    });
+
+    // Traverse 6-way face-adjacent non-solid tiles (OPEN_SPACE, tall caverns, multi-Z Magma Sea, Hell).
+    const faceOffsets: readonly [number, number, number][] = [
+      [1, 0, 0],
+      [-1, 0, 0],
+      [0, 1, 0],
+      [0, -1, 0],
+      [0, 0, 1],
+      [0, 0, -1],
+    ];
+    for (const [dx, dy, dz] of faceOffsets) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      const nz = cz + dz;
+      if (!inBounds(g, nx, ny, nz)) continue;
+      const nIdx = coordsToIndex(g, nx, ny, nz);
+      if (getTileShapeAt(g, nIdx) === TileShape.SOLID_WALL) continue;
+      if (!isTileRevealedAt(g, nIdx) && !seen.has(nIdx)) {
+        seen.add(nIdx);
+        queue.push(nIdx);
+      }
+    }
+  };
+
+  enqueueCavityNeighbors(breachTile);
+  revealWallShell(bx, by, bz);
+
+  for (const extra of extraSeedTiles) {
+    if (extra === breachTile) continue;
+    const ex = indexToX(g, extra);
+    const ey = indexToY(g, extra);
+    const ez = indexToZ(g, extra);
+    if (!isTileRevealedAt(g, extra) && getTileShapeAt(g, extra) !== TileShape.SOLID_WALL) {
+      if (!seen.has(extra)) {
+        seen.add(extra);
+        queue.push(extra);
+      }
+    } else {
+      setTileRevealedAt(g, extra, true);
+      enqueueCavityNeighbors(extra);
+      revealWallShell(ex, ey, ez);
+    }
+  }
+
+  if (queue.length === 0) return;
+
+  // Deterministic BFS over connected unrevealed cavity tiles (walkable + OPEN_SPACE + fluid-bearing).
+  const newlyRevealed = new Set<TileIndex>();
+  let layer: StratumLayer = getTileStratumLayerAt(g, breachTile);
+
+  for (let head = 0; head < queue.length; head++) {
+    const cur = queue[head];
+    if (cur === undefined) break;
+    setTileRevealedAt(g, cur, true);
+    newlyRevealed.add(cur);
+
+    const cx = indexToX(g, cur);
+    const cy = indexToY(g, cur);
+    const cz = indexToZ(g, cur);
+
+    const curLayer = getTileStratumLayerAt(g, cur);
+    if (curLayer > layer) layer = curLayer;
+
+    if (getTileLiquidAt(g, cur) > 0) {
+      wakeFluidAt(world, cx, cy, cz);
+      wakeTempAround(world, cx, cy, cz);
+    }
+    revealWallShell(cx, cy, cz);
+    wakeAdjacentAquifers(world, cx, cy, cz);
+    enqueueCavityNeighbors(cur);
+  }
+
+  const exposedTiles = newlyRevealed.size;
+  if (exposedTiles === 0) return;
+
+  const uc = world.units.columns;
+  const hostilesInNewlyRevealed = new Set<TileIndex>();
+  let hostilesSpotted = 0;
+  for (let rawId = 1; rawId < world.units.nextId; rawId++) {
+    const uId = asUnitId(rawId);
+    if (getU8(uc.alive, uId) === 0 || getU8(uc.faction, uId) !== UnitFaction.HOSTILE) continue;
+    const uTile = asTileIndex(getU32(uc.tileIndex, uId));
+    if (!newlyRevealed.has(uTile)) continue;
+    hostilesSpotted += 1;
+    hostilesInNewlyRevealed.add(uTile);
+  }
+
+  if (hostilesSpotted === 0 && layer === StratumLayer.SURFACE) return;
+
+  events.push({
+    kind: "CavernBreached",
+    tick: world.tick,
+    tile: breachTile,
+    layer,
+    exposedTiles,
+    hostilesSpotted,
+  });
+
+  // Safety interlock: auto-suspend adjacent mining designations on the breach Z level.
+  if (hostilesSpotted > 0 || world.tactical.cautiousExcavation) {
+    const toSuspend: TileIndex[] = [];
+    for (const dTile of world.designatedTiles) {
+      if (dTile === breachTile) continue;
+      const dz = indexToZ(g, dTile);
+      if (dz !== bz) continue;
+      const dx = Math.abs(indexToX(g, dTile) - bx);
+      const dy = Math.abs(indexToY(g, dTile) - by);
+      if (dx > 4 || dy > 4) continue;
+      const flag = getTileDesignationAt(g, dTile);
+      if (flag !== DesignationFlag.NONE && flag !== DesignationFlag.SMOOTH) {
+        toSuspend.push(dTile);
+      }
+    }
+    toSuspend.sort((a, b) => a - b);
+    for (const dTile of toSuspend) {
+      setTileDesignationAt(g, dTile, DesignationFlag.NONE);
+      world.designatedTiles.delete(dTile);
+      const rj = getReservingJob(world.reservations, ResourceKind.TILE, dTile);
+      if (rj !== NO_JOB && getU8(world.jobs.columns.kind, rj) === JobKind.MINE) {
+        cancelJob(world, rj, "DESIGNATION_CANCELLED", events);
+      }
+    }
+  }
+
+  // Pick a strictly walkable fort-side seed tile !== breachTile whenever available.
+  let effectiveFortSeed: TileIndex | null =
+    fortSeedTile !== null && fortSeedTile !== breachTile && isTileWalkableAt(g, fortSeedTile)
+      ? fortSeedTile
+      : null;
+  if (effectiveFortSeed === null) {
+    forEachWalkableNeighbor(g, breachTile, (nIdx) => {
+      if (
+        effectiveFortSeed === null &&
+        nIdx !== breachTile &&
+        isTileRevealedAt(g, nIdx) &&
+        !newlyRevealed.has(nIdx)
+      ) {
+        effectiveFortSeed = nIdx;
+      }
+    });
+  }
+  if (effectiveFortSeed === null) {
+    forEachWalkableNeighbor(g, breachTile, (nIdx) => {
+      if (effectiveFortSeed === null && nIdx !== breachTile && isTileRevealedAt(g, nIdx)) {
+        effectiveFortSeed = nIdx;
+      }
+    });
+  }
+  const finalFortSeed = effectiveFortSeed ?? breachTile;
+  const fortRegionId =
+    fortRegionBefore !== NO_REGION ? fortRegionBefore : getTileRegion(world.regions, finalFortSeed);
+
+  // Partition newly revealed walkable tiles into connected components strictly within newlyRevealed
+  // (so mining one tile between Cave A and Cave B creates one BreachObjective per distinct cave).
+  const isAdjacentToBreach = (idx: TileIndex): boolean => {
+    const x = indexToX(g, idx);
+    const y = indexToY(g, idx);
+    const z = indexToZ(g, idx);
+    return Math.abs(x - bx) <= 1 && Math.abs(y - by) <= 1 && Math.abs(z - bz) <= 1;
+  };
+
+  const sortedNewWalkable: TileIndex[] = [];
+  for (const ti of newlyRevealed) {
+    if (isTileWalkableAt(g, ti)) sortedNewWalkable.push(ti);
+  }
+  sortedNewWalkable.sort((a, b) => a - b);
+
+  const compVisited = new Set<TileIndex>();
+  for (const start of sortedNewWalkable) {
+    if (compVisited.has(start)) continue;
+    compVisited.add(start);
+    const compQueue: TileIndex[] = [start];
+    let compLayer: StratumLayer = getTileStratumLayerAt(g, start);
+    let compHostiles = 0;
+
+    let bestHostileDeep: TileIndex | null = null;
+    let bestHostileAny: TileIndex | null = null;
+    let bestDeepWalk: TileIndex | null = null;
+    let bestDeepDist = -1;
+    let bestAnyWalk: TileIndex = start;
+    let bestAnyDist = -1;
+
+    for (let head = 0; head < compQueue.length; head++) {
+      const cur = compQueue[head];
+      if (cur === undefined) break;
+      const cx = indexToX(g, cur);
+      const cy = indexToY(g, cur);
+      const cz = indexToZ(g, cur);
+      const cLayer = getTileStratumLayerAt(g, cur);
+      if (cLayer > compLayer) compLayer = cLayer;
+
+      const d = Math.abs(cx - bx) + Math.abs(cy - by) + Math.abs(cz - bz) * 2;
+      const adj = isAdjacentToBreach(cur);
+
+      if (d > bestAnyDist || (d === bestAnyDist && cur < bestAnyWalk)) {
+        bestAnyDist = d;
+        bestAnyWalk = cur;
+      }
+      if (
+        !adj &&
+        (d > bestDeepDist || (d === bestDeepDist && (bestDeepWalk === null || cur < bestDeepWalk)))
+      ) {
+        bestDeepDist = d;
+        bestDeepWalk = cur;
+      }
+      if (hostilesInNewlyRevealed.has(cur)) {
+        compHostiles += 1;
+        if (bestHostileAny === null || cur < bestHostileAny) bestHostileAny = cur;
+        if (!adj && (bestHostileDeep === null || cur < bestHostileDeep)) bestHostileDeep = cur;
+      }
+
+      forEachWalkableNeighbor(g, cur, (nIdx) => {
+        if (newlyRevealed.has(nIdx) && !compVisited.has(nIdx)) {
+          compVisited.add(nIdx);
+          compQueue.push(nIdx);
+        }
+      });
+    }
+
+    if (compHostiles === 0 && compLayer === StratumLayer.SURFACE) continue;
+    const wildSeedTile: TileIndex =
+      bestHostileDeep ?? bestDeepWalk ?? bestHostileAny ?? bestAnyWalk;
+
+    const squadId = deploySquadForBreach(world, breachTile);
+    const breachId = world.tactical.nextBreachId++;
+    world.tactical.breachObjectives.set(breachId, {
+      id: breachId,
+      tile: breachTile,
+      layer: compLayer,
+      fortRegionId,
+      fortSeedTile: finalFortSeed,
+      wildSeedTile,
+      squadId,
+      active: true,
+    });
+  }
+}
+
 function executeMiningCompletion(
   world: WorldState,
   targetTile: TileIndex,
   designation: DesignationFlag,
   events: SimEvent[],
+  fortSeedTile: TileIndex | null = null,
 ): ItemId {
   const tx = indexToX(world.grid, targetTile);
   const ty = indexToY(world.grid, targetTile);
   const tz = indexToZ(world.grid, targetTile);
   const oldMat = getTileMaterial(world.grid, tx, ty, tz);
+  const fortRegionBefore =
+    fortSeedTile !== null ? getTileRegion(world.regions, fortSeedTile) : NO_REGION;
 
   setTileDesignationAt(world.grid, targetTile, DesignationFlag.NONE);
   world.designatedTiles.delete(targetTile);
@@ -6274,6 +6930,8 @@ function executeMiningCompletion(
   }[] = [];
 
   let dropMat: MaterialId = oldMat;
+  let belowTile: TileIndex | null = null;
+  let belowConvertedToRamp = false;
 
   switch (designation) {
     case DesignationFlag.NONE:
@@ -6297,6 +6955,7 @@ function executeMiningCompletion(
     case DesignationFlag.CHANNEL: {
       changes.push({ x: tx, y: ty, z: tz, shape: TileShape.OPEN_SPACE, materialId: MAT_AIR });
       if (inBounds(world.grid, tx, ty, tz - 1)) {
+        belowTile = coordsToIndex(world.grid, tx, ty, tz - 1);
         const belowShape = getTileShape(world.grid, tx, ty, tz - 1);
         const belowMat = getTileMaterial(world.grid, tx, ty, tz - 1);
         if (belowShape === TileShape.SOLID_WALL) {
@@ -6308,6 +6967,7 @@ function executeMiningCompletion(
             materialId: belowMat,
           });
           dropMat = belowMat;
+          belowConvertedToRamp = true;
         }
       }
       break;
@@ -6316,10 +6976,39 @@ function executeMiningCompletion(
       assertNever(designation);
   }
 
+  if (getTileAquiferAt(world.grid, targetTile) !== AquiferKind.NONE) {
+    setTileAquiferAt(world.grid, targetTile, AquiferKind.NONE);
+    world.activeAquiferTiles.delete(targetTile);
+  }
+  if (
+    belowConvertedToRamp &&
+    belowTile !== null &&
+    getTileAquiferAt(world.grid, belowTile) !== AquiferKind.NONE
+  ) {
+    setTileAquiferAt(world.grid, belowTile, AquiferKind.NONE);
+    world.activeAquiferTiles.delete(belowTile);
+  }
   applyTileGeometryAndUpdateRegions(world, changes);
+  setTileFortOwnedAt(world.grid, targetTile, true);
+  if (belowConvertedToRamp && belowTile !== null) {
+    setTileFortOwnedAt(world.grid, belowTile, true);
+    setTileRevealedAt(world.grid, belowTile, true);
+  }
+  revealCavityOnBreach(
+    world,
+    targetTile,
+    fortSeedTile,
+    fortRegionBefore,
+    events,
+    belowTile !== null ? [belowTile] : [],
+  );
   wakeFluidAt(world, tx, ty, tz);
+  wakeAdjacentAquifers(world, tx, ty, tz);
   if (tz > 0) {
     wakeFluidAt(world, tx, ty, tz - 1);
+    if (designation === DesignationFlag.CHANNEL) {
+      wakeAdjacentAquifers(world, tx, ty, tz - 1);
+    }
   }
 
   if (designation === DesignationFlag.CHANNEL) {
@@ -6468,6 +7157,14 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
   for (let rawUnitId = 1; rawUnitId < world.units.nextId; rawUnitId++) {
     const unitId = asUnitId(rawUnitId);
     if (getU8(uc.alive, unitId) === 0) continue;
+    const unitTile = asTileIndex(getU32(uc.tileIndex, unitId));
+    if (!isTileRevealedAt(world.grid, unitTile)) continue;
+    if (
+      getTileStratumLayerAt(world.grid, unitTile) === StratumLayer.HELL &&
+      world.tickDiagnostics !== undefined
+    ) {
+      world.tickDiagnostics.hellAiTicks++;
+    }
     const acd = getU16(uc.attackCooldown, unitId);
     if (acd > 0) uc.attackCooldown[unitId] = acd - 1;
 
@@ -6668,6 +7365,11 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
         cancelJob(world, jobId, "DESIGNATION_CANCELLED", events);
         continue;
       }
+    }
+
+    if (kind === JobKind.CONSTRUCT_TERRAIN && !world.constructions.has(targetTile)) {
+      cancelJob(world, jobId, "DESIGNATION_CANCELLED", events);
+      continue;
     }
 
     if (
@@ -6931,6 +7633,15 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           cancelJob(world, jobId, "NO_PATH", events);
           break;
         }
+        if (kind === JobKind.CONSTRUCT_TERRAIN) {
+          const plan = world.constructions.get(targetTile);
+          if (plan?.prioritySeal === true) {
+            const workTile = asTileIndex(getU32(jc.workTile, jobId));
+            yieldBreachGuardForMason(world, targetTile, workTile, unitId, (w, jId) =>
+              cancelJob(w, jId, "INVALID_TARGET", events),
+            );
+          }
+        }
         if (moveResult === "ARRIVED") {
           world.units.paths.delete(unitId);
           if (kind === JobKind.RETREAT_EDGE) {
@@ -6943,13 +7654,29 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
       }
 
       case JobStep.WORK: {
+        if (kind === JobKind.CONSTRUCT_TERRAIN) {
+          const plan = world.constructions.get(targetTile);
+          if (plan?.prioritySeal === true) {
+            const workTile = asTileIndex(getU32(jc.workTile, jobId));
+            yieldBreachGuardForMason(world, targetTile, workTile, unitId, (w, jId) =>
+              cancelJob(w, jId, "INVALID_TARGET", events),
+            );
+          }
+        }
         const remaining = getI32(jc.ticksRemaining, jobId) - 1;
         jc.ticksRemaining[jobId] = remaining;
         if (remaining > 0) break;
 
         if (kind === JobKind.MINE) {
           const designation = getTileDesignationAt(world.grid, targetTile);
-          const droppedItemId = executeMiningCompletion(world, targetTile, designation, events);
+          const actorTile = asTileIndex(getU32(uc.tileIndex, unitId));
+          const droppedItemId = executeMiningCompletion(
+            world,
+            targetTile,
+            designation,
+            events,
+            actorTile,
+          );
           completeJobCleanup(world, jobId, unitId);
           const tx = indexToX(world.grid, targetTile);
           const ty = indexToY(world.grid, targetTile);
@@ -6966,18 +7693,27 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           });
           events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
         } else if (kind === JobKind.SMOOTH) {
+          const sx = indexToX(world.grid, targetTile);
+          const sy = indexToY(world.grid, targetTile);
+          const sz = indexToZ(world.grid, targetTile);
           setTileDesignationAt(world.grid, targetTile, DesignationFlag.NONE);
           world.designatedTiles.delete(targetTile);
           const flags = getTileFlagsAt(world.grid, targetTile);
           setTileFlagsAt(world.grid, targetTile, flags | TileFlag.SMOOTHED);
+          setTileFortOwnedAt(world.grid, targetTile, true);
+          if (getTileAquiferAt(world.grid, targetTile) === AquiferKind.LIGHT) {
+            setTileAquiferAt(world.grid, targetTile, AquiferKind.NONE);
+            world.activeAquiferTiles.delete(targetTile);
+            wakeFluidAt(world, sx, sy, sz);
+          }
           completeJobCleanup(world, jobId, unitId);
           events.push({
             kind: "TileSmoothed",
             tick: world.tick,
             tileIndex: targetTile,
-            x: indexToX(world.grid, targetTile),
-            y: indexToY(world.grid, targetTile),
-            z: indexToZ(world.grid, targetTile),
+            x: sx,
+            y: sy,
+            z: sz,
           });
           events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
         } else if (kind === JobKind.CONSTRUCT) {
@@ -7004,6 +7740,107 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
             buildingId: bId,
             workshopTypeId: wsTypeId,
           });
+          events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
+        } else if (kind === JobKind.CONSTRUCT_TERRAIN) {
+          const plan = world.constructions.get(targetTile);
+          if (plan === undefined) {
+            cancelJob(world, jobId, "INVALID_TARGET", events);
+            break;
+          }
+          const existingBuilding = getBuildingAtTile(world.buildings, targetTile);
+          if (
+            existingBuilding !== NO_BUILDING &&
+            isBuildingAlive(world.buildings, existingBuilding)
+          ) {
+            world.constructions.delete(targetTile);
+            setTilePrioritySealAt(world.grid, targetTile, false);
+            cancelJob(world, jobId, "INVALID_TARGET", events);
+            break;
+          }
+          const itemId = asItemId(getU32(jc.itemId, jobId));
+          let matId: MaterialId = requireMaterialId(world.raws, "GRANITE");
+          if (itemId !== NO_ITEM && getU8(world.items.columns.alive, itemId) === 1) {
+            matId = asMaterialId(getU16(world.items.columns.materialId, itemId));
+            consumeItem(world, itemId, 1);
+          }
+          const tx = indexToX(world.grid, targetTile);
+          const ty = indexToY(world.grid, targetTile);
+          const tz = indexToZ(world.grid, targetTile);
+          const targetShape = constructKindToShape(plan.kind);
+          world.constructions.delete(targetTile);
+          setTilePrioritySealAt(world.grid, targetTile, false);
+          if (plan.kind === "WALL") {
+            world.fluidEndpoints.delete(targetTile);
+          }
+          applyTileGeometryAndUpdateRegions(world, [
+            { x: tx, y: ty, z: tz, shape: targetShape, materialId: matId, naturalFlag: false },
+          ]);
+          setTileFortOwnedAt(world.grid, targetTile, true);
+
+          // Safely displace or crush any alive units/items left on a non-walkable constructed tile.
+          if (!isTileWalkableAt(world.grid, targetTile)) {
+            const safeTile = findAdjacentWalkableTile(world, targetTile);
+            for (let rawId = 1; rawId < world.units.nextId; rawId++) {
+              const uId = asUnitId(rawId);
+              if (getU8(uc.alive, uId) === 0) continue;
+              if (asTileIndex(getU32(uc.tileIndex, uId)) !== targetTile) continue;
+              if (
+                safeTile !== null &&
+                safeTile !== targetTile &&
+                isTileWalkableAt(world.grid, safeTile)
+              ) {
+                uc.tileIndex[uId] = safeTile;
+                world.units.paths.delete(uId);
+                const activeJob = asJobId(getU32(uc.activeJobId, uId));
+                if (activeJob !== NO_JOB && activeJob !== jobId) {
+                  cancelJob(world, activeJob, "NO_PATH", events);
+                }
+              } else {
+                killUnit(world, uId, events);
+              }
+            }
+            const displacedItems = [...getItemsOnTile(world.placement, targetTile)];
+            for (const dItemId of displacedItems) {
+              if (getU8(world.items.columns.alive, dItemId) === 0) continue;
+              const reserved = isResourceReserved(world.reservations, ResourceKind.ITEM, dItemId);
+              if (
+                safeTile !== null &&
+                safeTile !== targetTile &&
+                isTileWalkableAt(world.grid, safeTile)
+              ) {
+                mergeOrPlaceItemOnTile(world, dItemId, safeTile, NO_REGION, reserved);
+              } else {
+                if (reserved) {
+                  const rj = getReservingJob(world.reservations, ResourceKind.ITEM, dItemId);
+                  if (rj !== NO_JOB && rj !== jobId) {
+                    cancelJob(world, rj, "INVALID_TARGET", events);
+                  }
+                }
+                consumeItem(world, dItemId, 999999);
+              }
+            }
+          }
+
+          wakeFluidAt(world, tx, ty, tz);
+          if (tz > 0) wakeFluidAt(world, tx, ty, tz - 1);
+          wakeTempAround(world, tx, ty, tz);
+          wakeAdjacentAquifers(world, tx, ty, tz);
+
+          completeJobCleanup(world, jobId, unitId);
+          events.push({
+            kind: "TerrainConstructed",
+            tick: world.tick,
+            tileIndex: targetTile,
+            x: tx,
+            y: ty,
+            z: tz,
+            constructKind: plan.kind,
+            materialId: matId,
+            prioritySeal: plan.prioritySeal,
+          });
+          stepTacticalBreaches(world, events, (w, jId) =>
+            cancelJob(w, jId, "DESIGNATION_CANCELLED", events),
+          );
           events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
         } else if (kind === JobKind.PULL_LEVER) {
           const bId = asBuildingId(getU32(jc.buildingId, jobId));
@@ -7380,6 +8217,8 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           const bx = indexToX(world.grid, targetTile);
           const by = indexToY(world.grid, targetTile);
           const bz = indexToZ(world.grid, targetTile);
+          const actorTile = asTileIndex(getU32(uc.tileIndex, unitId));
+          const actorRegionBefore = getTileRegion(world.regions, actorTile);
           if (isRam) {
             const bId = getBuildingAtTile(world.buildings, targetTile);
             if (bId !== NO_BUILDING && isBuildingAlive(world.buildings, bId)) {
@@ -7388,6 +8227,8 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
               removeBuildingRecord(world.buildings, world.grid, bId);
               // Force tile walkable after barrier rammed down
               if (getTileShapeAt(world.grid, targetTile) === TileShape.SOLID_WALL) {
+                setTileAquiferAt(world.grid, targetTile, AquiferKind.NONE);
+                world.activeAquiferTiles.delete(targetTile);
                 applyTileGeometryAndUpdateRegions(world, [
                   {
                     x: bx,
@@ -7398,9 +8239,13 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
                     naturalFlag: false,
                   },
                 ]);
+                revealCavityOnBreach(world, targetTile, actorTile, actorRegionBefore, events);
+                wakeAdjacentAquifers(world, bx, by, bz);
               }
             }
           } else if (getTileShapeAt(world.grid, targetTile) === TileShape.SOLID_WALL) {
+            setTileAquiferAt(world.grid, targetTile, AquiferKind.NONE);
+            world.activeAquiferTiles.delete(targetTile);
             applyTileGeometryAndUpdateRegions(world, [
               {
                 x: bx,
@@ -7411,6 +8256,8 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
                 naturalFlag: false,
               },
             ]);
+            revealCavityOnBreach(world, targetTile, actorTile, actorRegionBefore, events);
+            wakeAdjacentAquifers(world, bx, by, bz);
           }
           const siege = findSiegeForUnit(world, unitId);
           events.push({
@@ -7439,6 +8286,14 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
 }
 
 export function stepWorld(world: WorldState, commands: readonly SimCommand[]): SimEvent[] {
+  const diag = world.tickDiagnostics;
+  if (diag !== undefined) {
+    diag.hellAiTicks = 0;
+    diag.hellFluidTicks = 0;
+    diag.hellTempTicks = 0;
+  } else {
+    world.tickDiagnostics = { hellAiTicks: 0, hellFluidTicks: 0, hellTempTicks: 0 };
+  }
   const events: SimEvent[] = [];
   for (const cmd of commands) {
     applyCommand(world, cmd, events);
@@ -7446,6 +8301,7 @@ export function stepWorld(world: WorldState, commands: readonly SimCommand[]): S
   const fluidCallbacks = makeFluidCallbacks();
   stepMechanicalLinks(world, events);
   stepPressurePlatesAndTraps(world, events);
+  stepAquifers(world);
   stepFluids(world, events, fluidCallbacks);
   stepTemperatures(world, events, fluidCallbacks);
   stepFarmCropGrowth(world);
@@ -7477,6 +8333,9 @@ export function stepWorld(world: WorldState, commands: readonly SimCommand[]): S
   stepSiegeControllers(world, events, tacCb);
   assignJobs(world);
   stepActiveUnits(world, events);
+  stepTacticalBreaches(world, events, (w, jId) =>
+    cancelJob(w, jId, "DESIGNATION_CANCELLED", events),
+  );
   world.tick++;
   return events;
 }
@@ -7812,6 +8671,11 @@ export function auditWorldInvariants(world: WorldState): void {
         const idx = coordsToIndex(grid, ox + dx, oy + dy, oz);
         if (getBuildingAtTile(world.buildings, idx) !== bId) {
           throw new Error(`Invariant failed: building ${bId} tile ${idx} mismatch`);
+        }
+        if (getTileShapeAt(grid, idx) === TileShape.SOLID_WALL) {
+          throw new Error(
+            `Invariant failed: alive building ${bId} occupies SOLID_WALL tile (${ox + dx},${oy + dy},${oz})`,
+          );
         }
         expectedBuildingTiles++;
       }

@@ -3,3 +3,6 @@ dist/
 *.tsbuildinfo
 coverage/
 .DS_Store
+
+# Ephemeral agent coordination metadata
+.agents/teamwork/

@@ -7,6 +7,7 @@ import {
   indexToX,
   indexToY,
   indexToZ,
+  isTileRevealedAt,
   TileFlag,
   type VoxelGrid,
 } from "./grid";
@@ -283,6 +284,7 @@ export function recomputeSparseInfluenceMaps(world: WorldState): void {
     if (getU8(uc.alive, uId) === 0) continue;
     if (getU8(uc.faction, uId) !== UnitFaction.HOSTILE) continue;
     const t = getU32(uc.tileIndex, uId) as TileIndex;
+    if (!isTileRevealedAt(world.grid, t)) continue;
     hostiles.push({
       uId,
       x: indexToX(world.grid, t),
@@ -330,6 +332,7 @@ export function recomputeSparseInfluenceMaps(world: WorldState): void {
     if (getU8(uc.alive, uId) === 0) continue;
     if (getU8(uc.faction, uId) !== UnitFaction.CITIZEN) continue;
     const t = getU32(uc.tileIndex, uId) as TileIndex;
+    if (!isTileRevealedAt(world.grid, t)) continue;
     const ux = indexToX(world.grid, t);
     const uy = indexToY(world.grid, t);
     const uz = indexToZ(world.grid, t);

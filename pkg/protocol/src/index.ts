@@ -44,7 +44,10 @@ import {
 } from "@adit/raws";
 import type {
   AlertAction,
+  AquiferKind,
+  BreachObjective,
   BuildingStatus,
+  ConstructionPlan,
   DebugEntityKind,
   DesignationFlag,
   EconomyPolicy,
@@ -65,6 +68,8 @@ import type {
   SpatterFlag,
   SquadSchedule,
   StockpilePresetCode,
+  StratumLayer,
+  TerrainConstructKind,
   ThoughtKind,
   TileShape,
   UnitFaction,
@@ -272,11 +277,19 @@ export interface ReadonlyWorldView {
   getTileShape(x: number, y: number, z: number): TileShape;
   getTileMaterial(x: number, y: number, z: number): MaterialId;
   getTileFlags(x: number, y: number, z: number): number;
+  getTileMeta(x: number, y: number, z: number): number;
+  isTileRevealed(x: number, y: number, z: number): boolean;
+  isTilePrioritySeal(x: number, y: number, z: number): boolean;
+  isTileFortOwned(x: number, y: number, z: number): boolean;
+  getTileAquifer(x: number, y: number, z: number): AquiferKind;
+  isTileAdjacentToActiveAquifer(x: number, y: number, z: number): boolean;
+  getTileStratumLayer(x: number, y: number, z: number): StratumLayer;
   getTileLiquid(x: number, y: number, z: number): number;
   getTileLiquidKind(x: number, y: number, z: number): LiquidKind;
   getTileTemperature(x: number, y: number, z: number): number;
   getTileSpatter(x: number, y: number, z: number): SpatterFlag;
   getTileDesignation(x: number, y: number, z: number): DesignationFlag;
+  getConstructionPlan(x: number, y: number, z: number): ConstructionPlan | undefined;
   getTileRegion(x: number, y: number, z: number): RegionId;
   getTileItems(x: number, y: number, z: number): readonly ItemSnapshot[];
   getTileBuildingId(x: number, y: number, z: number): BuildingId;
@@ -296,6 +309,7 @@ export interface ReadonlyWorldView {
   listSquads(): readonly SquadSnapshot[];
   listRelations(): readonly RelationSnapshot[];
   listSieges(): readonly SiegeSnapshot[];
+  listBreachObjectives(): readonly BreachObjective[];
   listLinks(): readonly {
     readonly triggerId: BuildingId;
     readonly targetIds: readonly BuildingId[];
@@ -427,6 +441,17 @@ const VALID_SIEGE_OBJECTIVES: ReadonlySet<string> = new Set<SiegeObjectiveKind>(
 ]);
 const VALID_WEAPON_TIERS: ReadonlySet<string> = new Set(["CRUDE", "IRON", "STEEL"]);
 const VALID_ENDPOINT_MODES: ReadonlySet<string> = new Set(["SOURCE", "DRAIN", "CLEAR"]);
+const VALID_TERRAIN_CONSTRUCT_KINDS: ReadonlySet<string> = new Set<TerrainConstructKind>([
+  "WALL",
+  "FLOOR",
+  "STAIR_UP",
+  "STAIR_DOWN",
+  "STAIR_UP_DOWN",
+]);
+
+function isValidTerrainConstructKind(value: unknown): value is TerrainConstructKind {
+  return typeof value === "string" && VALID_TERRAIN_CONSTRUCT_KINDS.has(value);
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -485,6 +510,63 @@ export function validateCommand(raw: unknown): Command {
       throw new Error("Invalid CancelDesignation command payload");
     }
     return { kind: "CancelDesignation", x0, y0, z0, x1, y1, z1 };
+  }
+  if (kind === "DesignateConstruct") {
+    const { x, y, z, constructKind, prioritySeal } = raw;
+    if (
+      !isFiniteInt(x) ||
+      !isFiniteInt(y) ||
+      !isFiniteInt(z) ||
+      !isValidTerrainConstructKind(constructKind)
+    ) {
+      throw new Error("Invalid DesignateConstruct command payload");
+    }
+    if (prioritySeal !== undefined && typeof prioritySeal !== "boolean") {
+      throw new Error("DesignateConstruct.prioritySeal must be a boolean");
+    }
+    return {
+      kind: "DesignateConstruct",
+      x,
+      y,
+      z,
+      constructKind,
+      ...(prioritySeal !== undefined ? { prioritySeal } : {}),
+    };
+  }
+  if (kind === "DesignateConstructBox") {
+    const { x0, y0, z0, x1, y1, z1, constructKind, prioritySeal } = raw;
+    if (
+      !isFiniteInt(x0) ||
+      !isFiniteInt(y0) ||
+      !isFiniteInt(z0) ||
+      !isFiniteInt(x1) ||
+      !isFiniteInt(y1) ||
+      !isFiniteInt(z1) ||
+      !isValidTerrainConstructKind(constructKind)
+    ) {
+      throw new Error("Invalid DesignateConstructBox command payload");
+    }
+    if (prioritySeal !== undefined && typeof prioritySeal !== "boolean") {
+      throw new Error("DesignateConstructBox.prioritySeal must be a boolean");
+    }
+    return {
+      kind: "DesignateConstructBox",
+      x0,
+      y0,
+      z0,
+      x1,
+      y1,
+      z1,
+      constructKind,
+      ...(prioritySeal !== undefined ? { prioritySeal } : {}),
+    };
+  }
+  if (kind === "CancelConstruct") {
+    const { x, y, z } = raw;
+    if (!isFiniteInt(x) || !isFiniteInt(y) || !isFiniteInt(z)) {
+      throw new Error("Invalid CancelConstruct command payload");
+    }
+    return { kind: "CancelConstruct", x, y, z };
   }
   if (kind === "SpawnDebugEntity") {
     const {
@@ -1800,6 +1882,13 @@ export function validateCommand(raw: unknown): Command {
       vaultCoinCount,
     };
   }
+  if (kind === "SetCautiousExcavation") {
+    const { enabled } = raw;
+    if (typeof enabled !== "boolean") {
+      throw new Error("SetCautiousExcavation.enabled must be a boolean");
+    }
+    return { kind: "SetCautiousExcavation", enabled };
+  }
   throw new Error(`Unknown command kind: ${String(kind)}`);
 }
 
@@ -1909,6 +1998,44 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
       const { chunk, offset } = resolveTile(x, y, z);
       return chunk.tileFlags[offset] ?? 0;
     },
+    getTileMeta(x: number, y: number, z: number): number {
+      const { chunk, offset } = resolveTile(x, y, z);
+      return chunk.tileMeta[offset] ?? 0;
+    },
+    isTileRevealed(x: number, y: number, z: number): boolean {
+      const { chunk, offset } = resolveTile(x, y, z);
+      return ((chunk.tileMeta[offset] ?? 0) & 0x01) !== 0;
+    },
+    isTilePrioritySeal(x: number, y: number, z: number): boolean {
+      const { chunk, offset } = resolveTile(x, y, z);
+      return ((chunk.tileMeta[offset] ?? 0) & 0x08) !== 0;
+    },
+    isTileFortOwned(x: number, y: number, z: number): boolean {
+      const { chunk, offset } = resolveTile(x, y, z);
+      return ((chunk.tileMeta[offset] ?? 0) & 0x80) !== 0;
+    },
+    getTileAquifer(x: number, y: number, z: number): AquiferKind {
+      const { chunk, offset } = resolveTile(x, y, z);
+      return (((chunk.tileMeta[offset] ?? 0) >>> 1) & 0x03) as AquiferKind;
+    },
+    isTileAdjacentToActiveAquifer(x: number, y: number, z: number): boolean {
+      if (world.activeAquiferTiles.size === 0) return false;
+      if (x > 0 && world.activeAquiferTiles.has(toIdx(x - 1, y, z))) return true;
+      if (x + 1 < width && world.activeAquiferTiles.has(toIdx(x + 1, y, z))) return true;
+      if (y > 0 && world.activeAquiferTiles.has(toIdx(x, y - 1, z))) return true;
+      if (y + 1 < height && world.activeAquiferTiles.has(toIdx(x, y + 1, z))) return true;
+      if (z + 1 < depth && world.activeAquiferTiles.has(toIdx(x, y, z + 1))) return true;
+      if (z > 0 && world.activeAquiferTiles.has(toIdx(x, y, z - 1))) {
+        const { chunk, offset } = resolveTile(x, y, z - 1);
+        const belowAq = ((chunk.tileMeta[offset] ?? 0) >>> 1) & 0x03;
+        if (belowAq === 2) return true; // AquiferKind.HEAVY
+      }
+      return false;
+    },
+    getTileStratumLayer(x: number, y: number, z: number): StratumLayer {
+      const { chunk, offset } = resolveTile(x, y, z);
+      return (((chunk.tileMeta[offset] ?? 0) >>> 4) & 0x07) as StratumLayer;
+    },
     getTileLiquid(x: number, y: number, z: number): number {
       const { chunk, offset } = resolveTile(x, y, z);
       return chunk.liquidDepth[offset] ?? 0;
@@ -1928,6 +2055,11 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
     getTileDesignation(x: number, y: number, z: number): DesignationFlag {
       const { chunk, offset } = resolveTile(x, y, z);
       return (chunk.designationFlags[offset] ?? 0) as DesignationFlag;
+    },
+    getConstructionPlan(x: number, y: number, z: number): ConstructionPlan | undefined {
+      const plan = world.constructions.get(toIdx(x, y, z));
+      if (plan === undefined) return undefined;
+      return Object.freeze({ kind: plan.kind, prioritySeal: plan.prioritySeal });
     },
     getTileRegion(x: number, y: number, z: number): RegionId {
       const idx = toIdx(x, y, z);
@@ -2150,6 +2282,27 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
             memberCount: sg.memberIds.length,
             sapperCount: sg.sapperIds.length,
             scoutCount: sg.scoutIds.length,
+          }),
+        );
+      }
+      return Object.freeze(out);
+    },
+    listBreachObjectives(): readonly BreachObjective[] {
+      const out: BreachObjective[] = [];
+      const ids = [...world.tactical.breachObjectives.keys()].sort((a, b) => a - b);
+      for (const id of ids) {
+        const b = world.tactical.breachObjectives.get(id);
+        if (b === undefined) continue;
+        out.push(
+          Object.freeze({
+            id: b.id,
+            tile: b.tile,
+            layer: b.layer,
+            fortRegionId: b.fortRegionId,
+            ...(b.fortSeedTile !== undefined ? { fortSeedTile: b.fortSeedTile } : {}),
+            wildSeedTile: b.wildSeedTile,
+            squadId: b.squadId,
+            active: b.active,
           }),
         );
       }
@@ -2383,6 +2536,8 @@ export * from "./worker-bus";
 
 export type {
   AlertAction,
+  AquiferKind,
+  BreachObjective,
   BuildingStatus,
   CivCommand,
   CivEvent,
@@ -2405,6 +2560,8 @@ export type {
   SpatterFlag,
   SquadSchedule,
   StockpilePresetCode,
+  StratumLayer,
+  TerrainConstructKind,
   ThoughtKind,
   TileShape,
   UnitFaction,
