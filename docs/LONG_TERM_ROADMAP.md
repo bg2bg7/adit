@@ -17,7 +17,7 @@
 | Phase 6  | `docs/PHASE_6_TACTICAL_AI.md`              | Squad Brain, `RelationTable`, sparse combat influence maps, fog-fair sieges                                   | Complete |
 | Phase 7  | `docs/PHASE_7_VERTICAL_STACK.md`           | 96-Z vertical stack, Light/Heavy aquifers, self-healing blueprints, breach-and-seal                           | Complete |
 | Phase 8  | `docs/PHASE_8_GOVERNORS_ARENA.md`          | `GovernorPlugin` harness, Hell-invasion bot, `farm.toml`, ASCII timelapse                                     | Complete |
-| Phase 9  | `docs/PHASE_9_BULK_LOGISTICS_GAME_FEEL.md` | Bulk stack hauling, carts, staging tiles, chutes/hoists, stall diagnostics, social/calendar/ticker UX         | Next     |
+| Phase 9  | `docs/PHASE_9_BULK_LOGISTICS_GAME_FEEL.md` | **Slice 9.0 (Ready):** Early-game DF playability (embark camera/HUD/announcements, `q`/`j` recipes & orders, `d-t` trees, dwarf names/jobs, wagon/livestock); **Slices 9.1–9.3 (Deferred):** bulk hauling, diagnostics, site picker/weather/audio | Next     |
 | Phase 10 | `docs/PHASE_10_ENVIRONMENTAL_HAZARDS.md`   | Sparse mine gases & ventilation, roof stress/cave-ins, acoustics, hydrostatic pressure, spores, thermal bleed | Planned  |
 | Phase 11 | `docs/PHASE_11_TRADE_CIV_RELIGION.md`      | Trade Zone & standing contracts, tension-seeded 4-bucket `civ-core` growth, orthopraxic religion & justice    | Planned  |
 | Phase 12 | `docs/PHASE_12_ARTIFACTS_FREIGHT.md`       | Reproducible `farm.toml` chronicles/branching, abstracted point-to-point minecart routes                      | Planned  |
