@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   buildFrameGeometry,
@@ -5,6 +7,7 @@ import {
   createHeadlessRenderBackend,
   createSdl3RenderBackend,
   createTilesetManager,
+  getSdl3LibraryCandidates,
   handleKeyInput,
   handleMouseInput,
   reloadTileset,
@@ -23,8 +26,38 @@ import {
 } from "@adit/protocol";
 import { createStarterRawRegistry } from "@adit/raws";
 
-const REPO_ROOT = path.resolve(import.meta.dir, "..");
-const ASSETS_DIR = path.join(REPO_ROOT, "data", "assets");
+const IS_COMPILED_BINARY = import.meta.url.includes("$bunfs") || import.meta.url.includes("~BUN");
+
+function resolveAssetsDir(): string {
+  const candidates = [
+    path.join(path.dirname(process.execPath), "data", "assets"),
+    path.join(process.cwd(), "data", "assets"),
+    path.resolve(import.meta.dir, "..", "data", "assets"),
+  ];
+  for (const dir of candidates) {
+    if (existsSync(dir)) return dir;
+  }
+  return path.resolve(import.meta.dir, "..", "data", "assets");
+}
+
+function createBundledWorkers(): {
+  readonly fortWorker: Worker;
+  readonly macroWorker: Worker;
+  readonly persistWorker: Worker;
+} {
+  if (IS_COMPILED_BINARY) {
+    return {
+      fortWorker: new Worker("./workers/fortress-worker.ts"),
+      macroWorker: new Worker("./workers/macro-world-worker.ts"),
+      persistWorker: new Worker("./workers/persistence-worker.ts"),
+    };
+  }
+  return {
+    fortWorker: new Worker(new URL("./workers/fortress-worker.ts", import.meta.url).href),
+    macroWorker: new Worker(new URL("./workers/macro-world-worker.ts", import.meta.url).href),
+    persistWorker: new Worker(new URL("./workers/persistence-worker.ts", import.meta.url).href),
+  };
+}
 
 export async function runClientLauncher(args: readonly string[]): Promise<void> {
   const headless = args.includes("--headless") || args.includes("--smoke");
@@ -35,19 +68,19 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
   const socketPath = socketIdx >= 0 ? args[socketIdx + 1] : undefined;
 
   const raws = createStarterRawRegistry();
-  const tilesetMgr = createTilesetManager(ASSETS_DIR);
+  const tilesetMgr = createTilesetManager(resolveAssetsDir());
   const commandRing = createCommandRingBuffer();
   const snapshotBuf = createDoubleBufferedSnapshot(48, 30);
 
-  const backend = headless
-    ? createHeadlessRenderBackend()
-    : (createSdl3RenderBackend() ?? createHeadlessRenderBackend());
+  let backend = headless ? createHeadlessRenderBackend() : createSdl3RenderBackend();
+  if (backend === null) {
+    console.error(
+      `[adit] SDL3 library not found (tried: ${getSdl3LibraryCandidates().join(", ")}). Falling back to headless backend.`,
+    );
+    backend = createHeadlessRenderBackend();
+  }
 
-  const fortWorker = new Worker(new URL("./workers/fortress-worker.ts", import.meta.url).href);
-  const macroWorker = new Worker(new URL("./workers/macro-world-worker.ts", import.meta.url).href);
-  const persistWorker = new Worker(
-    new URL("./workers/persistence-worker.ts", import.meta.url).href,
-  );
+  const { fortWorker, macroWorker, persistWorker } = createBundledWorkers();
 
   const seed = 0x0ad17202;
   let nextReq = 1;
@@ -261,12 +294,12 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
           fortWorker.postMessage({
             type: "REQUEST_SAVE",
             requestId: reqId,
-            filePath: "/tmp/adit-autosave.adiz",
+            filePath: path.join(tmpdir(), "adit-autosave.adiz"),
           });
           macroWorker.postMessage({
             type: "REQUEST_CIV_SAVE",
             requestId: reqId + 1,
-            filePath: "/tmp/adit-autosave.adciv",
+            filePath: path.join(tmpdir(), "adit-autosave.adciv"),
           });
         } else if (act.kind === "QUIT") {
           running = false;
