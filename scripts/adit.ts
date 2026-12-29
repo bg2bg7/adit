@@ -45,18 +45,24 @@ function createBundledWorkers(): {
   readonly macroWorker: Worker;
   readonly persistWorker: Worker;
 } {
-  if (IS_COMPILED_BINARY) {
-    return {
-      fortWorker: new Worker("./workers/fortress-worker.ts"),
-      macroWorker: new Worker("./workers/macro-world-worker.ts"),
-      persistWorker: new Worker("./workers/persistence-worker.ts"),
+  const ext = IS_COMPILED_BINARY ? "js" : "ts";
+  const fortWorker = new Worker(new URL(`./workers/fortress-worker.${ext}`, import.meta.url).href);
+  const macroWorker = new Worker(
+    new URL(`./workers/macro-world-worker.${ext}`, import.meta.url).href,
+  );
+  const persistWorker = new Worker(
+    new URL(`./workers/persistence-worker.${ext}`, import.meta.url).href,
+  );
+  for (const [name, worker] of [
+    ["fortress-worker", fortWorker],
+    ["macro-world-worker", macroWorker],
+    ["persistence-worker", persistWorker],
+  ] as const) {
+    worker.onerror = (err) => {
+      console.error(`[adit] ${name} error:`, err.message);
     };
   }
-  return {
-    fortWorker: new Worker(new URL("./workers/fortress-worker.ts", import.meta.url).href),
-    macroWorker: new Worker(new URL("./workers/macro-world-worker.ts", import.meta.url).href),
-    persistWorker: new Worker(new URL("./workers/persistence-worker.ts", import.meta.url).href),
-  };
+  return { fortWorker, macroWorker, persistWorker };
 }
 
 export async function runClientLauncher(args: readonly string[]): Promise<void> {
