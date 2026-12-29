@@ -35,12 +35,16 @@ export {
 } from "./atlas";
 export {
   type BackendInputEvent,
+  convertRgba8ToFloatColors,
   createHeadlessRenderBackend,
   createSdl3RenderBackend,
+  decodeSdl3Event,
+  decodeSdl3Keycode,
   type HeadlessBackendState,
   type RenderBackend,
+  type Sdl3MouseDragState,
 } from "./backend";
-export { isSdl3Available, SDL3_REQUIRED_SYMBOLS } from "./ffi";
+export { getSdl3LibraryCandidates, isSdl3Available, SDL3_REQUIRED_SYMBOLS } from "./ffi";
 export {
   buildFrameGeometry,
   type FrameGeometry,

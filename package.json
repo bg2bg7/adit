@@ -16,7 +16,8 @@
     "bench:fort": "bun run scripts/bench-fort.ts",
     "gen:atlas": "bun run scripts/generate-atlas.ts",
     "adit": "bun run scripts/adit.ts",
-    "adit-ctl": "bun run scripts/adit-ctl.ts"
+    "adit-ctl": "bun run scripts/adit-ctl.ts",
+    "build:exe": "bun build --compile scripts/adit.ts scripts/workers/fortress-worker.ts scripts/workers/macro-world-worker.ts scripts/workers/persistence-worker.ts --outfile dist/adit"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.12",

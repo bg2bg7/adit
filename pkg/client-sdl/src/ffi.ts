@@ -1,8 +1,27 @@
 import { dlopen, FFIType, type Pointer, ptr } from "bun:ffi";
+import { existsSync } from "node:fs";
+import path from "node:path";
 
 export const SDL_INIT_VIDEO = 0x00000020;
 export const SDL_PIXELFORMAT_ABGR8888 = 0x16762004;
 export const SDL_TEXTUREACCESS_STATIC = 0;
+export const SDL_BLENDMODE_BLEND = 0x00000001;
+export const SDL_SCALEMODE_NEAREST = 0;
+
+export const SDL_EVENT_QUIT = 0x100;
+export const SDL_EVENT_WINDOW_CLOSE_REQUESTED = 0x203;
+export const SDL_EVENT_KEY_DOWN = 0x300;
+export const SDL_EVENT_MOUSE_BUTTON_DOWN = 0x401;
+export const SDL_EVENT_MOUSE_BUTTON_UP = 0x402;
+export const SDL_EVENT_MOUSE_WHEEL = 0x403;
+
+export const SDL_BUTTON_LEFT = 1;
+export const SDL_BUTTON_RIGHT = 3;
+
+export const SDL_MOUSEWHEEL_FLIPPED = 1;
+
+export const SDL_KMOD_SHIFT = 0x0003;
+export const SDL_KMOD_CTRL = 0x00c0;
 
 export interface Sdl3Symbols {
   readonly SDL_Init: (flags: number) => boolean;
@@ -22,6 +41,8 @@ export interface Sdl3Symbols {
     w: number,
     h: number,
   ) => Pointer | null;
+  readonly SDL_SetTextureBlendMode: (texture: Pointer, blendMode: number) => boolean;
+  readonly SDL_SetTextureScaleMode: (texture: Pointer, scaleMode: number) => boolean;
   readonly SDL_UpdateTexture: (
     texture: Pointer,
     rect: Pointer | null,
@@ -62,6 +83,8 @@ export const SDL3_REQUIRED_SYMBOLS: readonly string[] = Object.freeze([
   "SDL_Quit",
   "SDL_CreateWindowAndRenderer",
   "SDL_CreateTexture",
+  "SDL_SetTextureBlendMode",
+  "SDL_SetTextureScaleMode",
   "SDL_UpdateTexture",
   "SDL_SetRenderDrawColor",
   "SDL_RenderClear",
@@ -73,60 +96,102 @@ export const SDL3_REQUIRED_SYMBOLS: readonly string[] = Object.freeze([
   "SDL_DestroyWindow",
 ]);
 
+const SDL3_FFI_SPEC = {
+  SDL_Init: { args: [FFIType.u32], returns: FFIType.bool },
+  SDL_Quit: { args: [], returns: FFIType.void },
+  SDL_CreateWindowAndRenderer: {
+    args: [FFIType.ptr, FFIType.i32, FFIType.i32, FFIType.u64, FFIType.ptr, FFIType.ptr],
+    returns: FFIType.bool,
+  },
+  SDL_CreateTexture: {
+    args: [FFIType.ptr, FFIType.u32, FFIType.i32, FFIType.i32, FFIType.i32],
+    returns: FFIType.ptr,
+  },
+  SDL_SetTextureBlendMode: {
+    args: [FFIType.ptr, FFIType.u32],
+    returns: FFIType.bool,
+  },
+  SDL_SetTextureScaleMode: {
+    args: [FFIType.ptr, FFIType.i32],
+    returns: FFIType.bool,
+  },
+  SDL_UpdateTexture: {
+    args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.i32],
+    returns: FFIType.bool,
+  },
+  SDL_SetRenderDrawColor: {
+    args: [FFIType.ptr, FFIType.u8, FFIType.u8, FFIType.u8, FFIType.u8],
+    returns: FFIType.bool,
+  },
+  SDL_RenderClear: { args: [FFIType.ptr], returns: FFIType.bool },
+  SDL_RenderGeometryRaw: {
+    args: [
+      FFIType.ptr,
+      FFIType.ptr,
+      FFIType.ptr,
+      FFIType.i32,
+      FFIType.ptr,
+      FFIType.i32,
+      FFIType.ptr,
+      FFIType.i32,
+      FFIType.i32,
+      FFIType.ptr,
+      FFIType.i32,
+      FFIType.i32,
+    ],
+    returns: FFIType.bool,
+  },
+  SDL_RenderPresent: { args: [FFIType.ptr], returns: FFIType.bool },
+  SDL_PollEvent: { args: [FFIType.ptr], returns: FFIType.bool },
+  SDL_DestroyTexture: { args: [FFIType.ptr], returns: FFIType.void },
+  SDL_DestroyRenderer: { args: [FFIType.ptr], returns: FFIType.void },
+  SDL_DestroyWindow: { args: [FFIType.ptr], returns: FFIType.void },
+} as const;
+
+export function getSdl3LibraryCandidates(
+  platform: NodeJS.Platform = process.platform,
+  execDir: string = path.dirname(process.execPath),
+  cwd: string = process.cwd(),
+): readonly string[] {
+  const envOverride = process.env["ADIT_SDL3_PATH"];
+  const candidates: string[] = [];
+  if (envOverride !== undefined && envOverride.length > 0) {
+    candidates.push(envOverride);
+  }
+  const names =
+    platform === "win32"
+      ? ["SDL3.dll"]
+      : platform === "darwin"
+        ? ["libSDL3.0.dylib", "libSDL3.dylib"]
+        : ["libSDL3.so.0", "libSDL3.so"];
+
+  for (const name of names) {
+    const nearExec = path.join(execDir, name);
+    if (existsSync(nearExec)) candidates.push(nearExec);
+    const nearCwd = path.join(cwd, name);
+    if (nearCwd !== nearExec && existsSync(nearCwd)) candidates.push(nearCwd);
+  }
+  for (const name of names) {
+    candidates.push(name);
+  }
+  return candidates;
+}
+
 let cachedLibrary: Sdl3Symbols | null | undefined;
 
 export function tryLoadSdl3(): Sdl3Symbols | null {
   if (cachedLibrary !== undefined) return cachedLibrary;
-  try {
-    const lib = dlopen("libSDL3.so.0", {
-      SDL_Init: { args: [FFIType.u32], returns: FFIType.bool },
-      SDL_Quit: { args: [], returns: FFIType.void },
-      SDL_CreateWindowAndRenderer: {
-        args: [FFIType.ptr, FFIType.i32, FFIType.i32, FFIType.u64, FFIType.ptr, FFIType.ptr],
-        returns: FFIType.bool,
-      },
-      SDL_CreateTexture: {
-        args: [FFIType.ptr, FFIType.u32, FFIType.i32, FFIType.i32, FFIType.i32],
-        returns: FFIType.ptr,
-      },
-      SDL_UpdateTexture: {
-        args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.i32],
-        returns: FFIType.bool,
-      },
-      SDL_SetRenderDrawColor: {
-        args: [FFIType.ptr, FFIType.u8, FFIType.u8, FFIType.u8, FFIType.u8],
-        returns: FFIType.bool,
-      },
-      SDL_RenderClear: { args: [FFIType.ptr], returns: FFIType.bool },
-      SDL_RenderGeometryRaw: {
-        args: [
-          FFIType.ptr,
-          FFIType.ptr,
-          FFIType.ptr,
-          FFIType.i32,
-          FFIType.ptr,
-          FFIType.i32,
-          FFIType.ptr,
-          FFIType.i32,
-          FFIType.i32,
-          FFIType.ptr,
-          FFIType.i32,
-          FFIType.i32,
-        ],
-        returns: FFIType.bool,
-      },
-      SDL_RenderPresent: { args: [FFIType.ptr], returns: FFIType.bool },
-      SDL_PollEvent: { args: [FFIType.ptr], returns: FFIType.bool },
-      SDL_DestroyTexture: { args: [FFIType.ptr], returns: FFIType.void },
-      SDL_DestroyRenderer: { args: [FFIType.ptr], returns: FFIType.void },
-      SDL_DestroyWindow: { args: [FFIType.ptr], returns: FFIType.void },
-    });
-    cachedLibrary = lib.symbols as unknown as Sdl3Symbols;
-    return cachedLibrary;
-  } catch {
-    cachedLibrary = null;
-    return null;
+  for (const candidate of getSdl3LibraryCandidates()) {
+    try {
+      const lib = dlopen(candidate, SDL3_FFI_SPEC);
+      cachedLibrary = lib.symbols as unknown as Sdl3Symbols;
+      return cachedLibrary;
+    } catch {
+      // Try next library candidate.
+    }
   }
+  cachedLibrary = null;
+  return null;
 }
 
 export function isSdl3Available(): boolean {

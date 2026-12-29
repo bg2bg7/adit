@@ -3,12 +3,16 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   buildFrameGeometry,
+  convertRgba8ToFloatColors,
   createClientUiState,
   createHeadlessRenderBackend,
   createTilesetManager,
   decodePngRgba,
+  decodeSdl3Event,
+  decodeSdl3Keycode,
   encodePngRgba,
   getFilteredItems,
+  getSdl3LibraryCandidates,
   handleKeyInput,
   handleMouseInput,
   inspectCursorTile,
@@ -16,6 +20,7 @@ import {
   matchTilesetOverride,
   reloadTileset,
   SDL3_REQUIRED_SYMBOLS,
+  type Sdl3MouseDragState,
 } from "@adit/client-sdl";
 import { parseQuickfortCsv } from "@adit/plugins-std";
 import {
@@ -308,5 +313,120 @@ describe("@adit/client-sdl clean-room atlases, compositor, UI, and backend", () 
 
     handleKeyInput(ui, { key: "Escape" }, frame, raws);
     expect(ui.mode).toBe("NORMAL");
+  });
+
+  test("SDL3 library candidates resolve platform-specific shared library names", () => {
+    const winCandidates = getSdl3LibraryCandidates("win32", "/nonexistent", "/nonexistent");
+    expect(winCandidates).toContain("SDL3.dll");
+
+    const macCandidates = getSdl3LibraryCandidates("darwin", "/nonexistent", "/nonexistent");
+    expect(macCandidates).toContain("libSDL3.0.dylib");
+
+    const linuxCandidates = getSdl3LibraryCandidates("linux", "/nonexistent", "/nonexistent");
+    expect(linuxCandidates).toContain("libSDL3.so.0");
+  });
+
+  test("convertRgba8ToFloatColors converts packed RGBA8 to normalized SDL_FColor floats and reuses buffers", () => {
+    const src = new Uint8Array([0, 255, 128, 64]);
+    const out = convertRgba8ToFloatColors(src);
+    expect(out.length).toBe(4);
+    expect(out[0]).toBeCloseTo(0, 6);
+    expect(out[1]).toBeCloseTo(1, 6);
+    expect(out[2]).toBeCloseTo(128 / 255, 6);
+    expect(out[3]).toBeCloseTo(64 / 255, 6);
+
+    const reused = convertRgba8ToFloatColors(new Uint8Array([255, 0, 255, 0]), out);
+    expect(reused).toBe(out);
+    expect(reused[0]).toBeCloseTo(1, 6);
+    expect(reused[1]).toBeCloseTo(0, 6);
+  });
+
+  test("decodeSdl3Keycode and decodeSdl3Event map SDL3 binary events to keyboard, mouse, and quit inputs", () => {
+    // Keycode mapping (special keys, shifted letters, shifted symbols).
+    expect(decodeSdl3Keycode(0x0d, 0)).toEqual({ key: "Enter" });
+    expect(decodeSdl3Keycode(0x1b, 0)).toEqual({ key: "Escape" });
+    expect(decodeSdl3Keycode(0x4000003e, 0)).toEqual({ key: "F5" });
+    expect(decodeSdl3Keycode(0x40000050, 0)).toEqual({ key: "ArrowLeft" });
+    expect(decodeSdl3Keycode(0x6c, 0x0001)).toEqual({ key: "L", shift: true });
+    expect(decodeSdl3Keycode(0x2c, 0x0001)).toEqual({ key: "<", shift: true });
+    expect(decodeSdl3Keycode(0x2e, 0x0002)).toEqual({ key: ">", shift: true });
+
+    const drag: Sdl3MouseDragState = { leftDown: false, downX: 0, downY: 0 };
+    const buf = new Uint8Array(128);
+    const view = new DataView(buf.buffer);
+
+    // SDL_EVENT_QUIT (0x100) and SDL_EVENT_WINDOW_CLOSE_REQUESTED (0x203).
+    view.setUint32(0, 0x100, true);
+    expect(decodeSdl3Event(buf, drag)).toEqual([{ kind: "QUIT" }]);
+    view.setUint32(0, 0x203, true);
+    expect(decodeSdl3Event(buf, drag)).toEqual([{ kind: "QUIT" }]);
+
+    // SDL_EVENT_KEY_DOWN (0x300): key='d' (0x64), mod=0.
+    buf.fill(0);
+    view.setUint32(0, 0x300, true);
+    view.setUint32(28, 0x64, true);
+    view.setUint16(32, 0, true);
+    expect(decodeSdl3Event(buf, drag)).toEqual([{ kind: "KEY", event: { key: "d" } }]);
+
+    // Left click (down then up within drag threshold -> CLICK).
+    buf.fill(0);
+    view.setUint32(0, 0x401, true);
+    view.setUint8(24, 1);
+    view.setFloat32(28, 36, true);
+    view.setFloat32(32, 54, true);
+    expect(decodeSdl3Event(buf, drag)).toEqual([]);
+
+    buf.fill(0);
+    view.setUint32(0, 0x402, true);
+    view.setUint8(24, 1);
+    view.setFloat32(28, 38, true);
+    view.setFloat32(32, 54, true);
+    expect(decodeSdl3Event(buf, drag)).toEqual([
+      { kind: "MOUSE", event: { kind: "CLICK", pixelX: 38, pixelY: 54 } },
+    ]);
+
+    // Left drag (down then up beyond threshold -> DRAG_START + DRAG_END).
+    buf.fill(0);
+    view.setUint32(0, 0x401, true);
+    view.setUint8(24, 1);
+    view.setFloat32(28, 18, true);
+    view.setFloat32(32, 18, true);
+    expect(decodeSdl3Event(buf, drag)).toEqual([]);
+
+    buf.fill(0);
+    view.setUint32(0, 0x402, true);
+    view.setUint8(24, 1);
+    view.setFloat32(28, 72, true);
+    view.setFloat32(32, 54, true);
+    expect(decodeSdl3Event(buf, drag)).toEqual([
+      { kind: "MOUSE", event: { kind: "DRAG_START", pixelX: 18, pixelY: 18 } },
+      { kind: "MOUSE", event: { kind: "DRAG_END", pixelX: 72, pixelY: 54 } },
+    ]);
+
+    // Right click -> RIGHT_CLICK.
+    buf.fill(0);
+    view.setUint32(0, 0x401, true);
+    view.setUint8(24, 3);
+    view.setFloat32(28, 90, true);
+    view.setFloat32(32, 18, true);
+    expect(decodeSdl3Event(buf, drag)).toEqual([
+      { kind: "MOUSE", event: { kind: "RIGHT_CLICK", pixelX: 90, pixelY: 18 } },
+    ]);
+
+    // Mouse wheel up (y=+1 normal -> deltaY=-1) and flipped (y=+1 flipped -> deltaY=+1).
+    buf.fill(0);
+    view.setUint32(0, 0x403, true);
+    view.setFloat32(28, 1, true);
+    view.setUint32(32, 0, true);
+    view.setFloat32(36, 40, true);
+    view.setFloat32(40, 60, true);
+    expect(decodeSdl3Event(buf, drag)).toEqual([
+      { kind: "MOUSE", event: { kind: "WHEEL", pixelX: 40, pixelY: 60, deltaY: -1 } },
+    ]);
+
+    view.setUint32(32, 1, true); // SDL_MOUSEWHEEL_FLIPPED
+    expect(decodeSdl3Event(buf, drag)).toEqual([
+      { kind: "MOUSE", event: { kind: "WHEEL", pixelX: 40, pixelY: 60, deltaY: 1 } },
+    ]);
   });
 });
