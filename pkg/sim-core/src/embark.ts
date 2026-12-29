@@ -1,5 +1,6 @@
 import type { RawRegistry } from "@adit/raws";
 import {
+  getWorkshopTypeDef,
   type MaterialId,
   NO_ITEM_TYPE,
   requireCreatureTypeId,
@@ -8,6 +9,7 @@ import {
 } from "@adit/raws";
 import {
   AquiferKind,
+  coordsToIndex,
   isTileWalkable,
   LiquidKind,
   SpatterFlag,
@@ -21,6 +23,7 @@ import {
   setTileStratumLayer,
   TileShape,
 } from "./grid";
+import { SurfacePlantKind, setSurfacePlant } from "./plants";
 import { nextInt } from "./prng";
 import { rebuildAllRegions } from "./regions";
 import {
@@ -30,6 +33,7 @@ import {
   spawnUnit,
   type WorldState,
 } from "./sim";
+import { BuildingStatus, createBuildingRecord } from "./stores/buildings";
 
 export interface EmbarkOptions {
   readonly width: number;
@@ -545,7 +549,7 @@ function generateVerticalStackWorld(options: EmbarkOptions): WorldState {
     setTileLiquid(grid, mg.x, mg.y, mg.z, 7, LiquidKind.MAGMA);
   }
 
-  // Scatter surface timber logs.
+  // Scatter standing surface trees & wild edible shrubs in sparse surfacePlants store.
   let treesPlaced = 0;
   for (let i = 0; i < 60 && treesPlaced < 18; i++) {
     const tx = 2 + nextInt(world.prng, Math.max(1, width - 4));
@@ -558,8 +562,34 @@ function generateVerticalStackWorld(options: EmbarkOptions): WorldState {
       distCenter < 9 ? 0 : Math.round((smoothNoise2D(tx, ty, 16, seedLow + 17) - 0.5) * 3);
     const tz = Math.max(surfaceBottomZ + 2, Math.min(depth - 2, baseSurfaceZ + hillOffset));
     if (!isTileWalkable(grid, tx, ty, tz)) continue;
-    spawnOrMergeItemOnTile(world, logType, oakWood, 2, tx, ty, tz);
+    const ti = coordsToIndex(grid, tx, ty, tz);
+    if (world.surfacePlants.has(ti)) continue;
+    setSurfacePlant(
+      world.surfacePlants,
+      ti,
+      SurfacePlantKind.TREE,
+      oakWood,
+      3 + nextInt(world.prng, 2),
+    );
     treesPlaced++;
+  }
+
+  let shrubsPlaced = 0;
+  for (let i = 0; i < 60 && shrubsPlaced < 14; i++) {
+    const sx = 2 + nextInt(world.prng, Math.max(1, width - 4));
+    const sy = 2 + nextInt(world.prng, Math.max(1, height - 4));
+    const by = brookYAtX[sx] ?? brookBaseY;
+    if (Math.abs(sy - by) <= 1) continue;
+    const distCenter = Math.hypot(sx - centerX, sy - centerY);
+    if (distCenter < 5) continue;
+    const hillOffset =
+      distCenter < 9 ? 0 : Math.round((smoothNoise2D(sx, sy, 16, seedLow + 17) - 0.5) * 3);
+    const sz = Math.max(surfaceBottomZ + 2, Math.min(depth - 2, baseSurfaceZ + hillOffset));
+    if (!isTileWalkable(grid, sx, sy, sz)) continue;
+    const ti = coordsToIndex(grid, sx, sy, sz);
+    if (world.surfacePlants.has(ti)) continue;
+    setSurfacePlant(world.surfacePlants, ti, SurfacePlantKind.SHRUB, plumpHelmet, 2);
+    shrubsPlaced++;
   }
 
   // Scatter Cavern 1 plump helmets, seeds, and subterranean logs.
@@ -583,6 +613,28 @@ function generateVerticalStackWorld(options: EmbarkOptions): WorldState {
     }
   }
 
+  // Spawn pre-completed wooden Embark Wagon on the flat surface clearing.
+  const wagonDef = getWorkshopTypeDef(raws, world.embarkWagonWorkshopTypeId);
+  const wagonId = createBuildingRecord(
+    world.buildings,
+    world.grid,
+    world.embarkWagonWorkshopTypeId,
+    centerX - 1,
+    centerY,
+    baseSurfaceZ,
+    wagonDef.width,
+    wagonDef.height,
+    0,
+    false,
+    false,
+    0,
+  );
+  if (wagonId !== null) {
+    world.buildings.columns.status[wagonId] = BuildingStatus.COMPLETE;
+    world.buildings.columns.materialId[wagonId] = oakWood;
+    world.buildings.columns.buildTicksRemaining[wagonId] = 0;
+  }
+
   // Spawn starter crew & embark supplies on the flat surface clearing.
   const dwarfCount = Math.max(1, options.dwarfCount ?? 7);
   for (let i = 0; i < dwarfCount; i++) {
@@ -595,12 +647,20 @@ function generateVerticalStackWorld(options: EmbarkOptions): WorldState {
     const sz = Math.max(surfaceBottomZ + 2, Math.min(depth - 2, baseSurfaceZ + ho));
     spawnUnit(world, world.dwarfCreatureTypeId, sx, sy, sz);
   }
+  const sheepType = requireCreatureTypeId(raws, "SHEEP");
+  const poultryType = requireCreatureTypeId(raws, "POULTRY");
+  spawnUnit(world, sheepType, centerX - 2, centerY + 2, baseSurfaceZ);
+  spawnUnit(world, sheepType, centerX - 1, centerY + 2, baseSurfaceZ);
+  spawnUnit(world, poultryType, centerX + 1, centerY + 2, baseSurfaceZ);
+  spawnUnit(world, poultryType, centerX + 2, centerY + 2, baseSurfaceZ);
+
+  spawnOrMergeItemOnTile(world, world.axeItemTypeId, iron, 1, centerX - 1, centerY, baseSurfaceZ);
   spawnOrMergeItemOnTile(world, world.pickItemTypeId, iron, 1, centerX, centerY, baseSurfaceZ);
   spawnOrMergeItemOnTile(world, world.pickItemTypeId, iron, 1, centerX + 1, centerY, baseSurfaceZ);
   spawnOrMergeItemOnTile(world, drinkType, wine, 20, centerX - 1, centerY + 1, baseSurfaceZ);
   spawnOrMergeItemOnTile(world, plantType, plumpHelmet, 20, centerX, centerY + 1, baseSurfaceZ);
   spawnOrMergeItemOnTile(world, seedType, plumpHelmet, 15, centerX + 1, centerY + 1, baseSurfaceZ);
-  spawnOrMergeItemOnTile(world, logType, oakWood, 15, centerX + 2, centerY, baseSurfaceZ);
+  spawnOrMergeItemOnTile(world, logType, oakWood, 25, centerX + 2, centerY, baseSurfaceZ);
 
   // Spawn unrevealed Upper Caves CAVE_STALKER ambush pack(s).
   if (upperFloors.length > 0) {
@@ -866,20 +926,47 @@ export function generateEmbarkWorld(options: EmbarkOptions): WorldState {
     setTileSpatter(world.grid, m.x, m.y, m.z, SpatterFlag.MUD);
   }
 
-  // Scatter surface timber logs as harvestable wood supply.
+  // Scatter standing surface trees & wild edible shrubs in sparse surfacePlants store.
   let treesPlaced = 0;
   for (let i = 0; i < 60 && treesPlaced < 18; i++) {
     const tx = 2 + nextInt(world.prng, Math.max(1, width - 4));
     const ty = 2 + nextInt(world.prng, Math.max(1, height - 4));
     const by = brookYAtX[tx] ?? brookBaseY;
     if (Math.abs(ty - by) <= 1) continue;
-    if (Math.hypot(tx - centerX, ty - centerY) < 6) continue;
     const distCenter = Math.hypot(tx - centerX, ty - centerY);
+    if (distCenter < 6) continue;
     const hillOffset =
       distCenter < 9 ? 0 : Math.round((smoothNoise2D(tx, ty, 16, seedLow + 17) - 0.5) * 2);
     const tz = Math.max(cavernZ + 6, Math.min(depth - 2, baseSurfaceZ + hillOffset));
-    spawnOrMergeItemOnTile(world, logType, oakWood, 2, tx, ty, tz);
+    if (!isTileWalkable(world.grid, tx, ty, tz)) continue;
+    const ti = coordsToIndex(world.grid, tx, ty, tz);
+    if (world.surfacePlants.has(ti)) continue;
+    setSurfacePlant(
+      world.surfacePlants,
+      ti,
+      SurfacePlantKind.TREE,
+      oakWood,
+      3 + nextInt(world.prng, 2),
+    );
     treesPlaced++;
+  }
+
+  let shrubsPlaced = 0;
+  for (let i = 0; i < 60 && shrubsPlaced < 14; i++) {
+    const sx = 2 + nextInt(world.prng, Math.max(1, width - 4));
+    const sy = 2 + nextInt(world.prng, Math.max(1, height - 4));
+    const by = brookYAtX[sx] ?? brookBaseY;
+    if (Math.abs(sy - by) <= 1) continue;
+    const distCenter = Math.hypot(sx - centerX, sy - centerY);
+    if (distCenter < 5) continue;
+    const hillOffset =
+      distCenter < 9 ? 0 : Math.round((smoothNoise2D(sx, sy, 16, seedLow + 17) - 0.5) * 2);
+    const sz = Math.max(cavernZ + 6, Math.min(depth - 2, baseSurfaceZ + hillOffset));
+    if (!isTileWalkable(world.grid, sx, sy, sz)) continue;
+    const ti = coordsToIndex(world.grid, sx, sy, sz);
+    if (world.surfacePlants.has(ti)) continue;
+    setSurfacePlant(world.surfacePlants, ti, SurfacePlantKind.SHRUB, plumpHelmet, 2);
+    shrubsPlaced++;
   }
 
   // Scatter cavern plump helmets and seeds.
@@ -897,6 +984,28 @@ export function generateEmbarkWorld(options: EmbarkOptions): WorldState {
     }
   }
 
+  // Spawn pre-completed wooden Embark Wagon at the flat center clearing.
+  const wagonDef = getWorkshopTypeDef(raws, world.embarkWagonWorkshopTypeId);
+  const wagonId = createBuildingRecord(
+    world.buildings,
+    world.grid,
+    world.embarkWagonWorkshopTypeId,
+    centerX - 1,
+    centerY,
+    baseSurfaceZ,
+    wagonDef.width,
+    wagonDef.height,
+    0,
+    false,
+    false,
+    0,
+  );
+  if (wagonId !== null) {
+    world.buildings.columns.status[wagonId] = BuildingStatus.COMPLETE;
+    world.buildings.columns.materialId[wagonId] = oakWood;
+    world.buildings.columns.buildTicksRemaining[wagonId] = 0;
+  }
+
   // Spawn starter crew & embark supplies at the flat center clearing.
   const dwarfCount = Math.max(1, options.dwarfCount ?? 7);
   for (let i = 0; i < dwarfCount; i++) {
@@ -904,12 +1013,20 @@ export function generateEmbarkWorld(options: EmbarkOptions): WorldState {
     const dy = Math.floor(i / 4) - 1;
     spawnUnit(world, world.dwarfCreatureTypeId, centerX + dx, centerY + dy, baseSurfaceZ);
   }
+  const sheepType = requireCreatureTypeId(raws, "SHEEP");
+  const poultryType = requireCreatureTypeId(raws, "POULTRY");
+  spawnUnit(world, sheepType, centerX - 2, centerY + 2, baseSurfaceZ);
+  spawnUnit(world, sheepType, centerX - 1, centerY + 2, baseSurfaceZ);
+  spawnUnit(world, poultryType, centerX + 1, centerY + 2, baseSurfaceZ);
+  spawnUnit(world, poultryType, centerX + 2, centerY + 2, baseSurfaceZ);
+
+  spawnOrMergeItemOnTile(world, world.axeItemTypeId, iron, 1, centerX - 1, centerY, baseSurfaceZ);
   spawnOrMergeItemOnTile(world, world.pickItemTypeId, iron, 1, centerX, centerY, baseSurfaceZ);
   spawnOrMergeItemOnTile(world, world.pickItemTypeId, iron, 1, centerX + 1, centerY, baseSurfaceZ);
   spawnOrMergeItemOnTile(world, drinkType, wine, 20, centerX - 1, centerY + 1, baseSurfaceZ);
   spawnOrMergeItemOnTile(world, plantType, plumpHelmet, 20, centerX, centerY + 1, baseSurfaceZ);
   spawnOrMergeItemOnTile(world, seedType, plumpHelmet, 15, centerX + 1, centerY + 1, baseSurfaceZ);
-  spawnOrMergeItemOnTile(world, logType, oakWood, 15, centerX + 2, centerY, baseSurfaceZ);
+  spawnOrMergeItemOnTile(world, logType, oakWood, 25, centerX + 2, centerY, baseSurfaceZ);
 
   return world;
 }

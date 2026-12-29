@@ -32,6 +32,7 @@ import {
   LABOR_BIT_MEDICAL,
   LABOR_BIT_METALCRAFT,
   LABOR_BIT_MINING,
+  LABOR_BIT_WOODCUTTING,
   MAT_AIR,
   type MaterialId,
   NO_BUILDING,
@@ -163,6 +164,7 @@ import {
   findPath3D,
   type PathScratch,
 } from "./pathfinding";
+import { removeSurfacePlant, type SurfacePlantEntry, SurfacePlantKind } from "./plants";
 import { createPrng, nextInt, type PrngState } from "./prng";
 import {
   createRegionIndex,
@@ -311,7 +313,7 @@ import {
   yieldBreachGuardForMason,
 } from "./tactics";
 
-export const SIM_SCHEMA_VERSION = 6;
+export const SIM_SCHEMA_VERSION = 7;
 export const HAUL_BATCH_SIZE = 10;
 export const WORK_ORDER_EVAL_INTERVAL = 20;
 export const THIRST_THRESHOLD = 400;
@@ -368,6 +370,8 @@ export const JobKind = {
   SAPPER_BREACH: 30,
   RETREAT_EDGE: 31,
   CONSTRUCT_TERRAIN: 32,
+  CHOP_TREE: 33,
+  GATHER_PLANT: 34,
 } as const;
 export type JobKind = (typeof JobKind)[keyof typeof JobKind];
 
@@ -440,6 +444,8 @@ export const UNIT_COLUMN_SPECS = [
   { name: "ownedLuxuries", dtype: "u8" },
   { name: "pastureTimer", dtype: "u16" },
   { name: "skillTactics", dtype: "u8" },
+  { name: "skillWoodcutting", dtype: "u8" },
+  { name: "nameSeed", dtype: "u32" },
 ] as const satisfies readonly ColumnSpec[];
 
 export const ITEM_COLUMN_SPECS = [
@@ -539,12 +545,19 @@ export interface WorldState {
   readonly designatedTiles: Set<TileIndex>;
   /** Pending terrain construction designations (`WALL`, `FLOOR`, stairs). */
   readonly constructions: Map<TileIndex, ConstructionPlan>;
+  /** Sparse standing surface trees and wild shrubs (plain-data; never overlaps TileFlag/tileMeta). */
+  readonly surfacePlants: Map<TileIndex, SurfacePlantEntry>;
   /** Transient reusable A* scratch buffer (not serialized or hashed). */
   readonly pathScratch: PathScratch;
   /** Non-hashed, non-serialized observational counters reset at the start of every stepWorld(). */
   tickDiagnostics?: TickDiagnostics | undefined;
   /** Convenience cached raw IDs. */
   readonly pickItemTypeId: ItemTypeId;
+  readonly axeItemTypeId: ItemTypeId;
+  readonly logItemTypeId: ItemTypeId;
+  readonly oakWoodMaterialId: MaterialId;
+  readonly plumpHelmetMaterialId: MaterialId;
+  readonly embarkWagonWorkshopTypeId: WorkshopTypeId;
   readonly dwarfCreatureTypeId: CreatureTypeId;
   readonly raiderCreatureTypeId: CreatureTypeId;
   readonly drinkItemTypeId: ItemTypeId;
@@ -609,6 +622,7 @@ export type ReadonlyWorldState = {
   readonly surfaceFreezeActive: boolean;
   readonly designatedTiles: ReadonlySet<TileIndex>;
   readonly constructions: ReadonlyMap<TileIndex, ConstructionPlan>;
+  readonly surfacePlants: ReadonlyMap<TileIndex, SurfacePlantEntry>;
 };
 
 export type DebugEntityKind =
@@ -666,7 +680,8 @@ export type DebugEntityKind =
   | "CROSSBOW"
   | "BOLT"
   | "WARHORN"
-  | "POLEARM";
+  | "POLEARM"
+  | "AXE";
 
 export type SimCommand =
   | {
@@ -1431,9 +1446,15 @@ export function createWorld(options: {
     surfaceFreezeActive: false,
     designatedTiles: new Set<TileIndex>(),
     constructions: new Map<TileIndex, ConstructionPlan>(),
+    surfacePlants: new Map<TileIndex, SurfacePlantEntry>(),
     pathScratch: createPathScratch(grid.tileCount),
     tickDiagnostics: { hellAiTicks: 0, hellFluidTicks: 0, hellTempTicks: 0 },
     pickItemTypeId: requireItemTypeId(raws, "PICK"),
+    axeItemTypeId: requireItemTypeId(raws, "AXE"),
+    logItemTypeId: requireItemTypeId(raws, "LOG"),
+    oakWoodMaterialId: requireMaterialId(raws, "OAK_WOOD"),
+    plumpHelmetMaterialId: requireMaterialId(raws, "PLUMP_HELMET"),
+    embarkWagonWorkshopTypeId: requireWorkshopTypeId(raws, "EMBARK_WAGON"),
     dwarfCreatureTypeId: requireCreatureTypeId(raws, "DWARF"),
     raiderCreatureTypeId: requireCreatureTypeId(raws, "GOBLIN_RAIDER"),
     drinkItemTypeId: requireItemTypeId(raws, "DRINK"),
@@ -1528,7 +1549,11 @@ export function applyTileGeometryAndUpdateRegions(
   const changedTiles: TileIndex[] = [];
   for (const ch of changes) {
     setTileGeometry(world.grid, ch.x, ch.y, ch.z, ch.shape, ch.materialId, ch.naturalFlag);
-    changedTiles.push(coordsToIndex(world.grid, ch.x, ch.y, ch.z));
+    const ti = coordsToIndex(world.grid, ch.x, ch.y, ch.z);
+    if (!isTileWalkableAt(world.grid, ti)) {
+      world.surfacePlants.delete(ti);
+    }
+    changedTiles.push(ti);
   }
   updateRegionsForChangedTiles(
     world.grid,
@@ -1612,6 +1637,14 @@ export function spawnUnit(
   c.shopCooldown[id] = 0;
   c.ownedLuxuries[id] = 0;
   c.pastureTimer[id] = 0;
+  c.skillTactics[id] = 0;
+  c.skillWoodcutting[id] = 0;
+  const prngW0 = (world.prng.words[0] ?? 0) >>> 0;
+  const prngW1 = (world.prng.words[1] ?? 0) >>> 0;
+  let ns = (prngW0 ^ Math.imul(prngW1, 0x9e3779b1) ^ Math.imul(id, 0x85ebca6b)) >>> 0;
+  ns = Math.imul(ns ^ (ns >>> 16), 0x85ebca6b) >>> 0;
+  ns = Math.imul(ns ^ (ns >>> 13), 0xc2b2ae35) >>> 0;
+  c.nameSeed[id] = (ns ^ (ns >>> 16)) >>> 0;
   return id;
 }
 
@@ -1811,6 +1844,18 @@ function unitHasMiningTool(world: WorldState, unitId: UnitId): boolean {
   return false;
 }
 
+function unitHasWoodcuttingTool(world: WorldState, unitId: UnitId): boolean {
+  const equipped = getUnitEquippedItems(world.placement, unitId);
+  for (const itemId of equipped) {
+    if (getU8(world.items.columns.alive, itemId) === 0) continue;
+    const typeId = asItemTypeId(getU16(world.items.columns.itemTypeId, itemId));
+    if (getItemTypeDef(world.raws, typeId).isWoodcuttingTool) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function canDesignateTile(
   world: WorldState,
   x: number,
@@ -1834,6 +1879,14 @@ function canDesignateTile(
       if (shape !== TileShape.FLOOR && shape !== TileShape.SOLID_WALL) return false;
       const flags = getTileFlagsAt(world.grid, coordsToIndex(world.grid, x, y, z));
       return (flags & TileFlag.SMOOTHED) === 0;
+    }
+    case DesignationFlag.CHOP_TREE: {
+      const ti = coordsToIndex(world.grid, x, y, z);
+      return world.surfacePlants.get(ti)?.kind === SurfacePlantKind.TREE;
+    }
+    case DesignationFlag.GATHER_PLANT: {
+      const ti = coordsToIndex(world.grid, x, y, z);
+      return world.surfacePlants.get(ti)?.kind === SurfacePlantKind.SHRUB;
     }
     default:
       return assertNever(designation);
@@ -2197,6 +2250,8 @@ function getUnitSkillForLabor(world: WorldState, unitId: UnitId, laborBit: numbe
       return getU8(uc.skillMedical, unitId);
     case LABOR_BIT_METALCRAFT:
       return getU8(uc.skillMetalcraft, unitId);
+    case LABOR_BIT_WOODCUTTING:
+      return getU8(uc.skillWoodcutting, unitId);
     default:
       return 0;
   }
@@ -2244,6 +2299,9 @@ function incrementUnitSkill(world: WorldState, unitId: UnitId, laborBit: number)
       break;
     case LABOR_BIT_METALCRAFT:
       bump(uc.skillMetalcraft);
+      break;
+    case LABOR_BIT_WOODCUTTING:
+      bump(uc.skillWoodcutting);
       break;
     default:
       break;
@@ -2423,6 +2481,26 @@ function findAdjacentWalkableTile(world: WorldState, tileIdx: TileIndex): TileIn
   return null;
 }
 
+function clearSurfacePlantAndDesignationAt(
+  world: WorldState,
+  tileIdx: TileIndex,
+  events: SimEvent[],
+): void {
+  world.surfacePlants.delete(tileIdx);
+  const desig = getTileDesignationAt(world.grid, tileIdx);
+  if (desig === DesignationFlag.CHOP_TREE || desig === DesignationFlag.GATHER_PLANT) {
+    setTileDesignationAt(world.grid, tileIdx, DesignationFlag.NONE);
+    world.designatedTiles.delete(tileIdx);
+    const rj = getReservingJob(world.reservations, ResourceKind.TILE, tileIdx);
+    if (rj !== NO_JOB) {
+      const rjKind = getU8(world.jobs.columns.kind, rj);
+      if (rjKind === JobKind.CHOP_TREE || rjKind === JobKind.GATHER_PLANT) {
+        cancelJob(world, rj, "INVALID_TARGET", events);
+      }
+    }
+  }
+}
+
 export function syncBarrierTileFlagsAndRegions(
   world: WorldState,
   buildingId: BuildingId,
@@ -2513,6 +2591,7 @@ export function syncBarrierTileFlagsAndRegions(
   // Displace or crush units/items on tiles that became non-walkable.
   for (const idx of changedTiles) {
     if (isTileWalkableAt(world.grid, idx)) continue;
+    clearSurfacePlantAndDesignationAt(world, idx, events);
     const x = indexToX(world.grid, idx);
     const y = indexToY(world.grid, idx);
     const z = indexToZ(world.grid, idx);
@@ -2772,6 +2851,7 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
           BOLT: "IRON",
           WARHORN: "LIMESTONE",
           POLEARM: "STEEL",
+          AXE: "IRON",
         };
         const mat = requireMaterialId(world.raws, cmd.materialCode ?? defaultMat[cmd.entityKind]);
         const itemType = requireItemTypeId(world.raws, cmd.entityKind);
@@ -2983,6 +3063,25 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
         }
         syncBarrierTileFlagsAndRegions(world, cmd.buildingId, events, true);
         removeLinksForBuilding(world.links, cmd.buildingId);
+
+        const wsTypeId = asWorkshopTypeId(
+          getU16(world.buildings.columns.workshopTypeId, cmd.buildingId),
+        );
+        const status = getU8(world.buildings.columns.status, cmd.buildingId) as BuildingStatus;
+        if (wsTypeId === world.embarkWagonWorkshopTypeId && status === BuildingStatus.COMPLETE) {
+          const center = getBuildingCenterTile(world.buildings, world.grid, cmd.buildingId);
+          const rawMat = asMaterialId(getU16(world.buildings.columns.materialId, cmd.buildingId));
+          const matId = rawMat !== MAT_AIR ? rawMat : world.oakWoodMaterialId;
+          spawnOrMergeItemOnTile(
+            world,
+            world.logItemTypeId,
+            matId,
+            4,
+            indexToX(world.grid, center),
+            indexToY(world.grid, center),
+            indexToZ(world.grid, center),
+          );
+        }
       }
       removeBuildingRecord(world.buildings, world.grid, cmd.buildingId);
       break;
@@ -5774,6 +5873,8 @@ function assignJobs(world: WorldState): void {
   // Build per-tick candidate lists once (O(N), not O(Units * N)).
   const miningTargets: TileIndex[] = [];
   const smoothTargets: TileIndex[] = [];
+  const chopTreeTargets: TileIndex[] = [];
+  const gatherPlantTargets: TileIndex[] = [];
   if (world.designatedTiles.size > 0) {
     for (const tileIdx of world.designatedTiles) {
       if (isResourceReserved(world.reservations, ResourceKind.TILE, tileIdx)) continue;
@@ -5784,6 +5885,20 @@ function assignJobs(world: WorldState): void {
       }
       if (desig === DesignationFlag.SMOOTH) {
         smoothTargets.push(tileIdx);
+      } else if (desig === DesignationFlag.CHOP_TREE) {
+        if (world.surfacePlants.get(tileIdx)?.kind === SurfacePlantKind.TREE) {
+          chopTreeTargets.push(tileIdx);
+        } else {
+          setTileDesignationAt(world.grid, tileIdx, DesignationFlag.NONE);
+          world.designatedTiles.delete(tileIdx);
+        }
+      } else if (desig === DesignationFlag.GATHER_PLANT) {
+        if (world.surfacePlants.get(tileIdx)?.kind === SurfacePlantKind.SHRUB) {
+          gatherPlantTargets.push(tileIdx);
+        } else {
+          setTileDesignationAt(world.grid, tileIdx, DesignationFlag.NONE);
+          world.designatedTiles.delete(tileIdx);
+        }
       } else {
         miningTargets.push(tileIdx);
       }
@@ -5791,6 +5906,8 @@ function assignJobs(world: WorldState): void {
   }
   miningTargets.sort((a, b) => a - b);
   smoothTargets.sort((a, b) => a - b);
+  chopTreeTargets.sort((a, b) => a - b);
+  gatherPlantTargets.sort((a, b) => a - b);
 
   const prioritySealTargets: TileIndex[] = [];
   const terrainConstructTargets: TileIndex[] = [];
@@ -5914,6 +6031,8 @@ function assignJobs(world: WorldState): void {
       category:
         | "MINE"
         | "SMOOTH"
+        | "CHOP_TREE"
+        | "GATHER_PLANT"
         | "CONSTRUCT"
         | "CONSTRUCT_TERRAIN"
         | "HARVEST"
@@ -5941,6 +6060,12 @@ function assignJobs(world: WorldState): void {
     const mineScore =
       miningTargets.length > 0 ? canUnitTakeLabor(world, unitId, LABOR_BIT_MINING) : -1;
     if (mineScore >= 0) candidates.push({ category: "MINE", score: mineScore + 2 });
+    const chopScore =
+      chopTreeTargets.length > 0 ? canUnitTakeLabor(world, unitId, LABOR_BIT_WOODCUTTING) : -1;
+    if (chopScore >= 0) candidates.push({ category: "CHOP_TREE", score: chopScore + 2 });
+    const gatherScore =
+      gatherPlantTargets.length > 0 ? canUnitTakeLabor(world, unitId, LABOR_BIT_FARMING) : -1;
+    if (gatherScore >= 0) candidates.push({ category: "GATHER_PLANT", score: gatherScore + 2 });
     const smoothScore =
       smoothTargets.length > 0 ? canUnitTakeLabor(world, unitId, LABOR_BIT_MASONRY) : -1;
     if (smoothScore >= 0) candidates.push({ category: "SMOOTH", score: smoothScore });
@@ -5985,6 +6110,10 @@ function assignJobs(world: WorldState): void {
         assigned = tryAssignPullLever(world, unitId, unitTile, unitRegion, leverTargets);
       } else if (cand.category === "MINE") {
         assigned = tryAssignMining(world, unitId, unitTile, unitRegion, miningTargets);
+      } else if (cand.category === "CHOP_TREE") {
+        assigned = tryAssignChopTree(world, unitId, unitTile, unitRegion, chopTreeTargets);
+      } else if (cand.category === "GATHER_PLANT") {
+        assigned = tryAssignGatherPlant(world, unitId, unitTile, unitRegion, gatherPlantTargets);
       } else if (cand.category === "SMOOTH") {
         assigned = tryAssignSmoothing(world, unitId, unitTile, unitRegion, smoothTargets);
       } else if (cand.category === "CONSTRUCT") {
@@ -6050,7 +6179,14 @@ function tryAssignMining(
     if (entry === undefined) continue;
     const targetTile = entry.tile;
     const desig = getTileDesignationAt(world.grid, targetTile);
-    if (desig === DesignationFlag.NONE || desig === DesignationFlag.SMOOTH) continue;
+    if (
+      desig === DesignationFlag.NONE ||
+      desig === DesignationFlag.SMOOTH ||
+      desig === DesignationFlag.CHOP_TREE ||
+      desig === DesignationFlag.GATHER_PLANT
+    ) {
+      continue;
+    }
     const workChoice = chooseReachableWorkTile(world, origin, targetTile);
     if (workChoice === null) continue;
 
@@ -6093,6 +6229,139 @@ function tryAssignMining(
     world.units.columns.status[unitId] = UnitStatus.WORKING;
     world.units.columns.activeJobId[unitId] = jobId;
     world.units.columns.moveCooldown[unitId] = 0;
+    return true;
+  }
+  return false;
+}
+
+function tryAssignChopTree(
+  world: WorldState,
+  unitId: UnitId,
+  unitTile: TileIndex,
+  unitRegion: RegionId,
+  chopTreeTargets: TileIndex[],
+): boolean {
+  const hasTool = unitHasWoodcuttingTool(world, unitId);
+  let axeItemId: ItemId = NO_ITEM;
+  let axePath: TileIndex[] | null = null;
+  let axeTile: TileIndex | undefined;
+
+  if (!hasTool) {
+    axeItemId = findClosestFreeItemOfTypeInRegion(world, world.axeItemTypeId, unitRegion, unitTile);
+    if (axeItemId === NO_ITEM) return false;
+    axeTile = asTileIndex(getItemLocationTarget(world.placement, axeItemId));
+    axePath = findPath3D(world.grid, world.regions, unitTile, axeTile, world.pathScratch);
+    if (axePath === null) return false;
+  }
+
+  const origin = axeTile ?? unitTile;
+  const ordered = chopTreeTargets
+    .filter(
+      (t) =>
+        !isResourceReserved(world.reservations, ResourceKind.TILE, t) &&
+        getTileRegion(world.regions, t) === unitRegion &&
+        world.surfacePlants.get(t)?.kind === SurfacePlantKind.TREE,
+    )
+    .map((t) => ({ tile: t, dist: manhattan3D(world.grid, origin, t) }))
+    .sort((a, b) => a.dist - b.dist || a.tile - b.tile);
+
+  const attempts = Math.min(4, ordered.length);
+  for (let i = 0; i < attempts; i++) {
+    const entry = ordered[i];
+    if (entry === undefined) continue;
+    const targetTile = entry.tile;
+    const pathToTree = findPath3D(world.grid, world.regions, origin, targetTile, world.pathScratch);
+    if (pathToTree === null) continue;
+
+    const jobId = allocateJob(world);
+    if (!reserveResource(world.reservations, jobId, ResourceKind.TILE, targetTile)) {
+      world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
+      continue;
+    }
+
+    let step: JobStep;
+    if (!hasTool && axeItemId !== NO_ITEM) {
+      if (!reserveResource(world.reservations, jobId, ResourceKind.ITEM, axeItemId)) {
+        releaseResource(world.reservations, jobId, ResourceKind.TILE, targetTile);
+        world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
+        return false;
+      }
+      removeFreeItemFromIndex(world.placement, axeItemId, world.axeItemTypeId, unitRegion);
+      step = JobStep.FETCH_TOOL;
+      world.units.paths.set(unitId, axePath ?? []);
+    } else {
+      step = pathToTree.length === 0 ? JobStep.WORK : JobStep.MOVE_TO_WORK;
+      world.units.paths.set(unitId, pathToTree);
+    }
+
+    const jitter = nextInt(world.prng, 3);
+    const skill = getU8(world.units.columns.skillWoodcutting, unitId);
+    const jc = world.jobs.columns;
+    jc.kind[jobId] = JobKind.CHOP_TREE;
+    jc.step[jobId] = step;
+    jc.unitId[jobId] = unitId;
+    jc.targetTile[jobId] = targetTile;
+    jc.workTile[jobId] = targetTile;
+    jc.toolItemId[jobId] = axeItemId;
+    jc.designation[jobId] = DesignationFlag.CHOP_TREE;
+    jc.laborBit[jobId] = LABOR_BIT_WOODCUTTING;
+    jc.ticksRemaining[jobId] = applySkillSpeedup(8 + jitter, skill);
+
+    world.units.columns.status[unitId] = UnitStatus.WORKING;
+    world.units.columns.activeJobId[unitId] = jobId;
+    world.units.columns.moveCooldown[unitId] = 0;
+    return true;
+  }
+  return false;
+}
+
+function tryAssignGatherPlant(
+  world: WorldState,
+  unitId: UnitId,
+  unitTile: TileIndex,
+  unitRegion: RegionId,
+  gatherPlantTargets: TileIndex[],
+): boolean {
+  const ordered = gatherPlantTargets
+    .filter(
+      (t) =>
+        !isResourceReserved(world.reservations, ResourceKind.TILE, t) &&
+        getTileRegion(world.regions, t) === unitRegion &&
+        world.surfacePlants.get(t)?.kind === SurfacePlantKind.SHRUB,
+    )
+    .map((t) => ({ tile: t, dist: manhattan3D(world.grid, unitTile, t) }))
+    .sort((a, b) => a.dist - b.dist || a.tile - b.tile);
+
+  const attempts = Math.min(4, ordered.length);
+  for (let i = 0; i < attempts; i++) {
+    const entry = ordered[i];
+    if (entry === undefined) continue;
+    const targetTile = entry.tile;
+    const path = findPath3D(world.grid, world.regions, unitTile, targetTile, world.pathScratch);
+    if (path === null) continue;
+
+    const jobId = allocateJob(world);
+    if (!reserveResource(world.reservations, jobId, ResourceKind.TILE, targetTile)) {
+      world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
+      continue;
+    }
+
+    const jitter = nextInt(world.prng, 2);
+    const skill = getU8(world.units.columns.skillFarming, unitId);
+    const jc = world.jobs.columns;
+    jc.kind[jobId] = JobKind.GATHER_PLANT;
+    jc.step[jobId] = path.length === 0 ? JobStep.WORK : JobStep.MOVE_TO_WORK;
+    jc.unitId[jobId] = unitId;
+    jc.targetTile[jobId] = targetTile;
+    jc.workTile[jobId] = targetTile;
+    jc.designation[jobId] = DesignationFlag.GATHER_PLANT;
+    jc.laborBit[jobId] = LABOR_BIT_FARMING;
+    jc.ticksRemaining[jobId] = applySkillSpeedup(5 + jitter, skill);
+
+    world.units.columns.status[unitId] = UnitStatus.WORKING;
+    world.units.columns.activeJobId[unitId] = jobId;
+    world.units.columns.moveCooldown[unitId] = 0;
+    world.units.paths.set(unitId, path);
     return true;
   }
   return false;
@@ -6774,7 +7043,12 @@ function revealCavityOnBreach(
       const dy = Math.abs(indexToY(g, dTile) - by);
       if (dx > 4 || dy > 4) continue;
       const flag = getTileDesignationAt(g, dTile);
-      if (flag !== DesignationFlag.NONE && flag !== DesignationFlag.SMOOTH) {
+      if (
+        flag !== DesignationFlag.NONE &&
+        flag !== DesignationFlag.SMOOTH &&
+        flag !== DesignationFlag.CHOP_TREE &&
+        flag !== DesignationFlag.GATHER_PLANT
+      ) {
         toSuspend.push(dTile);
       }
     }
@@ -6936,6 +7210,8 @@ function executeMiningCompletion(
   switch (designation) {
     case DesignationFlag.NONE:
     case DesignationFlag.SMOOTH:
+    case DesignationFlag.CHOP_TREE:
+    case DesignationFlag.GATHER_PLANT:
       return NO_ITEM;
     case DesignationFlag.MINE:
       changes.push({ x: tx, y: ty, z: tz, shape: TileShape.FLOOR, materialId: oldMat });
@@ -7365,6 +7641,24 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
         cancelJob(world, jobId, "DESIGNATION_CANCELLED", events);
         continue;
       }
+    } else if (kind === JobKind.CHOP_TREE) {
+      const designation = getTileDesignationAt(world.grid, targetTile);
+      if (
+        designation !== DesignationFlag.CHOP_TREE ||
+        world.surfacePlants.get(targetTile)?.kind !== SurfacePlantKind.TREE
+      ) {
+        cancelJob(world, jobId, "DESIGNATION_CANCELLED", events);
+        continue;
+      }
+    } else if (kind === JobKind.GATHER_PLANT) {
+      const designation = getTileDesignationAt(world.grid, targetTile);
+      if (
+        designation !== DesignationFlag.GATHER_PLANT ||
+        world.surfacePlants.get(targetTile)?.kind !== SurfacePlantKind.SHRUB
+      ) {
+        cancelJob(world, jobId, "DESIGNATION_CANCELLED", events);
+        continue;
+      }
     }
 
     if (kind === JobKind.CONSTRUCT_TERRAIN && !world.constructions.has(targetTile)) {
@@ -7728,6 +8022,24 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           world.buildings.columns.status[bId] = BuildingStatus.COMPLETE;
           world.buildings.columns.materialId[bId] = matId;
           world.buildings.columns.buildTicksRemaining[bId] = 0;
+          const bCols = world.buildings.columns;
+          const bOx = getU16(bCols.originX, bId);
+          const bOy = getU16(bCols.originY, bId);
+          const bOz = getU16(bCols.originZ, bId);
+          const bW = getU8(bCols.width, bId);
+          const bH = getU8(bCols.height, bId);
+          for (let dy = 0; dy < bH; dy++) {
+            for (let dx = 0; dx < bW; dx++) {
+              const bx = bOx + dx;
+              const by = bOy + dy;
+              if (!inBounds(world.grid, bx, by, bOz)) continue;
+              clearSurfacePlantAndDesignationAt(
+                world,
+                coordsToIndex(world.grid, bx, by, bOz),
+                events,
+              );
+            }
+          }
           const wsTypeId = asWorkshopTypeId(getU16(world.buildings.columns.workshopTypeId, bId));
           if (wsTypeId === world.screwPumpWorkshopTypeId) {
             world.buildings.columns.activeState[bId] = 1;
@@ -8271,6 +8583,36 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
             z: bz,
             tool: isRam ? "RAM" : "DIG",
           });
+          completeJobCleanup(world, jobId, unitId);
+          events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
+        } else if (kind === JobKind.CHOP_TREE) {
+          setTileDesignationAt(world.grid, targetTile, DesignationFlag.NONE);
+          world.designatedTiles.delete(targetTile);
+          const plant = removeSurfacePlant(world.surfacePlants, targetTile);
+          const matId = plant !== undefined ? plant.materialId : world.oakWoodMaterialId;
+          const logCount = plant !== undefined ? plant.yieldCount : 3 + nextInt(world.prng, 2);
+          spawnOrMergeItemOnTile(
+            world,
+            world.logItemTypeId,
+            matId,
+            logCount,
+            indexToX(world.grid, targetTile),
+            indexToY(world.grid, targetTile),
+            indexToZ(world.grid, targetTile),
+          );
+          completeJobCleanup(world, jobId, unitId);
+          events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
+        } else if (kind === JobKind.GATHER_PLANT) {
+          setTileDesignationAt(world.grid, targetTile, DesignationFlag.NONE);
+          world.designatedTiles.delete(targetTile);
+          const plant = removeSurfacePlant(world.surfacePlants, targetTile);
+          const matId = plant !== undefined ? plant.materialId : world.plumpHelmetMaterialId;
+          const plantCount = plant !== undefined ? plant.yieldCount : 2;
+          const tx = indexToX(world.grid, targetTile);
+          const ty = indexToY(world.grid, targetTile);
+          const tz = indexToZ(world.grid, targetTile);
+          spawnOrMergeItemOnTile(world, world.plantItemTypeId, matId, plantCount, tx, ty, tz);
+          spawnOrMergeItemOnTile(world, world.seedItemTypeId, matId, 1, tx, ty, tz);
           completeJobCleanup(world, jobId, unitId);
           events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
         } else {
@@ -8925,6 +9267,24 @@ export function auditWorldInvariants(world: WorldState): void {
       if (rel === undefined || rel.target.kind !== "UNIT" || rel.target.unitId !== targetId) {
         throw new Error(`Invariant failed: RelationTable stale byTargetUnit ${targetId} -> ${rid}`);
       }
+    }
+  }
+
+  // Surface plants invariants
+  for (const [ti, entry] of world.surfacePlants) {
+    if (ti < 0 || ti >= world.grid.tileCount) {
+      throw new Error(`Invariant failed: surfacePlant out of bounds tile ${ti}`);
+    }
+    if (!isTileWalkableAt(world.grid, ti)) {
+      throw new Error(`Invariant failed: surfacePlant on non-walkable tile ${ti}`);
+    }
+    if (entry.kind !== SurfacePlantKind.TREE && entry.kind !== SurfacePlantKind.SHRUB) {
+      throw new Error(`Invariant failed: invalid surfacePlant kind ${entry.kind} at tile ${ti}`);
+    }
+    if (entry.yieldCount < 1 || entry.yieldCount > 255) {
+      throw new Error(
+        `Invariant failed: invalid surfacePlant yieldCount ${entry.yieldCount} at tile ${ti}`,
+      );
     }
   }
 }

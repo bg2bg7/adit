@@ -1,20 +1,30 @@
 import type {
+  AnnouncementEntry,
   CivNodeUiEntry,
   CivTreatyKind,
   Command,
+  CursorStackItem,
   SnapshotCellView,
   SnapshotFrame,
+  SnapshotMetadata,
   StockpilePresetCode,
   VassalOutpostKind,
   ZWatchConfig,
 } from "@adit/protocol";
-import { decodeSnapshotCell, SNAPSHOT_MAX_ZWATCHES, ZWATCH_SIZE } from "@adit/protocol";
+import {
+  decodeSnapshotCell,
+  getCalendarDate,
+  SNAPSHOT_MAX_ZWATCHES,
+  ZWATCH_SIZE,
+} from "@adit/protocol";
 import {
   ALL_LABOR_TAGS,
   asBuildingId,
   asRelationId,
   asUnitId,
   asWorkOrderId,
+  asWorkshopTypeId,
+  getReactionsForWorkshop,
   LABOR_BIT_BY_TAG,
   type RawRegistry,
 } from "@adit/raws";
@@ -34,6 +44,7 @@ export type UiMode =
   | "UNITS"
   | "JOBS"
   | "STOCKS"
+  | "ANNOUNCEMENTS"
   | "QUICKFORT"
   | "THERAPIST"
   | "TREASURY"
@@ -113,6 +124,12 @@ export type UiAction =
       readonly camY: number;
       readonly camZ: number;
     }
+  | {
+      readonly kind: "MOVE_CURSOR";
+      readonly worldX: number;
+      readonly worldY: number;
+      readonly worldZ: number;
+    }
   | { readonly kind: "REQUEST_SAVE"; readonly slotName?: string }
   | { readonly kind: "REQUEST_LOAD"; readonly filePath: string; readonly name: string }
   | { readonly kind: "REFRESH_SAVES" }
@@ -157,10 +174,15 @@ export interface ClientUiState {
   showStockpileBorders: boolean;
   activeList: FilterableListState | null;
   pendingBoxStart: BoxCorner | null;
-  selectedDesignation: 1 | 2 | 3 | 4 | 5 | 6 | 7 | "CANCEL";
+  selectedDesignation: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | "CANCEL";
   selectedWorkshopCode: string | null;
   selectedStockpilePreset: StockpilePresetCode;
   selectedZoneRole: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
+  queryBuildingId: number | null;
+  jobsCreatingOrder: boolean;
+  workOrderBatchSize: number;
+  selectedUnitId: number | null;
+  lookStackIndex: number;
   quickfortGhosts: readonly GhostOverlayTile[];
   quickfortCommands: readonly Command[];
   zWatches: ZWatchConfig[];
@@ -220,6 +242,11 @@ export function createClientUiState(cameraZ = 0, initialMode: UiMode = "NORMAL")
     selectedWorkshopCode: null,
     selectedStockpilePreset: "ALL",
     selectedZoneRole: 1,
+    queryBuildingId: null,
+    jobsCreatingOrder: false,
+    workOrderBatchSize: 5,
+    selectedUnitId: null,
+    lookStackIndex: 0,
     quickfortGhosts: [],
     quickfortCommands: [],
     zWatches: [],
@@ -290,6 +317,10 @@ function pushMode(ui: ClientUiState, next: UiMode): void {
 function popMode(ui: ClientUiState): void {
   ui.pendingBoxStart = null;
   ui.activeList = null;
+  ui.queryBuildingId = null;
+  ui.jobsCreatingOrder = false;
+  ui.selectedUnitId = null;
+  ui.lookStackIndex = 0;
   ui.mode = ui.modalStack.pop() ?? "NORMAL";
 }
 
@@ -319,6 +350,197 @@ const STRATUM_LAYER_NAMES: readonly string[] = [
   "HELL",
 ];
 
+const JOB_KIND_LABELS: Readonly<Record<number, string>> = {
+  0: "Idle",
+  1: "Mining",
+  2: "Smoothing",
+  3: "Hauling",
+  4: "Building",
+  5: "Crafting",
+  6: "Planting",
+  7: "Harvesting",
+  8: "Drinking",
+  9: "Eating",
+  10: "Sleeping",
+  11: "Combat",
+  12: "Pulling Lever",
+  13: "Equipping Uniform",
+  14: "Rescuing Patient",
+  15: "Diagnosing",
+  16: "Suturing",
+  17: "Setting Fracture",
+  18: "Washing Wound",
+  19: "Caring for Patient",
+  20: "Training",
+  21: "Stationed",
+  22: "Shopping",
+  23: "Tavern Visit",
+  24: "Praying",
+  25: "Guild Study",
+  26: "Strange Mood",
+  27: "Grazing",
+  28: "Dragging to Safety",
+  29: "Supplying",
+  30: "Sapping",
+  31: "Retreating",
+  32: "Constructing",
+  33: "Chopping Tree",
+  34: "Gathering Plant",
+};
+
+const MOOD_STATE_LABELS: Readonly<Record<number, string>> = {
+  0: "Normal",
+  1: "Fell Mood",
+  2: "Crafting Artifact",
+};
+
+const THOUGHT_KIND_LABELS: Readonly<Record<number, string>> = {
+  1: "Slept on floor",
+  2: "Slept in dormitory",
+  3: "Slept in own room",
+  4: "Slept in luxury room",
+  5: "Ate in dining hall",
+  6: "Ate lavish roast",
+  7: "Bought luxury goods",
+  8: "Enjoyed tavern round",
+  9: "Prayed at temple",
+  10: "Guild fellowship",
+  11: "Combat trauma",
+  12: "Witnessed death",
+  13: "Was dehydrated",
+  14: "Was starving",
+  15: "Was exhausted",
+  16: "Crafted artifact",
+  17: "Admired treasury",
+  18: "Lost room lease",
+};
+
+export function formatAnnouncementLine(entry: AnnouncementEntry): string {
+  const cal = getCalendarDate(entry.tick);
+  const abbr =
+    cal.season === "Spring"
+      ? "Sp"
+      : cal.season === "Summer"
+        ? "Su"
+        : cal.season === "Autumn"
+          ? "Au"
+          : "Wi";
+  return `[Y${cal.year} ${abbr} D${cal.dayOfSeason}] ${entry.text}`;
+}
+
+export function formatJobKindLabel(jobKind: number): string {
+  return JOB_KIND_LABELS[jobKind] ?? "Working";
+}
+
+export function formatMoodStateLabel(moodState: number): string {
+  return MOOD_STATE_LABELS[moodState] ?? "Normal";
+}
+
+export function formatThoughtKindLabel(kind: number): string {
+  return THOUGHT_KIND_LABELS[kind] ?? `Thought #${kind}`;
+}
+
+export function formatNeedsBar(value: number, max = 100, width = 4): string {
+  const safeMax = Math.max(1, max);
+  const ratio = Math.max(0, Math.min(1, value / safeMax));
+  const filled = Math.round(ratio * width);
+  return `[${"#".repeat(filled)}${".".repeat(Math.max(0, width - filled))}]`;
+}
+
+export function formatUnitDetailLines(unit: SnapshotMetadata["units"][number]): readonly string[] {
+  const lines: string[] = [
+    `${unit.name} (${unit.profession})`,
+    `Job:${formatJobKindLabel(unit.activeJobKind)} HP:${unit.hp}/${unit.maxHp}`,
+    `Hng:${formatNeedsBar(unit.hunger, 500, 4)} Thr:${formatNeedsBar(unit.thirst, 400, 4)}`,
+    `Slp:${formatNeedsBar(unit.fatigue, 600, 4)} Str:${formatNeedsBar(unit.stress, 1000, 4)}`,
+    `Mood:${formatMoodStateLabel(unit.moodState)} (${unit.moodScore})`,
+  ];
+  for (const th of unit.recentThoughts.slice(0, 4)) {
+    const sign = th.delta >= 0 ? "+" : "";
+    lines.push(` * ${formatThoughtKindLabel(th.kind)} (${sign}${th.delta})`);
+  }
+  return lines;
+}
+
+export type LookStackEntry =
+  | { readonly kind: "UNIT"; readonly unit: SnapshotMetadata["units"][number] }
+  | { readonly kind: "BUILDING"; readonly building: SnapshotMetadata["buildings"][number] }
+  | { readonly kind: "ITEM"; readonly item: CursorStackItem }
+  | { readonly kind: "PLANT"; readonly plantKind: 1 | 2; readonly label: string };
+
+export function getLookStackEntries(
+  snapshot: SnapshotFrame,
+  cursorX: number,
+  cursorY: number,
+  raws: RawRegistry,
+): readonly LookStackEntry[] {
+  const cx = Math.max(0, Math.min(snapshot.viewCols - 1, cursorX));
+  const cy = Math.max(0, Math.min(snapshot.viewRows - 1, cursorY));
+  const cell = decodeSnapshotCell(snapshot, cx, cy);
+  if ((cell.tileMeta & 0x01) === 0) return [];
+  const worldX = snapshot.meta.camX + cx;
+  const worldY = snapshot.meta.camY + cy;
+  const entries: LookStackEntry[] = [];
+
+  const cs = snapshot.meta.cursorStack;
+  if (cs !== undefined && cs.x === worldX && cs.y === worldY && cs.z === cell.visibleZ) {
+    if (cs.buildingId > 0) {
+      const b = snapshot.meta.buildings.find((it) => it.id === cs.buildingId);
+      if (b !== undefined) entries.push({ kind: "BUILDING", building: b });
+    }
+    for (const uid of cs.unitIds) {
+      const u = snapshot.meta.units.find((it) => it.id === uid);
+      if (u !== undefined) entries.push({ kind: "UNIT", unit: u });
+    }
+    for (const item of cs.items) {
+      entries.push({ kind: "ITEM", item });
+    }
+    if (cs.surfacePlantKind === 1) {
+      entries.push({ kind: "PLANT", plantKind: 1, label: "Standing Tree" });
+    } else if (cs.surfacePlantKind === 2) {
+      entries.push({ kind: "PLANT", plantKind: 2, label: "Wild Shrub" });
+    }
+    return entries;
+  }
+
+  // Fallback when cursorStack is absent or stale (e.g. headless tests without cursorTile).
+  if (cell.buildingId > 0) {
+    const b = snapshot.meta.buildings.find((it) => it.id === cell.buildingId);
+    if (b !== undefined) entries.push({ kind: "BUILDING", building: b });
+  }
+  const seenUnitIds = new Set<number>();
+  for (const u of snapshot.meta.units) {
+    if (u.x === worldX && u.y === worldY && u.z === cell.visibleZ) {
+      entries.push({ kind: "UNIT", unit: u });
+      seenUnitIds.add(u.id);
+    }
+  }
+  if (cell.topUnitId > 0 && !seenUnitIds.has(cell.topUnitId)) {
+    const u = snapshot.meta.units.find((it) => it.id === cell.topUnitId);
+    if (u !== undefined) entries.push({ kind: "UNIT", unit: u });
+  }
+  if (cell.topItemTypeId > 0 && cell.topItemCount > 0) {
+    const itemDef = raws.itemTypesById[cell.topItemTypeId];
+    entries.push({
+      kind: "ITEM",
+      item: {
+        id: 0,
+        itemCode: itemDef?.code ?? "ITEM",
+        materialId: cell.topItemMaterialId,
+        count: cell.topItemCount,
+        quality: 0,
+        reserved: cell.topItemReserved,
+      },
+    });
+  }
+  if (cell.surfacePlantKind === 1) {
+    entries.push({ kind: "PLANT", plantKind: 1, label: "Standing Tree" });
+  } else if (cell.surfacePlantKind === 2) {
+    entries.push({ kind: "PLANT", plantKind: 2, label: "Wild Shrub" });
+  }
+  return entries;
+}
+
 export function inspectCursorTile(
   snapshot: SnapshotFrame,
   cursorX: number,
@@ -343,12 +565,17 @@ export function inspectCursorTile(
     parts.push("UNREVEALED");
   } else {
     parts.push(matName);
+    if (cell.surfacePlantKind === 1) parts.push("Tree");
+    else if (cell.surfacePlantKind === 2) parts.push("Shrub");
     if (cell.liquidDepth > 0) parts.push(`L:${cell.liquidDepth}/7`);
     if (cell.topItemCount > 0) {
       const itName = raws.itemTypesById[cell.topItemTypeId]?.name ?? "Item";
       parts.push(`${itName} x${cell.topItemCount}`);
     }
-    if (cell.topUnitId > 0) parts.push(`Unit #${cell.topUnitId}`);
+    if (cell.topUnitId > 0) {
+      const u = snapshot.meta.units.find((it) => it.id === cell.topUnitId);
+      parts.push(u !== undefined ? `${u.name} (#${u.id})` : `Unit #${cell.topUnitId}`);
+    }
     if (aquiferKind === 1) parts.push("AQUIFER:LIGHT");
     else if (aquiferKind === 2) parts.push("AQUIFER:HEAVY");
     if (prioritySeal) parts.push("PRIORITY_SEAL");
@@ -411,7 +638,7 @@ export function formatKeybindHintBar(ui: ClientUiState): string {
     case "NORMAL":
       return "Arrows:Pan Shift+Arrows:FastPan </>:Z Space:Pause S:Save F11:Full Esc:Menu";
     case "DESIGNATE":
-      return "d:Mine h:Chan u:Up j:Dn i:UD r:Ramp s:Smooth x:Cancel Enter:Corner Esc:Back";
+      return "d:Mine h:Chan u:Up j:Dn i:UD r:Ramp s:Sm t:Chop p:Gath x:Can Enter:Box Esc:Back";
     case "BUILD":
       return "j/k:Sel /:Filter Enter:Place Esc:Back";
     case "STOCKPILE":
@@ -419,9 +646,11 @@ export function formatKeybindHintBar(ui: ClientUiState): string {
     case "ZONE":
       return "j/k:Role f:FloodFill Enter:Corner Esc:Back";
     case "QUERY":
-      return "r:Queue p:Pull l:Toggle s:Suspend x:Cancel Esc:Back";
+      return ui.activeList !== null
+        ? "j/k:Sel /:Filter Enter:Queue Esc:Cancel"
+        : "a/r:AddTask p:Pull l:Toggle s:Suspend x:Cancel Esc:Back";
     case "LOOK":
-      return "hjkl/Arrows:Move [Z-N] Tethers highlighted Esc:Back";
+      return "hjkl/Arrows:Move Tab/,/.:CycleStack Esc:Back";
     case "RELATIONS":
       return "j/k:Sel h/l:Kind a:Add x:Remove Esc:Back";
     case "THERAPIST":
@@ -432,12 +661,30 @@ export function formatKeybindHintBar(ui: ClientUiState): string {
       return "Tab:View m:Map t:Dip v:Exp j/k:Sel 1-4:Kind s:Scout i:Raid x:Cut o:Outpost r:Road n:Canal b:Beacon Esc:Back";
     case "QUICKFORT":
       return "Enter:ApplyBlueprint Esc:Cancel";
-    case "UNITS":
+    case "ANNOUNCEMENTS":
+      return "j/k:Scroll /:Filter Esc:Back";
     case "JOBS":
+      return ui.jobsCreatingOrder
+        ? "j/k:Sel /:Filter +/-:Batch Enter:Create Esc:Back"
+        : "j/k:Sel m:NewOrder /:Filter Enter:Toggle Esc:Back";
+    case "UNITS":
     case "STOCKS":
       return "j/k:Sel /:Filter Tab:Pane Enter:Toggle Esc:Back";
   }
 }
+
+const DESIGNATE_CHORDS: Readonly<Record<string, 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | "CANCEL">> = {
+  d: 1,
+  h: 2,
+  u: 3,
+  j: 4,
+  i: 5,
+  r: 6,
+  s: 7,
+  t: 8,
+  p: 9,
+  x: "CANCEL",
+};
 
 function makeDesignateList(): FilterableListState {
   return {
@@ -450,8 +697,40 @@ function makeDesignateList(): FilterableListState {
       { id: "5", label: "i - Up/Down Stair" },
       { id: "6", label: "r - Ramp" },
       { id: "7", label: "s - Smooth Floor" },
+      { id: "8", label: "t - Chop Trees" },
+      { id: "9", label: "p - Gather Plants" },
       { id: "CANCEL", label: "x - Cancel Designation" },
     ],
+    cursor: 0,
+    filtering: false,
+    filterQuery: "",
+  };
+}
+
+function makeWorkOrdersList(snapshot: SnapshotFrame): FilterableListState {
+  return {
+    title: "Work Orders",
+    items: snapshot.meta.workOrders.map((w) => ({
+      id: String(w.id),
+      label: `[${w.enabled ? "ON" : "OFF"}] ${w.reactionCode} x${w.batchSize}`,
+    })),
+    cursor: 0,
+    filtering: false,
+    filterQuery: "",
+  };
+}
+
+function makeWorkOrderReactionList(raws: RawRegistry): FilterableListState {
+  const items: { id: string; label: string }[] = [];
+  for (let i = 1; i < raws.reactionsById.length; i++) {
+    const rx = raws.reactionsById[i];
+    if (rx !== undefined) {
+      items.push({ id: rx.code, label: `${rx.name} [${rx.code}]` });
+    }
+  }
+  return {
+    title: "New Work Order",
+    items,
     cursor: 0,
     filtering: false,
     filterQuery: "",
@@ -1150,28 +1429,54 @@ export function handleKeyInput(
       ui.activeList.filterQuery += key;
       ui.activeList.cursor = 0;
     }
+    if (ui.mode === "UNITS") {
+      const sel = getFilteredItems(ui.activeList)[ui.activeList.cursor];
+      ui.selectedUnitId = sel !== undefined ? Number.parseInt(sel.id, 10) : null;
+    }
     return { commands, actions };
   }
 
   // Global z-level controls.
   if (key === "<") {
     ui.cameraZ = Math.min(snapshot.meta.worldDepth - 1, ui.cameraZ + 1);
+    ui.lookStackIndex = 0;
     actions.push({ kind: "MOVE_CAMERA_Z", deltaZ: 1 });
     return { commands, actions };
   }
   if (key === ">") {
     ui.cameraZ = Math.max(0, ui.cameraZ - 1);
+    ui.lookStackIndex = 0;
     actions.push({ kind: "MOVE_CAMERA_Z", deltaZ: -1 });
     return { commands, actions };
   }
 
-  // Escape pops modal stack, or opens Pause Menu from NORMAL mode.
+  // Escape pops modal stack, closes sub-pickers, or opens Pause Menu from NORMAL mode.
   if (key === "Escape") {
+    if (ui.mode === "QUERY" && ui.activeList !== null) {
+      ui.activeList = null;
+      ui.queryBuildingId = null;
+      return { commands, actions };
+    }
+    if (ui.mode === "JOBS" && ui.jobsCreatingOrder) {
+      ui.jobsCreatingOrder = false;
+      ui.activeList = makeWorkOrdersList(snapshot);
+      return { commands, actions };
+    }
     if (ui.mode !== "NORMAL") {
       popMode(ui);
     } else {
       ui.menuCursor = 0;
       pushMode(ui, "PAUSE_MENU");
+    }
+    return { commands, actions };
+  }
+
+  // LOOK mode tile-stack cycling (intercepted before global Tab handler).
+  if (ui.mode === "LOOK" && (key === "Tab" || key === "." || key === ",")) {
+    const stack = getLookStackEntries(snapshot, ui.cursorX, ui.cursorY, raws);
+    if (stack.length > 0) {
+      const delta = key === "," ? -1 : 1;
+      ui.lookStackIndex = (ui.lookStackIndex + delta + stack.length) % stack.length;
     }
     return { commands, actions };
   }
@@ -1189,6 +1494,55 @@ export function handleKeyInput(
     return { commands, actions };
   }
 
+  // Instant DF Designation chords (intercepted BEFORE generic activeList j/k navigation).
+  if (ui.mode === "DESIGNATE" && ui.activeList !== null && !ui.activeList.filtering) {
+    const chord = DESIGNATE_CHORDS[key];
+    if (chord !== undefined) {
+      ui.selectedDesignation = chord;
+      ui.activeList = null;
+      ui.pendingBoxStart = null;
+      ui.statusMessage = `Designate ${chord === "CANCEL" ? "CANCEL" : `#${chord}`}: Enter for corner 1`;
+      return { commands, actions };
+    }
+  }
+
+  // JOBS mode Work Order creator (m to open reaction picker, +/- batch size, Enter to create).
+  if (ui.mode === "JOBS" && (ui.activeList === null || !ui.activeList.filtering)) {
+    if (!ui.jobsCreatingOrder && key === "m") {
+      ui.jobsCreatingOrder = true;
+      ui.activeList = makeWorkOrderReactionList(raws);
+      ui.statusMessage = `New Work Order (batch x${ui.workOrderBatchSize})`;
+      return { commands, actions };
+    }
+    if (ui.jobsCreatingOrder) {
+      if (key === "+" || key === "=" || key === "ArrowRight") {
+        ui.workOrderBatchSize = Math.min(50, ui.workOrderBatchSize + 1);
+        ui.statusMessage = `New Work Order (batch x${ui.workOrderBatchSize})`;
+        return { commands, actions };
+      }
+      if (key === "-" || key === "_" || key === "ArrowLeft") {
+        ui.workOrderBatchSize = Math.max(1, ui.workOrderBatchSize - 1);
+        ui.statusMessage = `New Work Order (batch x${ui.workOrderBatchSize})`;
+        return { commands, actions };
+      }
+      if (key === "Enter" && ui.activeList !== null) {
+        const sel = getFilteredItems(ui.activeList)[ui.activeList.cursor];
+        if (sel !== undefined) {
+          commands.push({
+            kind: "AddWorkOrder",
+            reactionCode: sel.id,
+            batchSize: ui.workOrderBatchSize,
+            conditions: [],
+          });
+          ui.statusMessage = `Created work order: ${sel.id} x${ui.workOrderBatchSize}`;
+        }
+        ui.jobsCreatingOrder = false;
+        ui.activeList = makeWorkOrdersList(snapshot);
+        return { commands, actions };
+      }
+    }
+  }
+
   // Active FilterableList navigation.
   if (ui.activeList !== null) {
     const filtered = getFilteredItems(ui.activeList);
@@ -1198,10 +1552,18 @@ export function handleKeyInput(
     }
     if (key === "j" || key === "ArrowDown") {
       ui.activeList.cursor = Math.min(Math.max(0, filtered.length - 1), ui.activeList.cursor + 1);
+      if (ui.mode === "UNITS") {
+        const sel = filtered[ui.activeList.cursor];
+        ui.selectedUnitId = sel !== undefined ? Number.parseInt(sel.id, 10) : null;
+      }
       return { commands, actions };
     }
     if (key === "k" || key === "ArrowUp") {
       ui.activeList.cursor = Math.max(0, ui.activeList.cursor - 1);
+      if (ui.mode === "UNITS") {
+        const sel = filtered[ui.activeList.cursor];
+        ui.selectedUnitId = sel !== undefined ? Number.parseInt(sel.id, 10) : null;
+      }
       return { commands, actions };
     }
     if (
@@ -1209,7 +1571,8 @@ export function handleKeyInput(
       ui.mode !== "DESIGNATE" &&
       ui.mode !== "STOCKPILE" &&
       ui.mode !== "ZONE" &&
-      ui.mode !== "BUILD"
+      ui.mode !== "BUILD" &&
+      ui.mode !== "QUERY"
     ) {
       const sel = filtered[ui.activeList.cursor];
       if (ui.mode === "JOBS" && sel !== undefined) {
@@ -1247,6 +1610,8 @@ export function handleKeyInput(
     const maxCamY = Math.max(0, snapshot.meta.worldHeight - snapshot.viewRows);
     const prevCamX = ui.cameraX;
     const prevCamY = ui.cameraY;
+    const prevCursorX = ui.cursorX;
+    const prevCursorY = ui.cursorY;
 
     if (event.shift === true) {
       const step = 8;
@@ -1272,12 +1637,25 @@ export function handleKeyInput(
       clampCursor(ui, snapshot);
     }
 
-    if (ui.cameraX !== prevCamX || ui.cameraY !== prevCamY) {
+    const camMoved = ui.cameraX !== prevCamX || ui.cameraY !== prevCamY;
+    const cursorMoved = ui.cursorX !== prevCursorX || ui.cursorY !== prevCursorY;
+    if (camMoved || cursorMoved) {
+      ui.lookStackIndex = 0;
+    }
+    if (camMoved) {
       actions.push({
         kind: "MOVE_CAMERA",
         camX: ui.cameraX,
         camY: ui.cameraY,
         camZ: ui.cameraZ,
+      });
+    }
+    if (camMoved || cursorMoved) {
+      actions.push({
+        kind: "MOVE_CURSOR",
+        worldX: ui.cameraX + ui.cursorX,
+        worldY: ui.cameraY + ui.cursorY,
+        worldZ: ui.cameraZ,
       });
     }
     return { commands, actions };
@@ -1301,8 +1679,33 @@ export function handleKeyInput(
       pushMode(ui, "ZONE");
     } else if (key === "q") {
       pushMode(ui, "QUERY");
+      actions.push({
+        kind: "MOVE_CURSOR",
+        worldX: ui.cameraX + ui.cursorX,
+        worldY: ui.cameraY + ui.cursorY,
+        worldZ: ui.cameraZ,
+      });
     } else if (key === "k") {
+      ui.lookStackIndex = 0;
       pushMode(ui, "LOOK");
+      actions.push({
+        kind: "MOVE_CURSOR",
+        worldX: ui.cameraX + ui.cursorX,
+        worldY: ui.cameraY + ui.cursorY,
+        worldZ: ui.cameraZ,
+      });
+    } else if (key === "a") {
+      ui.activeList = {
+        title: "Announcements",
+        items: [...snapshot.meta.announcements].reverse().map((entry) => ({
+          id: String(entry.id),
+          label: formatAnnouncementLine(entry),
+        })),
+        cursor: 0,
+        filtering: false,
+        filterQuery: "",
+      };
+      pushMode(ui, "ANNOUNCEMENTS");
     } else if (key === "r") {
       ui.relationsCursor = 0;
       pushMode(ui, "RELATIONS");
@@ -1311,12 +1714,16 @@ export function handleKeyInput(
         title: "Units",
         items: snapshot.meta.units.map((u) => ({
           id: String(u.id),
-          label: `#${u.id} ${u.faction === 1 ? "Raider" : u.faction === 2 ? "Livestock" : "Dwarf"} HP:${u.hp}/${u.maxHp}`,
+          label:
+            u.faction === 0
+              ? `${u.name} (${u.profession}) [${formatJobKindLabel(u.activeJobKind)}] HP:${u.hp}/${u.maxHp}`
+              : `#${u.id} ${u.faction === 1 ? "Raider" : "Livestock"} (${u.name}) HP:${u.hp}/${u.maxHp}`,
         })),
         cursor: 0,
         filtering: false,
         filterQuery: "",
       };
+      ui.selectedUnitId = snapshot.meta.units[0]?.id ?? null;
       pushMode(ui, "UNITS");
     } else if (key === "e") {
       ui.treasuryCursor = 0;
@@ -1326,16 +1733,8 @@ export function handleKeyInput(
       ui.civNodeCursor = 0;
       pushMode(ui, "CIV_MAP");
     } else if (key === "j") {
-      ui.activeList = {
-        title: "Work Orders",
-        items: snapshot.meta.workOrders.map((w) => ({
-          id: String(w.id),
-          label: `[${w.enabled ? "ON" : "OFF"}] ${w.reactionCode} x${w.batchSize}`,
-        })),
-        cursor: 0,
-        filtering: false,
-        filterQuery: "",
-      };
+      ui.jobsCreatingOrder = false;
+      ui.activeList = makeWorkOrdersList(snapshot);
       pushMode(ui, "JOBS");
     } else if (key === "z") {
       ui.activeList = {
@@ -1385,7 +1784,7 @@ export function handleKeyInput(
           ui.selectedDesignation =
             sel.id === "CANCEL"
               ? "CANCEL"
-              : (Number.parseInt(sel.id, 10) as 1 | 2 | 3 | 4 | 5 | 6 | 7);
+              : (Number.parseInt(sel.id, 10) as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9);
         }
         ui.activeList = null;
       }
@@ -1542,6 +1941,23 @@ export function handleKeyInput(
   }
 
   if (ui.mode === "QUERY") {
+    if (ui.activeList !== null) {
+      if (key === "Enter") {
+        const sel = getFilteredItems(ui.activeList)[ui.activeList.cursor];
+        if (sel !== undefined && ui.queryBuildingId !== null && ui.queryBuildingId > 0) {
+          commands.push({
+            kind: "QueueWorkshopReaction",
+            buildingId: asBuildingId(ui.queryBuildingId),
+            reactionCode: sel.id,
+          });
+          ui.statusMessage = `Queued ${sel.id} on building #${ui.queryBuildingId}`;
+        }
+        ui.activeList = null;
+        ui.queryBuildingId = null;
+      }
+      return { commands, actions };
+    }
+
     const cell = decodeSnapshotCell(snapshot, ui.cursorX, ui.cursorY);
     if (cell.buildingId > 0) {
       if (key === "s") {
@@ -1569,19 +1985,29 @@ export function handleKeyInput(
           buildingId: asBuildingId(cell.buildingId),
         });
         popMode(ui);
-      } else if (key === "r") {
+      } else if (key === "a" || key === "r") {
         const b = snapshot.meta.buildings.find((it) => it.id === cell.buildingId);
-        const wsId = b !== undefined ? raws.workshopTypeIdByCode[b.workshopCode] : undefined;
-        const firstReaction =
-          wsId !== undefined
-            ? raws.reactionsById.find((r) => r !== undefined && r.workshopTypeId === wsId)
-            : undefined;
-        if (firstReaction !== undefined) {
-          commands.push({
-            kind: "QueueWorkshopReaction",
-            buildingId: asBuildingId(cell.buildingId),
-            reactionCode: firstReaction.code,
-          });
+        const wsId =
+          b !== undefined
+            ? raws.workshopTypeIdByCode[b.workshopCode]
+            : cell.workshopTypeId > 0
+              ? asWorkshopTypeId(cell.workshopTypeId)
+              : undefined;
+        const reactions = wsId !== undefined ? getReactionsForWorkshop(raws, wsId) : [];
+        if (reactions.length > 0) {
+          ui.queryBuildingId = cell.buildingId;
+          ui.activeList = {
+            title: `Add Task (${b?.workshopCode ?? "Workshop"})`,
+            items: reactions.map((rx) => ({
+              id: rx.code,
+              label: `${rx.name} [${rx.code}]`,
+            })),
+            cursor: 0,
+            filtering: false,
+            filterQuery: "",
+          };
+        } else {
+          ui.statusMessage = "No reactions for this building";
         }
       }
     }
@@ -1608,7 +2034,8 @@ export function handleMouseInput(
 
   if (event.kind === "WHEEL") {
     const delta = event.deltaY ?? 0;
-    const key = ui.activeList !== null ? (delta > 0 ? "j" : "k") : delta > 0 ? ">" : "<";
+    const key =
+      ui.activeList !== null ? (delta > 0 ? "ArrowDown" : "ArrowUp") : delta > 0 ? ">" : "<";
     return handleKeyInput(ui, { key }, snapshot, raws);
   }
   if (event.kind === "RIGHT_CLICK") {
@@ -1616,18 +2043,33 @@ export function handleMouseInput(
   }
   if (!inMap) return { commands: [], actions: [] };
 
+  const moved = ui.cursorX !== col || ui.cursorY !== row;
   ui.cursorX = col;
   ui.cursorY = row;
+  if (moved) ui.lookStackIndex = 0;
+
+  const cursorAction: UiAction[] = moved
+    ? [
+        {
+          kind: "MOVE_CURSOR",
+          worldX: snapshot.meta.camX + col,
+          worldY: snapshot.meta.camY + row,
+          worldZ: ui.cameraZ,
+        },
+      ]
+    : [];
+
   if (event.kind === "DRAG_START") {
     ui.pendingBoxStart = {
       x: snapshot.meta.camX + col,
       y: snapshot.meta.camY + row,
       z: ui.cameraZ,
     };
-    return { commands: [], actions: [] };
+    return { commands: [], actions: cursorAction };
   }
   if (event.kind === "CLICK" || event.kind === "DRAG_END") {
-    return handleKeyInput(ui, { key: "Enter" }, snapshot, raws);
+    const res = handleKeyInput(ui, { key: "Enter" }, snapshot, raws);
+    return { commands: res.commands, actions: [...cursorAction, ...res.actions] };
   }
-  return { commands: [], actions: [] };
+  return { commands: [], actions: cursorAction };
 }

@@ -188,7 +188,7 @@ describe("@adit/plugins-std and local Unix socket IPC", () => {
         tick: number;
         units: number;
       };
-      expect(status.units).toBe(7);
+      expect(status.units).toBe(11);
 
       const stocks = (await runAditCtl(["--socket", socketPath, "stocks"])) as Record<
         string,

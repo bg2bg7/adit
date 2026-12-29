@@ -525,3 +525,19 @@ requiresSmoothedFloor = false
 blocksMovement = true
 isDoor = false
 labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "EMBARK_WAGON"
+name = "Embark Wagon"
+kind = "FURNITURE"
+width = 3
+height = 1
+glyph = "W"
+buildTicks = 10
+buildItemCodes = ["LOG"]
+buildItemCount = 4
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CARPENTRY"

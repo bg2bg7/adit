@@ -46,7 +46,8 @@ export type LaborTag =
   | "COMBAT"
   | "MECHANICS"
   | "MEDICAL"
-  | "METALCRAFT";
+  | "METALCRAFT"
+  | "WOODCUTTING";
 
 export const LABOR_BIT_MINING = 1 << 0;
 export const LABOR_BIT_HAULING = 1 << 1;
@@ -60,6 +61,7 @@ export const LABOR_BIT_COMBAT = 1 << 8;
 export const LABOR_BIT_MECHANICS = 1 << 9;
 export const LABOR_BIT_MEDICAL = 1 << 10;
 export const LABOR_BIT_METALCRAFT = 1 << 11;
+export const LABOR_BIT_WOODCUTTING = 1 << 12;
 
 export const ALL_LABOR_TAGS: readonly LaborTag[] = Object.freeze([
   "MINING",
@@ -74,6 +76,7 @@ export const ALL_LABOR_TAGS: readonly LaborTag[] = Object.freeze([
   "MECHANICS",
   "MEDICAL",
   "METALCRAFT",
+  "WOODCUTTING",
 ]);
 
 export const NUM_LABORS = ALL_LABOR_TAGS.length;
@@ -91,6 +94,7 @@ export const LABOR_BIT_BY_TAG: Readonly<Record<LaborTag, number>> = Object.freez
   MECHANICS: LABOR_BIT_MECHANICS,
   MEDICAL: LABOR_BIT_MEDICAL,
   METALCRAFT: LABOR_BIT_METALCRAFT,
+  WOODCUTTING: LABOR_BIT_WOODCUTTING,
 });
 
 export const LABOR_INDEX_BY_TAG: Readonly<Record<LaborTag, number>> = Object.freeze({
@@ -106,6 +110,7 @@ export const LABOR_INDEX_BY_TAG: Readonly<Record<LaborTag, number>> = Object.fre
   MECHANICS: 9,
   MEDICAL: 10,
   METALCRAFT: 11,
+  WOODCUTTING: 12,
 });
 
 export type WorkshopKind =
@@ -169,6 +174,7 @@ export interface ItemTypeDef {
   readonly maxStack: number;
   readonly tags: readonly string[];
   readonly isMiningTool: boolean;
+  readonly isWoodcuttingTool: boolean;
 }
 
 export interface CreatureTypeDef {
@@ -363,6 +369,7 @@ export function compileRawRegistry(sources: RawTomlSources): RawRegistry {
       maxStack,
       tags,
       isMiningTool: tags.includes("MINING_TOOL"),
+      isWoodcuttingTool: tags.includes("WOODCUTTING_TOOL"),
     });
     itemTypesById.push(def);
     itemTypeIdByCode[code] = id;
@@ -850,6 +857,7 @@ export function computeRawsHash(raws: RawRegistry): string {
     mixU32(it.maxStack);
     mixStringList(it.tags);
     mixBool(it.isMiningTool);
+    mixBool(it.isWoodcuttingTool);
   }
 
   mixU32(raws.creatureTypesById.length);

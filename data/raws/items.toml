@@ -354,3 +354,10 @@ name = "Polearm"
 stackable = false
 maxStack = 1
 tags = ["WEAPON", "EDGED", "REACH", "EQUIPPABLE"]
+
+[[item]]
+id = "AXE"
+name = "Axe"
+stackable = false
+maxStack = 1
+tags = ["TOOL", "WOODCUTTING_TOOL", "EQUIPPABLE"]

@@ -308,8 +308,8 @@ describe("Phase 7 Slice 7.3 — 96-Z vertical stack worldgen & zero-tick Hell do
     expect(megabeastCount).toBeGreaterThanOrEqual(1);
     expect(demonCount).toBeGreaterThanOrEqual(2);
 
-    // Verify surface logs, cavern 1 logs & plump helmets exist.
-    let surfaceLogs = 0;
+    // Verify surface standing trees, starter clearing logs, cavern 1 logs & plump helmets exist.
+    let surfaceLogCount = 0;
     let cavern1Logs = 0;
     let cavern1Plants = 0;
     const ic = world.items.columns;
@@ -320,7 +320,7 @@ describe("Phase 7 Slice 7.3 — 96-Z vertical stack worldgen & zero-tick Hell do
       const z = indexToZ(grid, t);
       const it = getU16(ic.itemTypeId, rawId);
       if (it === logType) {
-        if (z >= 80) surfaceLogs++;
+        if (z >= 80) surfaceLogCount += getU32(ic.count, rawId);
         else if (z >= 36 && z <= 47) cavern1Logs++;
       } else if (it === plantType && z >= 36 && z <= 47) {
         cavern1Plants++;
@@ -329,7 +329,12 @@ describe("Phase 7 Slice 7.3 — 96-Z vertical stack worldgen & zero-tick Hell do
         getU32(ic.count, rawId),
       );
     }
-    expect(surfaceLogs).toBeGreaterThan(5);
+    let surfaceTrees = 0;
+    for (const [ti, entry] of world.surfacePlants) {
+      if (indexToZ(grid, ti) >= 80 && entry.kind === 1) surfaceTrees++;
+    }
+    expect(surfaceTrees).toBeGreaterThan(5);
+    expect(surfaceLogCount).toBeGreaterThanOrEqual(15);
     expect(cavern1Logs).toBeGreaterThan(3);
     expect(cavern1Plants).toBeGreaterThan(3);
 

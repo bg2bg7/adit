@@ -26,6 +26,13 @@ import {
   TICKS_PER_DAY,
   type WorldState,
 } from "@adit/sim-core";
+import {
+  appendNeedWarningAnnouncements,
+  appendSimEventAnnouncements,
+  computeCenteredCameraForWorld,
+  createAnnouncementRing,
+  resetAnnouncementRing,
+} from "./fortress-helpers";
 
 export interface FortressWorkerInitMsg {
   readonly type: "INIT";
@@ -53,6 +60,9 @@ export type FortressWorkerInboundMsg =
       readonly camY?: number;
       readonly camZ?: number;
       readonly zWatches?: readonly ZWatchConfig[];
+      readonly cursorWorldX?: number;
+      readonly cursorWorldY?: number;
+      readonly cursorWorldZ?: number;
     }
   | {
       readonly type: "IPC_COMMANDS";
@@ -76,9 +86,11 @@ let paused = false;
 let camX = 0;
 let camY = 0;
 let camZ = 0;
+let cursorTile: { readonly x: number; readonly y: number; readonly z: number } | undefined;
 let zWatches: readonly ZWatchConfig[] = [];
 let latestCivSnapshot: CivUiSnapshot | undefined;
 let timer: ReturnType<typeof setInterval> | null = null;
+const announcementRing = createAnnouncementRing();
 const pendingIpcCommands: Command[] = [];
 const pendingBoundarySimCommands: SimCommand[] = [];
 const pendingDailyCivCommands: CivCommand[] = [];
@@ -91,6 +103,8 @@ function publish(): void {
     camZ,
     paused,
     zWatches,
+    announcements: announcementRing.entries,
+    ...(cursorTile !== undefined ? { cursorTile } : {}),
     ...(latestCivSnapshot !== undefined ? { civ: latestCivSnapshot } : {}),
   });
 }
@@ -113,6 +127,9 @@ function advanceOneTick(): void {
 
   const allEvents =
     pluginSimCmds.length > 0 ? [...events, ...stepWorld(world, pluginSimCmds)] : events;
+
+  appendSimEventAnnouncements(announcementRing, world, allEvents);
+  appendNeedWarningAnnouncements(announcementRing, world);
 
   const isDayBoundary = world.tick > 0 && world.tick % TICKS_PER_DAY === 0;
   const translatedCiv = translateSimEventsToCivCommands(allEvents, view, isDayBoundary);
@@ -144,6 +161,7 @@ self.onmessage = (event: MessageEvent<FortressWorkerInboundMsg>) => {
     pendingIpcCommands.length = 0;
     pendingBoundarySimCommands.length = 0;
     pendingDailyCivCommands.length = 0;
+    resetAnnouncementRing(announcementRing);
     world = generateEmbarkWorld({
       width: msg.width,
       height: msg.height,
@@ -155,9 +173,15 @@ self.onmessage = (event: MessageEvent<FortressWorkerInboundMsg>) => {
     });
     commandRing = attachCommandRingBuffer(msg.commandRingSab);
     snapshotBuf = attachDoubleBufferedSnapshot(msg.snapshotSab);
-    camX = msg.camX ?? 0;
-    camY = msg.camY ?? 0;
-    camZ = msg.camZ ?? Math.max(0, Math.min(msg.depth - 4, Math.floor(msg.depth * 0.72)));
+    const centered = computeCenteredCameraForWorld(
+      world,
+      snapshotBuf.viewCols,
+      snapshotBuf.viewRows,
+    );
+    camX = msg.camX ?? centered.camX;
+    camY = msg.camY ?? centered.camY;
+    camZ = msg.camZ ?? centered.camZ;
+    cursorTile = { x: centered.focusX, y: centered.focusY, z: camZ };
     publish();
     const intervalMs = msg.tickIntervalMs ?? 20;
     if (intervalMs > 0) {
@@ -168,7 +192,17 @@ self.onmessage = (event: MessageEvent<FortressWorkerInboundMsg>) => {
         publish();
       }, intervalMs);
     }
-    self.postMessage({ type: "READY", tick: world.tick, hash: hashWorld(world), camX, camY, camZ });
+    self.postMessage({
+      type: "READY",
+      tick: world.tick,
+      hash: hashWorld(world),
+      camX,
+      camY,
+      camZ,
+      cursorWorldX: cursorTile.x,
+      cursorWorldY: cursorTile.y,
+      cursorWorldZ: cursorTile.z,
+    });
     return;
   }
 
@@ -191,6 +225,13 @@ self.onmessage = (event: MessageEvent<FortressWorkerInboundMsg>) => {
     if (msg.camY !== undefined) camY = msg.camY;
     if (msg.camZ !== undefined) camZ = msg.camZ;
     if (msg.zWatches !== undefined) zWatches = msg.zWatches;
+    if (
+      msg.cursorWorldX !== undefined &&
+      msg.cursorWorldY !== undefined &&
+      msg.cursorWorldZ !== undefined
+    ) {
+      cursorTile = { x: msg.cursorWorldX, y: msg.cursorWorldY, z: msg.cursorWorldZ };
+    }
     publish();
     return;
   }
@@ -272,10 +313,17 @@ self.onmessage = (event: MessageEvent<FortressWorkerInboundMsg>) => {
   }
 
   if (msg.type === "LOAD_BYTES") {
+    resetAnnouncementRing(announcementRing);
     world = deserializeWorld(msg.bytes, raws);
-    camX = Math.max(0, Math.min(world.grid.width - 1, camX));
-    camY = Math.max(0, Math.min(world.grid.height - 1, camY));
-    camZ = Math.max(0, Math.min(world.grid.depth - 1, Math.floor(world.grid.depth * 0.72)));
+    const centered = computeCenteredCameraForWorld(
+      world,
+      snapshotBuf?.viewCols ?? 48,
+      snapshotBuf?.viewRows ?? 30,
+    );
+    camX = centered.camX;
+    camY = centered.camY;
+    camZ = centered.camZ;
+    cursorTile = { x: centered.focusX, y: centered.focusY, z: camZ };
     publish();
     self.postMessage({
       type: "LOAD_DONE",
@@ -285,6 +333,9 @@ self.onmessage = (event: MessageEvent<FortressWorkerInboundMsg>) => {
       camX,
       camY,
       camZ,
+      cursorWorldX: cursorTile.x,
+      cursorWorldY: cursorTile.y,
+      cursorWorldZ: cursorTile.z,
     });
     return;
   }

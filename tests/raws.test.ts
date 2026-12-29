@@ -58,8 +58,8 @@ describe("@adit/raws TOML loader and immutable registry", () => {
   test("resolves functional rock classes, tools, stackables, Phase 2 workshops, reactions, and creatures", () => {
     const raws = createStarterRawRegistry();
     expect(raws.materialsById[MAT_AIR]).toBeUndefined();
-    expect(NUM_LABORS).toBe(12);
-    expect(ALL_LABOR_TAGS.length).toBe(12);
+    expect(NUM_LABORS).toBe(13);
+    expect(ALL_LABOR_TAGS.length).toBe(13);
 
     const limestone = getMaterialDef(raws, requireMaterialId(raws, "LIMESTONE"));
     const obsidian = getMaterialDef(raws, requireMaterialId(raws, "OBSIDIAN"));
@@ -100,6 +100,17 @@ describe("@adit/raws TOML loader and immutable registry", () => {
 
     const farmId = requireWorkshopTypeId(raws, "FARM_PLOT");
     expect(getWorkshopTypeDef(raws, farmId).requiresSoilOrMud).toBe(true);
+
+    const axe = getItemTypeDef(raws, requireItemTypeId(raws, "AXE"));
+    expect(axe.isWoodcuttingTool).toBe(true);
+    expect(axe.stackable).toBe(false);
+
+    const wagon = getWorkshopTypeDef(raws, requireWorkshopTypeId(raws, "EMBARK_WAGON"));
+    expect(wagon.kind).toBe("FURNITURE");
+    expect(wagon.width).toBe(3);
+    expect(wagon.height).toBe(1);
+    expect(wagon.blocksMovement).toBe(false);
+    expect(wagon.buildItemCount).toBe(4);
 
     const doorId = requireWorkshopTypeId(raws, "DOOR_BUILDING");
     expect(getWorkshopTypeDef(raws, doorId).isDoor).toBe(true);

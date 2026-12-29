@@ -25,6 +25,8 @@ export const DesignationFlag = {
   STAIR_UP_DOWN: 5,
   RAMP: 6,
   SMOOTH: 7,
+  CHOP_TREE: 8,
+  GATHER_PLANT: 9,
 } as const;
 export type DesignationFlag = (typeof DesignationFlag)[keyof typeof DesignationFlag];
 

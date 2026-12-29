@@ -1,6 +1,7 @@
 import type { CivCommand, CivEvent } from "@adit/civ-core";
 import {
   asBuildingId,
+  asCreatureTypeId,
   asItemId,
   asItemTypeId,
   asJobId,
@@ -17,16 +18,29 @@ import {
   asWorkshopTypeId,
   asZoneId,
   type BuildingId,
+  type CalendarDate,
+  type CalendarSeason,
+  formatDwarfName,
+  getCalendarDate,
+  getCreatureTypeDef,
   getReactionDef,
   getWorkshopTypeDef,
   type ItemId,
   type ItemTypeId,
   type JobId,
+  LABOR_BIT_BREWING,
+  LABOR_BIT_CARPENTRY,
+  LABOR_BIT_COMBAT,
   LABOR_BIT_CONSTRUCTION,
+  LABOR_BIT_COOKING,
   LABOR_BIT_FARMING,
   LABOR_BIT_HAULING,
   LABOR_BIT_MASONRY,
+  LABOR_BIT_MECHANICS,
+  LABOR_BIT_MEDICAL,
+  LABOR_BIT_METALCRAFT,
   LABOR_BIT_MINING,
+  LABOR_BIT_WOODCUTTING,
   type MaterialId,
   NO_BUILDING,
   NO_STOCKPILE,
@@ -54,6 +68,7 @@ import type {
   EngagementLeash,
   FormationKind,
   HitZone,
+  JobKind,
   LiquidKind,
   MedicalState,
   MoodState,
@@ -69,6 +84,7 @@ import type {
   SquadSchedule,
   StockpilePresetCode,
   StratumLayer,
+  SurfacePlantKind,
   TerrainConstructKind,
   ThoughtKind,
   TileShape,
@@ -79,11 +95,36 @@ import type {
   ZoneRole,
 } from "@adit/sim-core";
 
+export { type CalendarDate, type CalendarSeason, getCalendarDate };
+
 export type Command = SimCommand | CivCommand;
 export type TickEvent = SimEvent | CivEvent;
 
+export type AnnouncementSeverity = "INFO" | "WARN" | "ALERT";
+
+export interface AnnouncementEntry {
+  readonly id: number;
+  readonly tick: number;
+  readonly severity: AnnouncementSeverity;
+  readonly category: string;
+  readonly text: string;
+  readonly x?: number;
+  readonly y?: number;
+  readonly z?: number;
+  readonly entityId?: number;
+}
+
+export interface QueuedReactionSnapshot {
+  readonly reactionId: ReactionId;
+  readonly reactionCode: string;
+  readonly repeat: boolean;
+  readonly workOrderId: WorkOrderId;
+}
+
 export interface UnitSnapshot {
   readonly id: UnitId;
+  readonly name: string;
+  readonly profession: string;
   readonly x: number;
   readonly y: number;
   readonly z: number;
@@ -98,6 +139,7 @@ export interface UnitSnapshot {
   readonly hunger: number;
   readonly fatigue: number;
   readonly activeJobId: JobId;
+  readonly activeJobKind: JobKind;
   readonly woundFlags: number;
   readonly medicalState: MedicalState;
   readonly squadId: SquadId;
@@ -201,6 +243,7 @@ export interface BuildingSnapshot {
   readonly trapArmed: boolean;
   readonly cagedUnitId: UnitId;
   readonly queueLength: number;
+  readonly queuedReactions: readonly QueuedReactionSnapshot[];
 }
 
 export interface SquadSnapshot {
@@ -289,6 +332,7 @@ export interface ReadonlyWorldView {
   getTileTemperature(x: number, y: number, z: number): number;
   getTileSpatter(x: number, y: number, z: number): SpatterFlag;
   getTileDesignation(x: number, y: number, z: number): DesignationFlag;
+  getTileSurfacePlant(x: number, y: number, z: number): SurfacePlantKind;
   getConstructionPlan(x: number, y: number, z: number): ConstructionPlan | undefined;
   getTileRegion(x: number, y: number, z: number): RegionId;
   getTileItems(x: number, y: number, z: number): readonly ItemSnapshot[];
@@ -303,6 +347,9 @@ export interface ReadonlyWorldView {
   listIdleUnits(): readonly UnitId[];
   listUnits(): readonly UnitSnapshot[];
   getUnitInfo(unitId: UnitId): UnitSnapshot | null;
+  getUnitName(unitId: UnitId): string;
+  getUnitProfession(unitId: UnitId): string;
+  getCalendarDate(): CalendarDate;
   listItems(): readonly ItemSnapshot[];
   getItemStockCounts(): Readonly<Record<string, number>>;
   listStockpiles(): readonly StockpileSnapshot[];
@@ -388,6 +435,7 @@ const VALID_DEBUG_ENTITY_KINDS: ReadonlySet<string> = new Set<DebugEntityKind>([
   "BOLT",
   "WARHORN",
   "POLEARM",
+  "AXE",
 ]);
 
 const VALID_PRESETS: ReadonlySet<string> = new Set<StockpilePresetCode>([
@@ -464,7 +512,7 @@ function isFiniteInt(value: unknown): value is number {
 }
 
 function isValidDesignation(value: unknown): value is Exclude<DesignationFlag, 0> {
-  return isFiniteInt(value) && value >= 1 && value <= 7;
+  return isFiniteInt(value) && value >= 1 && value <= 9;
 }
 
 function isValidZoneRole(value: unknown): value is Exclude<ZoneRole, 0> {
@@ -1933,14 +1981,88 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
     });
   };
 
+  const deriveUnitName = (unitId: UnitId): string => {
+    if (unitId <= 0 || unitId >= world.units.nextId) return "Unknown";
+    const uc = world.units.columns;
+    const faction = uc.faction[unitId] ?? 0;
+    if (faction !== 0) {
+      const ctId = asCreatureTypeId(uc.creatureTypeId[unitId] ?? 0);
+      return getCreatureTypeDef(world.raws, ctId).name;
+    }
+    return formatDwarfName(uc.nameSeed[unitId] ?? 0);
+  };
+
+  const deriveUnitProfession = (unitId: UnitId): string => {
+    if (unitId <= 0 || unitId >= world.units.nextId) return "Unknown";
+    const uc = world.units.columns;
+    const faction = uc.faction[unitId] ?? 0;
+    if (faction !== 0) {
+      const ctId = asCreatureTypeId(uc.creatureTypeId[unitId] ?? 0);
+      return getCreatureTypeDef(world.raws, ctId).name;
+    }
+    const nobleRole = uc.nobleRole[unitId] ?? 0;
+    if (nobleRole === 3) return "Mayor";
+    if (nobleRole === 2) return "Bookkeeper";
+    if (nobleRole === 1) return "Expedition Leader";
+
+    const skillEntries: readonly (readonly [number, string])[] = [
+      [uc.skillMining[unitId] ?? 0, "Miner"],
+      [uc.skillWoodcutting[unitId] ?? 0, "Woodcutter"],
+      [uc.skillCarpentry[unitId] ?? 0, "Carpenter"],
+      [uc.skillMasonry[unitId] ?? 0, "Mason"],
+      [uc.skillBrewing[unitId] ?? 0, "Brewer"],
+      [uc.skillFarming[unitId] ?? 0, "Planter"],
+      [uc.skillCooking[unitId] ?? 0, "Cook"],
+      [uc.skillConstruction[unitId] ?? 0, "Architect"],
+      [uc.skillCombat[unitId] ?? 0, "Soldier"],
+      [uc.skillMechanics[unitId] ?? 0, "Mechanic"],
+      [uc.skillMedical[unitId] ?? 0, "Doctor"],
+      [uc.skillMetalcraft[unitId] ?? 0, "Metalsmith"],
+      [uc.skillHauling[unitId] ?? 0, "Hauler"],
+    ];
+    let bestSkill = 0;
+    let bestLabel = "";
+    for (const [val, label] of skillEntries) {
+      if (val > bestSkill) {
+        bestSkill = val;
+        bestLabel = label;
+      }
+    }
+    if (bestSkill > 0 && bestLabel.length > 0) return bestLabel;
+
+    const mask = uc.laborMask[unitId] ?? 0;
+    if ((mask & LABOR_BIT_MINING) !== 0) return "Miner";
+    if ((mask & LABOR_BIT_WOODCUTTING) !== 0) return "Woodcutter";
+    if ((mask & LABOR_BIT_CARPENTRY) !== 0) return "Carpenter";
+    if ((mask & LABOR_BIT_MASONRY) !== 0) return "Mason";
+    if ((mask & LABOR_BIT_FARMING) !== 0) return "Planter";
+    if ((mask & LABOR_BIT_BREWING) !== 0) return "Brewer";
+    if ((mask & LABOR_BIT_COOKING) !== 0) return "Cook";
+    if ((mask & LABOR_BIT_METALCRAFT) !== 0) return "Metalsmith";
+    if ((mask & LABOR_BIT_CONSTRUCTION) !== 0) return "Architect";
+    if ((mask & LABOR_BIT_MECHANICS) !== 0) return "Mechanic";
+    if ((mask & LABOR_BIT_MEDICAL) !== 0) return "Doctor";
+    if ((mask & LABOR_BIT_COMBAT) !== 0) return "Soldier";
+    if ((mask & LABOR_BIT_HAULING) !== 0) return "Hauler";
+    return "Peasant";
+  };
+
   const makeUnitSnapshot = (unitId: UnitId): UnitSnapshot => {
     const uc = world.units.columns;
     const tileIdx = uc.tileIndex[unitId] ?? 0;
     const x = tileIdx % width;
     const y = Math.floor(tileIdx / width) % height;
     const z = Math.floor(tileIdx / (width * height));
+    const activeJobId = asJobId(uc.activeJobId[unitId] ?? 0);
+    const activeJobKind = (
+      activeJobId > 0 && (world.jobs.columns.status[activeJobId] ?? 0) === 1
+        ? (world.jobs.columns.kind[activeJobId] ?? 0)
+        : 0
+    ) as JobKind;
     return Object.freeze({
       id: unitId,
+      name: deriveUnitName(unitId),
+      profession: deriveUnitProfession(unitId),
       x,
       y,
       z,
@@ -1954,7 +2076,8 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
       thirst: uc.thirst[unitId] ?? 0,
       hunger: uc.hunger[unitId] ?? 0,
       fatigue: uc.fatigue[unitId] ?? 0,
-      activeJobId: asJobId(uc.activeJobId[unitId] ?? 0),
+      activeJobId,
+      activeJobKind,
       woundFlags: uc.woundFlags[unitId] ?? 0,
       medicalState: (uc.medicalState[unitId] ?? 0) as MedicalState,
       squadId: asSquadId(uc.squadId[unitId] ?? 0),
@@ -1976,6 +2099,7 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
         uc.skillMechanics[unitId] ?? 0,
         uc.skillMedical[unitId] ?? 0,
         uc.skillMetalcraft[unitId] ?? 0,
+        uc.skillWoodcutting[unitId] ?? 0,
       ]),
     });
   };
@@ -2216,6 +2340,16 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
             trapArmed: (bc.trapArmed[bId] ?? 0) === 1,
             cagedUnitId: asUnitId(bc.cagedUnitId[bId] ?? 0),
             queueLength: world.buildings.reactionQueues.get(bId)?.length ?? 0,
+            queuedReactions: Object.freeze(
+              (world.buildings.reactionQueues.get(bId) ?? []).map((task) =>
+                Object.freeze({
+                  reactionId: task.reactionId,
+                  reactionCode: getReactionDef(world.raws, task.reactionId).code,
+                  repeat: task.repeat,
+                  workOrderId: task.workOrderId,
+                }),
+              ),
+            ),
           }),
         );
       }
@@ -2359,6 +2493,8 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
     getJobQueueSummary(): JobQueueSummary {
       let pendingMining = 0;
       let pendingSmoothing = 0;
+      let pendingChopping = 0;
+      let pendingGathering = 0;
       for (const tileIdx of world.designatedTiles) {
         const x = tileIdx % width;
         const y = Math.floor(tileIdx / width) % height;
@@ -2366,7 +2502,9 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
         const { chunk, offset } = resolveTile(x, y, z);
         const flag = chunk.designationFlags[offset] ?? 0;
         if (flag === 7) pendingSmoothing += 1;
-        else if (flag !== 0) pendingMining += 1;
+        else if (flag === 8) pendingChopping += 1;
+        else if (flag === 9) pendingGathering += 1;
+        else if (flag >= 1 && flag <= 6) pendingMining += 1;
       }
       const queuedByLaborBit: Record<string, number> = {};
       const addLabor = (bit: number, amount: number): void => {
@@ -2376,6 +2514,8 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
       };
       addLabor(LABOR_BIT_MINING, pendingMining);
       addLabor(LABOR_BIT_MASONRY, pendingSmoothing);
+      addLabor(LABOR_BIT_WOODCUTTING, pendingChopping);
+      addLabor(LABOR_BIT_FARMING, pendingGathering);
 
       let readyConstructions = 0;
       const bc = world.buildings.columns;
@@ -2535,6 +2675,21 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
       }
       return Object.freeze(out);
     },
+    getTileSurfacePlant(x: number, y: number, z: number): SurfacePlantKind {
+      if (x < 0 || y < 0 || z < 0 || x >= width || y >= height || z >= depth) {
+        return 0 as SurfacePlantKind;
+      }
+      return (world.surfacePlants.get(toIdx(x, y, z))?.kind ?? 0) as SurfacePlantKind;
+    },
+    getCalendarDate(): CalendarDate {
+      return Object.freeze(getCalendarDate(world.tick));
+    },
+    getUnitName(unitId: UnitId): string {
+      return deriveUnitName(unitId);
+    },
+    getUnitProfession(unitId: UnitId): string {
+      return deriveUnitProfession(unitId);
+    },
   });
 }
 
@@ -2556,6 +2711,7 @@ export type {
   EngagementLeash,
   FormationKind,
   HitZone,
+  JobKind,
   LiquidKind,
   MedicalState,
   MoodState,
@@ -2570,6 +2726,7 @@ export type {
   SquadSchedule,
   StockpilePresetCode,
   StratumLayer,
+  SurfacePlantKind,
   TerrainConstructKind,
   ThoughtKind,
   TileShape,

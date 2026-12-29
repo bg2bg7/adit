@@ -643,13 +643,20 @@ name = "Polearm"
 stackable = false
 maxStack = 1
 tags = ["WEAPON", "EDGED", "REACH", "EQUIPPABLE"]
+
+[[item]]
+id = "AXE"
+name = "Axe"
+stackable = false
+maxStack = 1
+tags = ["TOOL", "WOODCUTTING_TOOL", "EQUIPPABLE"]
 `,
   creatures: `[[creature]]
 id = "DWARF"
 name = "Dwarf"
 glyph = "@"
 moveTicks = 3
-defaultLabors = ["MINING", "HAULING", "CARPENTRY", "MASONRY", "BREWING", "FARMING", "COOKING", "CONSTRUCTION", "COMBAT", "MECHANICS", "MEDICAL", "METALCRAFT"]
+defaultLabors = ["MINING", "HAULING", "CARPENTRY", "MASONRY", "BREWING", "FARMING", "COOKING", "CONSTRUCTION", "COMBAT", "MECHANICS", "MEDICAL", "METALCRAFT", "WOODCUTTING"]
 tags = ["CITIZEN", "DWARF"]
 
 [[creature]]
@@ -1235,6 +1242,22 @@ requiresSmoothedFloor = false
 blocksMovement = true
 isDoor = false
 labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "EMBARK_WAGON"
+name = "Embark Wagon"
+kind = "FURNITURE"
+width = 3
+height = 1
+glyph = "W"
+buildTicks = 10
+buildItemCodes = ["LOG"]
+buildItemCount = 4
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CARPENTRY"
 `,
   reactions: `[[reaction]]
 id = "MAKE_BED"
@@ -1843,6 +1866,20 @@ workTicks = 10
 inputItemCodes = ["BOULDER"]
 inputCounts = [1]
 outputItemCodes = ["WARHORN"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "FORGE_AXE"
+name = "Forge Axe"
+workshopCode = "METALS_FORGE"
+labor = "METALCRAFT"
+workTicks = 14
+inputItemCodes = ["BAR", "FUEL"]
+inputCounts = [1, 1]
+inputMaterialFilters = ["METAL", "ANY"]
+outputItemCodes = ["AXE"]
 outputCounts = [1]
 outputMaterialCodes = ["INHERIT"]
 growTicks = 0

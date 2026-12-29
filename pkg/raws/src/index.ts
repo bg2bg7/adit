@@ -1,4 +1,10 @@
 export {
+  type CalendarDate,
+  type CalendarSeason,
+  formatDwarfName,
+  getCalendarDate,
+} from "./identity";
+export {
   asBuildingId,
   asCreatureTypeId,
   asItemId,
@@ -78,6 +84,7 @@ export {
   LABOR_BIT_MEDICAL,
   LABOR_BIT_METALCRAFT,
   LABOR_BIT_MINING,
+  LABOR_BIT_WOODCUTTING,
   LABOR_INDEX_BY_TAG,
   type LaborTag,
   type MaterialClass,

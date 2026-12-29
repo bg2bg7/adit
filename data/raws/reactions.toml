@@ -608,3 +608,17 @@ outputItemCodes = ["WARHORN"]
 outputCounts = [1]
 outputMaterialCodes = ["INHERIT"]
 growTicks = 0
+
+[[reaction]]
+id = "FORGE_AXE"
+name = "Forge Axe"
+workshopCode = "METALS_FORGE"
+labor = "METALCRAFT"
+workTicks = 14
+inputItemCodes = ["BAR", "FUEL"]
+inputCounts = [1, 1]
+inputMaterialFilters = ["METAL", "ANY"]
+outputItemCodes = ["AXE"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0

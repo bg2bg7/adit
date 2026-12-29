@@ -105,6 +105,7 @@ export function buildStockpileFilterPreset(
       break;
     case "TOOLS":
       addItem("PICK");
+      addItem("AXE");
       break;
     case "BLOCKS":
       addItem("BLOCK");

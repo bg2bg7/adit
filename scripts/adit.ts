@@ -148,6 +148,29 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
   const initialFrame = readSnapshot(snapshotBuf);
   const ui = createClientUiState(initialFrame.meta.camZ, headless ? "NORMAL" : "MAIN_MENU");
   ui.saveSlots = listSaveSlots(saveDir);
+  let awaitingWorkerReady = true;
+  let lastSentCursorX = -1;
+  let lastSentCursorY = -1;
+  let lastSentCursorZ = -1;
+
+  const sendCameraAndCursor = (camX: number, camY: number, camZ: number): void => {
+    const cursorWorldX = camX + ui.cursorX;
+    const cursorWorldY = camY + ui.cursorY;
+    const cursorWorldZ = camZ;
+    lastSentCursorX = cursorWorldX;
+    lastSentCursorY = cursorWorldY;
+    lastSentCursorZ = cursorWorldZ;
+    fortWorker.postMessage({
+      type: "SET_CAMERA",
+      camX,
+      camY,
+      camZ,
+      zWatches: ui.zWatches,
+      cursorWorldX,
+      cursorWorldY,
+      cursorWorldZ,
+    });
+  };
 
   fortWorker.onmessage = (
     ev: MessageEvent<{
@@ -160,6 +183,9 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
       camX?: number;
       camY?: number;
       camZ?: number;
+      cursorWorldX?: number;
+      cursorWorldY?: number;
+      cursorWorldZ?: number;
       dayIndex?: number;
       civCommands?: readonly CivCommand[];
       commands?: readonly CivCommand[];
@@ -171,6 +197,14 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
       if (msg.camX !== undefined) ui.cameraX = msg.camX;
       if (msg.camY !== undefined) ui.cameraY = msg.camY;
       if (msg.camZ !== undefined) ui.cameraZ = msg.camZ;
+      const targetWorldX = msg.cursorWorldX ?? ui.cameraX + Math.floor(snapshotBuf.viewCols / 2);
+      const targetWorldY = msg.cursorWorldY ?? ui.cameraY + Math.floor(snapshotBuf.viewRows / 2);
+      ui.cursorX = Math.max(0, Math.min(snapshotBuf.viewCols - 1, targetWorldX - ui.cameraX));
+      ui.cursorY = Math.max(0, Math.min(snapshotBuf.viewRows - 1, targetWorldY - ui.cameraY));
+      lastSentCursorX = ui.cameraX + ui.cursorX;
+      lastSentCursorY = ui.cameraY + ui.cursorY;
+      lastSentCursorZ = ui.cameraZ;
+      awaitingWorkerReady = false;
       if (msg.type === "LOAD_DONE") {
         ui.hasActiveWorld = true;
         ui.modalStack.length = 0;
@@ -302,6 +336,7 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
         pendingLoads.delete(msg.requestId);
         if (pending.kind === "FORT") {
           currentSaveName = pending.name;
+          awaitingWorkerReady = true;
           fortWorker.postMessage({
             type: "LOAD_BYTES",
             requestId: msg.requestId,
@@ -419,26 +454,17 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
           const isFs = backend.toggleFullscreen();
           ui.statusMessage = isFs ? "Fullscreen ON (F11 to exit)" : "Windowed mode";
         } else if (act.kind === "MOVE_CAMERA_Z") {
-          fortWorker.postMessage({
-            type: "SET_CAMERA",
-            camX: ui.cameraX,
-            camY: ui.cameraY,
-            camZ: ui.cameraZ,
-            zWatches: ui.zWatches,
-          });
+          sendCameraAndCursor(ui.cameraX, ui.cameraY, ui.cameraZ);
         } else if (act.kind === "MOVE_CAMERA") {
-          fortWorker.postMessage({
-            type: "SET_CAMERA",
-            camX: act.camX,
-            camY: act.camY,
-            camZ: act.camZ,
-            zWatches: ui.zWatches,
-          });
+          sendCameraAndCursor(act.camX, act.camY, act.camZ);
+        } else if (act.kind === "MOVE_CURSOR") {
+          sendCameraAndCursor(ui.cameraX, ui.cameraY, ui.cameraZ);
         } else if (act.kind === "TOGGLE_PAUSE") {
           fortWorker.postMessage({ type: "SET_PAUSED", paused: !snapshot.meta.paused });
         } else if (act.kind === "START_NEW_GAME") {
           currentSeed = act.seed;
           currentSaveName = `fortress-${currentSeed.toString(16)}`;
+          awaitingWorkerReady = true;
           ui.cameraX = 0;
           ui.cameraY = 0;
           ui.cursorX = 0;
@@ -495,6 +521,15 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
           running = false;
         }
       }
+    }
+
+    if (
+      !awaitingWorkerReady &&
+      (ui.cameraX + ui.cursorX !== lastSentCursorX ||
+        ui.cameraY + ui.cursorY !== lastSentCursorY ||
+        ui.cameraZ !== lastSentCursorZ)
+    ) {
+      sendCameraAndCursor(ui.cameraX, ui.cameraY, ui.cameraZ);
     }
 
     const geom = buildFrameGeometry(snapshot, ui, tilesetMgr.current, raws);

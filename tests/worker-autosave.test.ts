@@ -113,7 +113,7 @@ describe("coarse 3-thread worker isolation and Zstd autosave stutter test", () =
       const frame = readSnapshot(snapshotBuf);
       expect(frame.generation).toBeGreaterThanOrEqual(2);
       expect(frame.meta.tick).toBe(15);
-      expect(frame.meta.unitCount).toBe(7);
+      expect(frame.meta.unitCount).toBe(11);
 
       // Trigger full Zstd autosave asynchronously while main thread renders frames at 60 Hz pace.
       const savePayloadPromise = waitForMessage<{

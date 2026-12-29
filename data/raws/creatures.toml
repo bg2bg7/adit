@@ -3,7 +3,7 @@ id = "DWARF"
 name = "Dwarf"
 glyph = "@"
 moveTicks = 3
-defaultLabors = ["MINING", "HAULING", "CARPENTRY", "MASONRY", "BREWING", "FARMING", "COOKING", "CONSTRUCTION", "COMBAT", "MECHANICS", "MEDICAL", "METALCRAFT"]
+defaultLabors = ["MINING", "HAULING", "CARPENTRY", "MASONRY", "BREWING", "FARMING", "COOKING", "CONSTRUCTION", "COMBAT", "MECHANICS", "MEDICAL", "METALCRAFT", "WOODCUTTING"]
 tags = ["CITIZEN", "DWARF"]
 
 [[creature]]

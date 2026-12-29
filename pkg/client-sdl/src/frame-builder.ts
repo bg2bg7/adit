@@ -1,4 +1,4 @@
-import type { SnapshotCellView, SnapshotFrame } from "@adit/protocol";
+import type { CalendarDate, SnapshotCellView, SnapshotFrame } from "@adit/protocol";
 import { decodeSnapshotCell, ZWATCH_SIZE } from "@adit/protocol";
 import { ALL_LABOR_TAGS, LABOR_BIT_BY_TAG, type RawRegistry } from "@adit/raws";
 import { glyphUv, WALL_MASK_BASE_GLYPH } from "./atlas";
@@ -7,9 +7,12 @@ import {
   CIV_OUTPOST_KINDS,
   CIV_TREATY_KINDS,
   type ClientUiState,
+  formatAnnouncementLine,
   formatCivNodeInspectionBanner,
   formatKeybindHintBar,
+  formatUnitDetailLines,
   getFilteredItems,
+  getLookStackEntries,
   inspectCursorTile,
   RELATION_KINDS,
 } from "./ui";
@@ -42,6 +45,105 @@ export interface FrameGeometry {
   readonly totalWidthPx: number;
   readonly totalHeightPx: number;
   readonly layerCounts: LayerQuadCounts;
+}
+
+export interface CoreStockSummary {
+  readonly drink: number;
+  readonly food: number;
+  readonly wood: number;
+  readonly stone: number;
+}
+
+export function summarizeCoreStocks(stocks: Readonly<Record<string, number>>): CoreStockSummary {
+  const drink = stocks["DRINK"] ?? 0;
+  const food =
+    (stocks["PLANT"] ?? 0) +
+    (stocks["MEAL"] ?? 0) +
+    (stocks["EGG"] ?? 0) +
+    (stocks["ROAST"] ?? 0) +
+    (stocks["MILK_BUCKET"] ?? 0);
+  const wood = stocks["LOG"] ?? 0;
+  const stone = (stocks["BOULDER"] ?? 0) + (stocks["BLOCK"] ?? 0);
+  return { drink, food, wood, stone };
+}
+
+export function formatCalendarHeader(cal: CalendarDate): string {
+  return `Y${cal.year} ${cal.season} D${cal.dayOfSeason}`;
+}
+
+export interface BuildFootprintTile {
+  readonly col: number;
+  readonly row: number;
+  readonly worldX: number;
+  readonly worldY: number;
+  readonly valid: boolean;
+}
+
+export interface BuildFootprintGhost {
+  readonly workshopCode: string;
+  readonly width: number;
+  readonly height: number;
+  readonly allValid: boolean;
+  readonly tiles: readonly BuildFootprintTile[];
+}
+
+export function computeBuildFootprintGhost(
+  snapshot: SnapshotFrame,
+  cursorX: number,
+  cursorY: number,
+  workshopCode: string,
+  raws: RawRegistry,
+): BuildFootprintGhost | null {
+  const wsId = raws.workshopTypeIdByCode[workshopCode];
+  if (wsId === undefined) return null;
+  const wsDef = raws.workshopTypesById[wsId];
+  if (wsDef === undefined) return null;
+
+  const tiles: BuildFootprintTile[] = [];
+  let allValid = true;
+  for (let dy = 0; dy < wsDef.height; dy++) {
+    for (let dx = 0; dx < wsDef.width; dx++) {
+      const col = cursorX + dx;
+      const row = cursorY + dy;
+      const worldX = snapshot.meta.camX + col;
+      const worldY = snapshot.meta.camY + row;
+      let valid = false;
+      if (
+        col >= 0 &&
+        col < snapshot.viewCols &&
+        row >= 0 &&
+        row < snapshot.viewRows &&
+        worldX >= 0 &&
+        worldX < snapshot.meta.worldWidth &&
+        worldY >= 0 &&
+        worldY < snapshot.meta.worldHeight
+      ) {
+        const cell = decodeSnapshotCell(snapshot, col, row);
+        const revealed = (cell.tileMeta & 0x01) !== 0;
+        const onCamZ = cell.depthOffset === 0;
+        const walkable =
+          (cell.tileFlags & 0x20) === 0 &&
+          ((cell.shape >= 2 && cell.shape <= 6) ||
+            (cell.shape === 0 && (cell.tileFlags & 0x80) !== 0));
+        const openOk = wsDef.code === "DRAWBRIDGE" && cell.shape === 0;
+        valid =
+          revealed &&
+          onCamZ &&
+          (walkable || openOk) &&
+          cell.buildingId === 0 &&
+          cell.liquidDepth < 4;
+      }
+      if (!valid) allValid = false;
+      tiles.push({ col, row, worldX, worldY, valid });
+    }
+  }
+  return {
+    workshopCode: wsDef.code,
+    width: wsDef.width,
+    height: wsDef.height,
+    allValid,
+    tiles,
+  };
 }
 
 interface QuadBatch {
@@ -368,6 +470,18 @@ export function buildFrameGeometry(
               : pal(tileset, 10); // ready / constructing
         pushQuad(mapBatch, px, py, tw, th, bGlyph, bColor[0], bColor[1], bColor[2], 255);
         layerCounts.structures += 1;
+      } else if (cell.surfacePlantKind > 0 && cell.topUnitId === 0) {
+        const isTree = cell.surfacePlantKind === 1;
+        const override = matchTilesetOverride(tileset, { entityTag: isTree ? "TREE" : "SHRUB" });
+        const pGlyph = override?.glyphCode ?? (isTree ? 0x54 : 0x22);
+        const pColor = dimColor(
+          override?.colorIndex !== undefined
+            ? pal(tileset, override.colorIndex)
+            : pal(tileset, isTree ? 2 : 10),
+          cell.depthOffset,
+        );
+        pushQuad(mapBatch, px, py, tw, th, pGlyph, pColor[0], pColor[1], pColor[2], 255);
+        layerCounts.structures += 1;
       }
 
       // --- Layer 4: Top loose item + 2x2 corner pip (stack count > 1 or reserved) ---
@@ -488,6 +602,42 @@ export function buildFrameGeometry(
     const bh = (maxY - minY + 1) * th;
     pushSolidRect(mapBatch, bx, by, bw, bh, 238, 214, 96, 65);
     layerCounts.overlays += 1;
+  }
+
+  // BUILD mode green/red footprint validity ghost.
+  if (ui.mode === "BUILD" && ui.selectedWorkshopCode !== null && ui.activeList === null) {
+    const ghost = computeBuildFootprintGhost(
+      snapshot,
+      ui.cursorX,
+      ui.cursorY,
+      ui.selectedWorkshopCode,
+      raws,
+    );
+    if (ghost !== null) {
+      const wsId = raws.workshopTypeIdByCode[ghost.workshopCode];
+      const wsDef = wsId !== undefined ? raws.workshopTypesById[wsId] : undefined;
+      const wsGlyph = wsDef !== undefined ? wsDef.glyph.charCodeAt(0) : 0x23;
+      for (const tile of ghost.tiles) {
+        if (
+          tile.col < 0 ||
+          tile.col >= snapshot.viewCols ||
+          tile.row < 0 ||
+          tile.row >= snapshot.viewRows
+        ) {
+          continue;
+        }
+        const gx = tile.col * tw;
+        const gy = tile.row * th;
+        if (tile.valid) {
+          pushSolidRect(mapBatch, gx, gy, tw, th, 64, 212, 96, 95);
+          pushQuad(mapBatch, gx, gy, tw, th, wsGlyph, 140, 255, 160, 220);
+        } else {
+          pushSolidRect(mapBatch, gx, gy, tw, th, 228, 64, 64, 115);
+          pushQuad(mapBatch, gx, gy, tw, th, 0x58, 255, 128, 128, 230);
+        }
+        layerCounts.overlays += 2;
+      }
+    }
   }
 
   // Cursor highlight frame.
@@ -956,22 +1106,92 @@ export function buildFrameGeometry(
     }
     drawText(uiBatch, formatKeybindHintBar(ui), uw, totalHeightPx - uh - 2, uw, uh, cyan);
     layerCounts.ui = uiBatch.quadCount;
+  } else if (ui.mode === "ANNOUNCEMENTS") {
+    pushSolidRect(uiBatch, 0, 0, totalWidthPx, totalHeightPx, bg[0], bg[1], bg[2], 246);
+    const maxCols = Math.max(40, Math.floor(totalWidthPx / uw) - 2);
+    const aLine = (rowIdx: number, text: string, color: RgbaColor = fg): void => {
+      if (uh * (rowIdx + 1) > totalHeightPx - uh * 2) return;
+      drawText(uiBatch, text.slice(0, maxCols), uw, uh * rowIdx, uw, uh, color);
+    };
+    aLine(
+      0,
+      `ANNOUNCEMENTS LOG  (${snapshot.meta.announcements.length} entries)  ${formatCalendarHeader(snapshot.meta.calendar)}`,
+      hi,
+    );
+    const sevById = new Map<string, "INFO" | "WARN" | "ALERT">();
+    for (const entry of snapshot.meta.announcements) {
+      sevById.set(String(entry.id), entry.severity);
+    }
+    const startRow = 2;
+    if (ui.activeList !== null) {
+      if (ui.activeList.filtering || ui.activeList.filterQuery.length > 0) {
+        aLine(1, `Filter: /${ui.activeList.filterQuery}`, cyan);
+      }
+      const filtered = getFilteredItems(ui.activeList);
+      if (filtered.length === 0) {
+        aLine(startRow, "(No announcements yet)", dim);
+      } else {
+        const maxRows = Math.max(4, Math.floor((totalHeightPx - uh * 4) / uh));
+        const offset = Math.max(0, ui.activeList.cursor - maxRows + 1);
+        for (let i = 0; i < Math.min(filtered.length - offset, maxRows); i++) {
+          const item = filtered[offset + i];
+          if (item === undefined) continue;
+          const selected = offset + i === ui.activeList.cursor;
+          const sev = sevById.get(item.id) ?? "INFO";
+          const col = selected
+            ? hi
+            : sev === "ALERT"
+              ? pal(tileset, 12)
+              : sev === "WARN"
+                ? pal(tileset, 14)
+                : fg;
+          aLine(startRow + i, `${selected ? ">" : " "} [${sev}] ${item.label}`, col);
+        }
+      }
+    } else {
+      const reversed = [...snapshot.meta.announcements].reverse();
+      if (reversed.length === 0) {
+        aLine(startRow, "(No announcements yet)", dim);
+      } else {
+        for (let i = 0; i < reversed.length; i++) {
+          const entry = reversed[i];
+          if (entry === undefined) continue;
+          const col =
+            entry.severity === "ALERT"
+              ? pal(tileset, 12)
+              : entry.severity === "WARN"
+                ? pal(tileset, 14)
+                : fg;
+          aLine(startRow + i, `  [${entry.severity}] ${formatAnnouncementLine(entry)}`, col);
+        }
+      }
+    }
+    drawText(uiBatch, formatKeybindHintBar(ui), uw, totalHeightPx - uh - 2, uw, uh, cyan);
+    layerCounts.ui = uiBatch.quadCount;
   } else {
     pushSolidRect(uiBatch, mapWidthPx, 0, sidebarWidthPx, totalHeightPx, 20, 22, 30, 255);
     const sx = mapWidthPx + uw;
+    const hasTicker = snapshot.meta.announcements.length > 0 && snapshot.meta.zWatches.length === 0;
+    const tickerTopY = totalHeightPx - uh * 5 - 2;
+    const maxLineBottomY = hasTicker ? tickerTopY : totalHeightPx - uh * 2;
     let rowY = 0;
     const line = (text: string, color: RgbaColor = fg): void => {
-      if (rowY + uh > totalHeightPx - uh * 2) return;
+      if (rowY + uh > maxLineBottomY) return;
       drawText(uiBatch, text.slice(0, SIDEBAR_UI_COLS - 2), sx, rowY, uw, uh, color);
       rowY += uh;
     };
 
-    line(`ADIT  Z:${snapshot.meta.camZ}  Tick:${snapshot.meta.tick}`, hi);
+    const coreStocks = summarizeCoreStocks(snapshot.meta.stocks);
+    line(`ADIT  ${formatCalendarHeader(snapshot.meta.calendar)}  Z:${snapshot.meta.camZ}`, hi);
     line(
-      `Units:${snapshot.meta.unitCount} Idle:${snapshot.meta.idleUnitCount} ${snapshot.meta.paused ? "[PAUSED]" : "[RUN]"}`,
+      `T:${snapshot.meta.tick} U:${snapshot.meta.unitCount} Idle:${snapshot.meta.idleUnitCount} ${snapshot.meta.paused ? "[PAUSED]" : "[RUN]"}`,
       dim,
     );
-    line(`Mode: ${ui.mode}  Desig:${snapshot.meta.designatedCount}`, cyan);
+    line(
+      `Drk:${coreStocks.drink} Fd:${coreStocks.food} Wd:${coreStocks.wood} Stn:${coreStocks.stone}`,
+      fg,
+    );
+    line(`Mode:${ui.mode}  Desig:${snapshot.meta.designatedCount}`, cyan);
     if (activeBreaches.length > 0) {
       line(`Breaches: ${activeBreaches.length} ACTIVE`, [255, 96, 64, 255]);
     }
@@ -984,17 +1204,89 @@ export function buildFrameGeometry(
     line(`Msg: ${ui.statusMessage}`, dim);
     rowY += Math.floor(uh / 2);
 
+    if (ui.mode === "QUERY" && insp.cell.buildingId > 0) {
+      const b = snapshot.meta.buildings.find((it) => it.id === insp.cell.buildingId);
+      if (b !== undefined) {
+        const wsId = raws.workshopTypeIdByCode[b.workshopCode];
+        const wsName =
+          wsId !== undefined
+            ? (raws.workshopTypesById[wsId]?.name ?? b.workshopCode)
+            : b.workshopCode;
+        line(`--- ${wsName} (${b.userSuspended ? "SUSP" : "ACTIVE"}) ---`, hi);
+        if (b.queuedReactions.length === 0) {
+          line("  Queue: (empty - press a/r)", dim);
+        } else {
+          for (let qi = 0; qi < Math.min(b.queuedReactions.length, 6); qi++) {
+            const qr = b.queuedReactions[qi];
+            if (qr === undefined) continue;
+            const flags = `${qr.repeat ? " [R]" : ""}${qr.workOrderId > 0 ? ` WO#${qr.workOrderId}` : ""}`;
+            line(`  ${qi + 1}. ${qr.reactionCode}${flags}`, fg);
+          }
+        }
+      }
+    }
+
+    if (ui.mode === "JOBS") {
+      line(
+        ui.jobsCreatingOrder
+          ? `New Order Batch: x${ui.workOrderBatchSize} (+/-)`
+          : `Work Orders (m:New  Batch:x${ui.workOrderBatchSize})`,
+        cyan,
+      );
+    }
+
+    if (ui.mode === "LOOK") {
+      const stack = getLookStackEntries(snapshot, ui.cursorX, ui.cursorY, raws);
+      if (stack.length > 0) {
+        const idx = ((ui.lookStackIndex % stack.length) + stack.length) % stack.length;
+        const entry = stack[idx];
+        line(`Stack [${idx + 1}/${stack.length}] (Tab/,/.:Cycle)`, hi);
+        if (entry !== undefined) {
+          if (entry.kind === "UNIT") {
+            for (const dl of formatUnitDetailLines(entry.unit)) {
+              line(dl, fg);
+            }
+          } else if (entry.kind === "BUILDING") {
+            line(
+              `Bldg: ${entry.building.workshopCode} (${entry.building.userSuspended ? "SUSP" : "ACTIVE"}) Q:${entry.building.queueLength}`,
+              fg,
+            );
+          } else if (entry.kind === "ITEM") {
+            line(
+              `Item: ${entry.item.itemCode} x${entry.item.count} Q:${entry.item.quality}${entry.item.reserved ? " [RES]" : ""}`,
+              fg,
+            );
+          } else {
+            line(`Flora: ${entry.label}`, pal(tileset, 10));
+          }
+        }
+      }
+    }
+
     if (ui.activeList !== null) {
       line(`--- ${ui.activeList.title} ---`, hi);
       if (ui.activeList.filtering || ui.activeList.filterQuery.length > 0) {
         line(`/${ui.activeList.filterQuery}`, cyan);
       }
       const filtered = getFilteredItems(ui.activeList);
-      for (let i = 0; i < Math.min(filtered.length, 10); i++) {
+      const maxVisible = ui.mode === "UNITS" ? 6 : 10;
+      for (let i = 0; i < Math.min(filtered.length, maxVisible); i++) {
         const item = filtered[i];
         if (item === undefined) continue;
         const selected = i === ui.activeList.cursor;
         line(`${selected ? ">" : " "} ${item.label}`, selected ? hi : fg);
+      }
+    }
+
+    if (ui.mode === "UNITS") {
+      const targetId = ui.selectedUnitId ?? snapshot.meta.units[0]?.id ?? null;
+      const focused =
+        targetId !== null ? snapshot.meta.units.find((u) => u.id === targetId) : undefined;
+      if (focused !== undefined) {
+        line("--- Unit Details ---", cyan);
+        for (const dl of formatUnitDetailLines(focused)) {
+          line(dl, fg);
+        }
       }
     }
 
@@ -1044,6 +1336,39 @@ export function buildFrameGeometry(
           );
           layerCounts.zWatch += 1;
         }
+      }
+    }
+
+    // 3-line scrolling Announcement ticker above keybind bar.
+    if (hasTicker) {
+      drawText(
+        uiBatch,
+        "--- Announcements (a:Log) ---".slice(0, SIDEBAR_UI_COLS - 2),
+        sx,
+        tickerTopY,
+        uw,
+        uh,
+        dim,
+      );
+      const recent = snapshot.meta.announcements.slice(-3);
+      for (let ai = 0; ai < recent.length; ai++) {
+        const entry = recent[ai];
+        if (entry === undefined) continue;
+        const col =
+          entry.severity === "ALERT"
+            ? pal(tileset, 12)
+            : entry.severity === "WARN"
+              ? pal(tileset, 14)
+              : fg;
+        drawText(
+          uiBatch,
+          entry.text.slice(0, SIDEBAR_UI_COLS - 2),
+          sx,
+          tickerTopY + uh * (ai + 1),
+          uw,
+          uh,
+          col,
+        );
       }
     }
 

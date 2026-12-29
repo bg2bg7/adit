@@ -1,5 +1,12 @@
-import type { CivUiSnapshot, Command, EconomySnapshot, ReadonlyWorldView } from "./index";
-import { validateCommand } from "./index";
+import type {
+  AnnouncementEntry,
+  CalendarDate,
+  CivUiSnapshot,
+  Command,
+  EconomySnapshot,
+  ReadonlyWorldView,
+} from "./index";
+import { getCalendarDate, validateCommand } from "./index";
 
 /**
  * Lock-free Single-Producer Single-Consumer (SPSC) UTF-8 JSON command ring buffer
@@ -111,11 +118,11 @@ export const CELL_STRIDE_U32 = 8;
 // 2: cliffMask | (stockpileId << 8) | (zoneRole << 24)
 // 3: buildingId | (workshopTypeId << 16) | (buildingStatus << 28)
 // 4: topItemTypeId | (topItemMatId << 16)
-// 5: topItemCount | (topItemReserved << 24)
+// 5: topItemCount | (topItemReserved << 24) | ((surfacePlantKind & 0x3) << 25)
 // 6: topUnitId | (creatureTypeId << 20) | (unitFaction << 28) | (unitStatus << 30)
 // 7: unitHpPct | (buildingFlags << 8) | ((visibleZ & 0xff) << 16) | ((tileMeta & 0xff) << 24)
 
-export const SNAPSHOT_META_BYTES = 65536; // UTF-8 JSON UI metadata per slot (units, stocks, buildings, work orders, relations, squads, civ)
+export const SNAPSHOT_META_BYTES = 262144; // 256 KiB UTF-8 JSON UI metadata per slot (with progressive overflow compaction)
 
 const HEADER_INTS = 8; // frontIndex, generation, viewCols, viewRows, slotU32Stride, zWatchOffsetU32, metaOffsetBytes, slotByteStride
 
@@ -150,6 +157,7 @@ export interface SnapshotCellView {
   readonly topItemMaterialId: number;
   readonly topItemCount: number;
   readonly topItemReserved: boolean;
+  readonly surfacePlantKind: number;
   readonly topUnitId: number;
   readonly topUnitCreatureTypeId: number;
   readonly topUnitFaction: number;
@@ -173,8 +181,30 @@ export interface SnapshotBreachEntry {
   readonly active: boolean;
 }
 
+export interface CursorStackItem {
+  readonly id: number;
+  readonly itemCode: string;
+  readonly materialId: number;
+  readonly count: number;
+  readonly quality: number;
+  readonly reserved: boolean;
+}
+
+export interface CursorTileStack {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly surfacePlantKind: number;
+  readonly buildingId: number;
+  readonly unitIds: readonly number[];
+  readonly items: readonly CursorStackItem[];
+}
+
 export interface SnapshotMetadata {
   readonly tick: number;
+  readonly calendar: CalendarDate;
+  readonly announcements: readonly AnnouncementEntry[];
+  readonly cursorStack?: CursorTileStack;
   readonly camX: number;
   readonly camY: number;
   readonly camZ: number;
@@ -189,6 +219,9 @@ export interface SnapshotMetadata {
   readonly zWatches: readonly ZWatchConfig[];
   readonly units: readonly {
     readonly id: number;
+    readonly name: string;
+    readonly profession: string;
+    readonly activeJobKind: number;
     readonly x: number;
     readonly y: number;
     readonly z: number;
@@ -203,8 +236,14 @@ export interface SnapshotMetadata {
     readonly fatigue: number;
     readonly wallet: number;
     readonly moodScore: number;
+    readonly moodState: number;
     readonly stress: number;
     readonly skills: readonly number[];
+    readonly recentThoughts: readonly {
+      readonly kind: number;
+      readonly delta: number;
+      readonly ticksRemaining: number;
+    }[];
   }[];
   readonly buildings: readonly {
     readonly id: number;
@@ -218,6 +257,11 @@ export interface SnapshotMetadata {
     readonly userSuspended: boolean;
     readonly activeState: number;
     readonly queueLength: number;
+    readonly queuedReactions: readonly {
+      readonly reactionCode: string;
+      readonly repeat: boolean;
+      readonly workOrderId: number;
+    }[];
   }[];
   readonly workOrders: readonly {
     readonly id: number;
@@ -318,6 +362,87 @@ function computeCliffMask(view: ReadonlyWorldView, x: number, y: number, visible
   return mask;
 }
 
+export function encodeSnapshotMetadataSafe(
+  meta: SnapshotMetadata,
+  maxBytes = SNAPSHOT_META_BYTES,
+): Uint8Array {
+  const tryEncode = (candidate: SnapshotMetadata): Uint8Array | null => {
+    const encoded = textEncoder.encode(JSON.stringify(candidate));
+    return encoded.byteLength <= maxBytes ? encoded : null;
+  };
+
+  const fast = tryEncode(meta);
+  if (fast !== null) return fast;
+
+  // Tier 1: strip recentThoughts from units and trim announcements to last 32.
+  const tier1: SnapshotMetadata = {
+    ...meta,
+    announcements: meta.announcements.slice(-32),
+    units: meta.units.map((u) => ({ ...u, recentThoughts: [] })),
+  };
+  const enc1 = tryEncode(tier1);
+  if (enc1 !== null) return enc1;
+
+  // Tier 2: drop cursorStack and trim announcements/relations/workOrders.
+  const { cursorStack: _dropCursor, ...withoutCursor } = tier1;
+  const tier2: SnapshotMetadata = {
+    ...withoutCursor,
+    announcements: meta.announcements.slice(-16),
+    relations: meta.relations.slice(0, 16),
+    workOrders: meta.workOrders.slice(0, 16),
+  };
+  const enc2 = tryEncode(tier2);
+  if (enc2 !== null) return enc2;
+
+  // Tier 3: trim units/buildings and drop civ snapshot.
+  const { civ: _dropCiv, ...withoutCiv } = tier2;
+  const tier3: SnapshotMetadata = {
+    ...withoutCiv,
+    units: tier2.units.slice(0, 32),
+    buildings: tier2.buildings.slice(0, 24).map((b) => ({ ...b, queuedReactions: [] })),
+    announcements: meta.announcements.slice(-8),
+  };
+  const enc3 = tryEncode(tier3);
+  if (enc3 !== null) return enc3;
+
+  // Tier 4: minimal core HUD fallback guaranteed to fit and parse cleanly.
+  const tier4: SnapshotMetadata = {
+    tick: meta.tick,
+    calendar: meta.calendar,
+    announcements: [],
+    camX: meta.camX,
+    camY: meta.camY,
+    camZ: meta.camZ,
+    worldWidth: meta.worldWidth,
+    worldHeight: meta.worldHeight,
+    worldDepth: meta.worldDepth,
+    paused: meta.paused,
+    stocks: meta.stocks,
+    unitCount: meta.unitCount,
+    idleUnitCount: meta.idleUnitCount,
+    designatedCount: meta.designatedCount,
+    zWatches: [],
+    units: [],
+    buildings: [],
+    workOrders: [],
+    relations: [],
+    squads: [],
+    economy: meta.economy,
+    artifactCount: meta.artifactCount,
+  };
+  const enc4 = tryEncode(tier4);
+  if (enc4 !== null) return enc4;
+
+  // Extreme micro-budget fallback (e.g., synthetic tests with tiny maxBytes)
+  const minimal = textEncoder.encode(
+    JSON.stringify({
+      ...tier4,
+      stocks: {},
+    }),
+  );
+  return minimal.byteLength <= maxBytes ? minimal : textEncoder.encode("{}");
+}
+
 export function publishSnapshot(
   buf: DoubleBufferedSnapshot,
   view: ReadonlyWorldView,
@@ -328,6 +453,8 @@ export function publishSnapshot(
     readonly paused: boolean;
     readonly zWatches?: readonly ZWatchConfig[];
     readonly civ?: CivUiSnapshot;
+    readonly announcements?: readonly AnnouncementEntry[];
+    readonly cursorTile?: { readonly x: number; readonly y: number; readonly z: number };
   },
 ): number {
   const front = Atomics.load(buf.header, 0);
@@ -442,7 +569,11 @@ export function publishSnapshot(
         (((b?.status ?? 0) & 0xf) << 28);
       cells[base + 4] =
         ((topItem?.itemTypeId ?? 0) & 0xffff) | (((topItem?.materialId ?? 0) & 0xffff) << 16);
-      cells[base + 5] = topItemCount | (topItemReserved << 24);
+      const surfacePlantKind = view.getTileSurfacePlant(wx, wy, visibleZ);
+      cells[base + 5] =
+        (topItemCount & 0xffffff) |
+        ((topItemReserved & 1) << 24) |
+        ((surfacePlantKind & 0x3) << 25);
       cells[base + 6] =
         topUnit !== undefined
           ? (topUnit.id & 0xfffff) |
@@ -488,9 +619,49 @@ export function publishSnapshot(
     }
   }
 
+  let cursorStack: CursorTileStack | undefined;
+  const ct = options.cursorTile;
+  if (
+    ct !== undefined &&
+    ct.x >= 0 &&
+    ct.y >= 0 &&
+    ct.z >= 0 &&
+    ct.x < view.width &&
+    ct.y < view.height &&
+    ct.z < view.depth &&
+    view.isTileRevealed(ct.x, ct.y, ct.z)
+  ) {
+    const unitIdsAtCursor = units
+      .filter((u) => u.x === ct.x && u.y === ct.y && u.z === ct.z)
+      .map((u) => u.id);
+    const itemsAtCursor = view
+      .getTileItems(ct.x, ct.y, ct.z)
+      .slice(0, 32)
+      .map((it) => ({
+        id: it.id,
+        itemCode: it.itemCode,
+        materialId: it.materialId,
+        count: it.count,
+        quality: it.quality,
+        reserved: it.reserved,
+      }));
+    cursorStack = {
+      x: ct.x,
+      y: ct.y,
+      z: ct.z,
+      surfacePlantKind: view.getTileSurfacePlant(ct.x, ct.y, ct.z),
+      buildingId: view.getTileBuildingId(ct.x, ct.y, ct.z),
+      unitIds: unitIdsAtCursor,
+      items: itemsAtCursor,
+    };
+  }
+
   const workOrders = view.listWorkOrders();
   const meta: SnapshotMetadata = {
     tick: view.tick,
+    calendar: view.getCalendarDate(),
+    announcements: options.announcements ?? [],
+    ...(cursorStack !== undefined ? { cursorStack } : {}),
     camX,
     camY,
     camZ,
@@ -505,6 +676,9 @@ export function publishSnapshot(
     zWatches,
     units: units.slice(0, 64).map((u) => ({
       id: u.id,
+      name: u.name,
+      profession: u.profession,
+      activeJobKind: u.activeJobKind,
       x: u.x,
       y: u.y,
       z: u.z,
@@ -519,8 +693,17 @@ export function publishSnapshot(
       fatigue: u.fatigue,
       wallet: u.wallet,
       moodScore: u.moodScore,
+      moodState: u.moodState,
       stress: u.stress,
       skills: u.skills,
+      recentThoughts: view
+        .getUnitThoughts(u.id)
+        .slice(0, 4)
+        .map((t) => ({
+          kind: t.kind,
+          delta: t.delta,
+          ticksRemaining: t.ticksRemaining,
+        })),
     })),
     buildings: buildings.slice(0, 48).map((b) => ({
       id: b.id,
@@ -534,6 +717,11 @@ export function publishSnapshot(
       userSuspended: b.userSuspended,
       activeState: b.activeState,
       queueLength: b.queueLength,
+      queuedReactions: b.queuedReactions.slice(0, 16).map((q) => ({
+        reactionCode: q.reactionCode,
+        repeat: q.repeat,
+        workOrderId: q.workOrderId,
+      })),
     })),
     workOrders: workOrders.slice(0, 32).map((w) => ({
       id: w.id,
@@ -601,12 +789,12 @@ export function publishSnapshot(
     ...(options.civ !== undefined ? { civ: options.civ } : {}),
   };
 
-  const metaEncoded = textEncoder.encode(JSON.stringify(meta));
-  const copyLen = Math.min(SNAPSHOT_META_BYTES, metaEncoded.byteLength);
+  const metaEncoded = encodeSnapshotMetadataSafe(meta, SNAPSHOT_META_BYTES);
+  const copyLen = metaEncoded.byteLength;
   const lenView = new Uint32Array(buf.sab, slotBase + metaLenOffsetBytes, 1);
   lenView[0] = copyLen;
   const metaBytes = new Uint8Array(buf.sab, slotBase + metaLenOffsetBytes + 4, copyLen);
-  metaBytes.set(metaEncoded.subarray(0, copyLen));
+  metaBytes.set(metaEncoded);
 
   Atomics.store(buf.header, 0, back);
   return Atomics.add(buf.header, 1, 1) + 1;
@@ -635,6 +823,8 @@ export function readSnapshot(buf: DoubleBufferedSnapshot): SnapshotFrame {
   } catch {
     meta = {
       tick: 0,
+      calendar: getCalendarDate(0),
+      announcements: [],
       camX: 0,
       camY: 0,
       camZ: 0,
@@ -721,6 +911,7 @@ export function decodeSnapshotCell(
     topItemMaterialId: (w4 >>> 16) & 0xffff,
     topItemCount: w5 & 0xffffff,
     topItemReserved: ((w5 >>> 24) & 1) !== 0,
+    surfacePlantKind: (w5 >>> 25) & 0x3,
     topUnitId: w6 & 0xfffff,
     topUnitCreatureTypeId: (w6 >>> 20) & 0xff,
     topUnitFaction: (w6 >>> 28) & 0x3,

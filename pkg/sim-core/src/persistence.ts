@@ -44,6 +44,7 @@ import {
   THOUGHT_RING_CAPACITY,
 } from "./moods";
 import { createPathScratch } from "./pathfinding";
+import { type SurfacePlantEntry, SurfacePlantKind } from "./plants";
 import { clonePrngFromWords } from "./prng";
 import { createRegionIndex } from "./regions";
 import {
@@ -153,11 +154,12 @@ const SectionTag = {
   CONSTRUCTIONS: 23,
   AQUIFERS: 24,
   BREACH_OBJECTIVES: 25,
+  SURFACE_PLANTS: 26,
 } as const;
 
 export function hashWorld(world: WorldState): string {
   const h = createHasher64();
-  hashString(h, "ADIT_WORLD_V6");
+  hashString(h, "ADIT_WORLD_V7");
   hashU32(h, world.schemaVersion);
   hashU32(h, world.tick);
   hashU32(h, world.grid.width);
@@ -594,6 +596,18 @@ export function hashWorld(world: WorldState): string {
     hashU32(h, b.squadId !== null ? 1 : 0);
     if (b.squadId !== null) hashU32(h, b.squadId);
     hashU32(h, b.active ? 1 : 0);
+  }
+
+  // Surface plants (Phase 9 V7)
+  const plantTiles = [...world.surfacePlants.keys()].sort((a, b) => a - b);
+  hashU32(h, plantTiles.length);
+  for (const ti of plantTiles) {
+    const p = world.surfacePlants.get(ti);
+    if (p === undefined) continue;
+    hashU32(h, ti);
+    hashU32(h, p.kind);
+    hashU32(h, p.materialId);
+    hashU32(h, p.yieldCount);
   }
 
   return finalizeHasher64Hex(h);
@@ -1236,6 +1250,19 @@ export function serializeWorld(world: WorldState): Uint8Array {
       writeU8(s, b.squadId !== null ? 1 : 0);
       if (b.squadId !== null) writeU32(s, b.squadId);
       writeU8(s, b.active ? 1 : 0);
+    }
+  });
+
+  writeTlvSection(w, SectionTag.SURFACE_PLANTS, (s) => {
+    const plantTiles = [...world.surfacePlants.keys()].sort((a, b) => a - b);
+    writeU32(s, plantTiles.length);
+    for (const ti of plantTiles) {
+      const p = world.surfacePlants.get(ti);
+      if (p === undefined) continue;
+      writeU32(s, ti);
+      writeU8(s, p.kind);
+      writeU32(s, p.materialId);
+      writeU8(s, p.yieldCount);
     }
   });
 
@@ -2065,6 +2092,34 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     }
   }
 
+  const surfacePlants = new Map<TileIndex, SurfacePlantEntry>();
+  const spSec = sections.get(SectionTag.SURFACE_PLANTS);
+  if (spSec !== undefined) {
+    const spr = createReader(spSec);
+    const plantCount = readU32(spr);
+    for (let i = 0; i < plantCount; i++) {
+      const ti = asTileIndex(readU32(spr));
+      if (ti >= grid.tileCount) {
+        throw new Error(`Out-of-bounds tile ${ti} in SURFACE_PLANTS section`);
+      }
+      const kindByte = readU8(spr);
+      if (kindByte !== SurfacePlantKind.TREE && kindByte !== SurfacePlantKind.SHRUB) {
+        throw new Error(`Invalid kind ${kindByte} in SURFACE_PLANTS section`);
+      }
+      const materialId = asMaterialId(readU32(spr));
+      const yieldCount = readU8(spr);
+      if (yieldCount < 1) {
+        throw new Error(`Invalid yieldCount ${yieldCount} in SURFACE_PLANTS section`);
+      }
+      surfacePlants.set(ti, { kind: kindByte, materialId, yieldCount });
+    }
+    if (spr.offset !== spr.bytes.byteLength) {
+      throw new Error(
+        `Unexpected trailing bytes in SURFACE_PLANTS section (${spr.bytes.byteLength - spr.offset})`,
+      );
+    }
+  }
+
   const world: WorldState = {
     schemaVersion,
     tick,
@@ -2128,8 +2183,14 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     surfaceFreezeActive,
     designatedTiles,
     constructions,
+    surfacePlants,
     pathScratch: createPathScratch(grid.tileCount),
     pickItemTypeId: requireItemTypeId(raws, "PICK"),
+    axeItemTypeId: requireItemTypeId(raws, "AXE"),
+    logItemTypeId: requireItemTypeId(raws, "LOG"),
+    oakWoodMaterialId: requireMaterialId(raws, "OAK_WOOD"),
+    plumpHelmetMaterialId: requireMaterialId(raws, "PLUMP_HELMET"),
+    embarkWagonWorkshopTypeId: requireWorkshopTypeId(raws, "EMBARK_WAGON"),
     dwarfCreatureTypeId: requireCreatureTypeId(raws, "DWARF"),
     raiderCreatureTypeId: requireCreatureTypeId(raws, "GOBLIN_RAIDER"),
     drinkItemTypeId: requireItemTypeId(raws, "DRINK"),

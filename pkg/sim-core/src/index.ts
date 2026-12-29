@@ -113,6 +113,14 @@ export {
   type VoxelGrid,
 } from "./grid";
 export {
+  type CalendarDate,
+  type CalendarSeason,
+  getCalendarDate,
+  getJobKindLabel,
+  getUnitName,
+  getUnitProfession,
+} from "./identity";
+export {
   getCitizenThreatAt,
   getFactionHazardAt,
   getHostileThreatAt,
@@ -141,6 +149,14 @@ export {
   type PathScratch,
 } from "./pathfinding";
 export { deserializeWorld, hashWorld, serializeWorld } from "./persistence";
+export {
+  getSurfacePlantAt,
+  getSurfacePlantKindAt,
+  removeSurfacePlant,
+  type SurfacePlantEntry,
+  SurfacePlantKind,
+  setSurfacePlant,
+} from "./plants";
 export { clonePrngFromWords, createPrng, nextInt, nextU32, nextU64, type PrngState } from "./prng";
 export {
   computeReferenceRegionsBfs,
