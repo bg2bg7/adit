@@ -26,7 +26,12 @@ import {
 } from "@adit/protocol";
 import { createStarterRawRegistry } from "@adit/raws";
 
-const IS_COMPILED_BINARY = import.meta.url.includes("$bunfs") || import.meta.url.includes("~BUN");
+const IS_COMPILED_BINARY =
+  import.meta.url.includes("$bunfs") ||
+  import.meta.url.includes("~BUN") ||
+  import.meta.url.includes("%7EBUN") ||
+  import.meta.dir.includes("$bunfs") ||
+  import.meta.dir.includes("~BUN");
 
 function resolveAssetsDir(): string {
   const candidates = [
