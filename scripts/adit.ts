@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import {
   buildFrameGeometry,
@@ -11,6 +11,7 @@ import {
   handleKeyInput,
   handleMouseInput,
   reloadTileset,
+  type SaveSlotSummary,
 } from "@adit/client-sdl";
 import {
   type CivCommand,
@@ -43,6 +44,48 @@ function resolveAssetsDir(): string {
     if (existsSync(dir)) return dir;
   }
   return path.resolve(import.meta.dir, "..", "data", "assets");
+}
+
+function resolveSaveDir(): string {
+  const override = process.env["ADIT_SAVE_DIR"];
+  if (override !== undefined && override.length > 0) return override;
+  if (process.platform === "win32") {
+    const appData = process.env["APPDATA"] ?? homedir();
+    return path.join(appData, "Adit", "saves");
+  }
+  return path.join(homedir(), ".local", "share", "adit", "saves");
+}
+
+function formatModifiedTimestamp(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function listSaveSlots(saveDir: string): readonly SaveSlotSummary[] {
+  if (!existsSync(saveDir)) return [];
+  const entries: { readonly slot: SaveSlotSummary; readonly mtimeMs: number }[] = [];
+  for (const file of readdirSync(saveDir)) {
+    if (!file.endsWith(".adiz")) continue;
+    const fullPath = path.join(saveDir, file);
+    try {
+      const st = statSync(fullPath);
+      if (!st.isFile()) continue;
+      entries.push({
+        mtimeMs: st.mtimeMs,
+        slot: {
+          name: file.slice(0, -".adiz".length),
+          filePath: fullPath,
+          modifiedLabel: formatModifiedTimestamp(st.mtimeMs),
+          sizeKb: Math.max(1, Math.round(st.size / 1024)),
+        },
+      });
+    } catch {
+      // Skip unreadable entries.
+    }
+  }
+  entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return entries.map((e) => e.slot);
 }
 
 function resolveWorkerSpecifier(name: string): string {
@@ -95,9 +138,16 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
 
   const { fortWorker, macroWorker, persistWorker } = createBundledWorkers();
 
-  const seed = 0x0ad17202;
+  const saveDir = resolveSaveDir();
+  let currentSeed = 0x0ad17202;
+  let currentSaveName = `fortress-${currentSeed.toString(16)}`;
   let nextReq = 1;
   const pendingIpcRpc = new Map<number, number>(); // worker requestId -> persistWorker rpcId
+  const pendingLoads = new Map<number, { readonly kind: "FORT" | "CIV"; readonly name: string }>();
+
+  const initialFrame = readSnapshot(snapshotBuf);
+  const ui = createClientUiState(initialFrame.meta.camZ, headless ? "NORMAL" : "MAIN_MENU");
+  ui.saveSlots = listSaveSlots(saveDir);
 
   fortWorker.onmessage = (
     ev: MessageEvent<{
@@ -107,6 +157,9 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
       bytes?: Uint8Array;
       hash?: string;
       tick?: number;
+      camX?: number;
+      camY?: number;
+      camZ?: number;
       dayIndex?: number;
       civCommands?: readonly CivCommand[];
       commands?: readonly CivCommand[];
@@ -114,7 +167,23 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
     }>,
   ) => {
     const msg = ev.data;
-    if (msg.type === "SAVE_PAYLOAD" && msg.bytes !== undefined && msg.filePath !== undefined) {
+    if (msg.type === "READY" || msg.type === "LOAD_DONE") {
+      if (msg.camX !== undefined) ui.cameraX = msg.camX;
+      if (msg.camY !== undefined) ui.cameraY = msg.camY;
+      if (msg.camZ !== undefined) ui.cameraZ = msg.camZ;
+      if (msg.type === "LOAD_DONE") {
+        ui.hasActiveWorld = true;
+        ui.modalStack.length = 0;
+        ui.mode = "NORMAL";
+        ui.statusMessage = `Loaded ${currentSaveName} (tick ${msg.tick ?? 0})`;
+      } else if (ui.hasActiveWorld) {
+        ui.statusMessage = `Ready (seed ${currentSeed})`;
+      }
+    } else if (
+      msg.type === "SAVE_PAYLOAD" &&
+      msg.bytes !== undefined &&
+      msg.filePath !== undefined
+    ) {
       persistWorker.postMessage({
         type: "WRITE_SAVE",
         requestId: msg.requestId ?? nextReq++,
@@ -207,9 +276,56 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
   };
 
   persistWorker.onmessage = (
-    ev: MessageEvent<{ type: string; rpcId?: number; kind?: string; payload?: unknown }>,
+    ev: MessageEvent<{
+      type: string;
+      rpcId?: number;
+      requestId?: number;
+      kind?: string;
+      payload?: unknown;
+      filePath?: string;
+      bytes?: Uint8Array;
+      tick?: number;
+      error?: string;
+    }>,
   ) => {
     const msg = ev.data;
+    if (msg.type === "SAVE_DONE" && msg.filePath !== undefined) {
+      if (msg.filePath.endsWith(".adiz")) {
+        ui.saveSlots = listSaveSlots(saveDir);
+        ui.statusMessage = `Saved ${path.basename(msg.filePath, ".adiz")} (tick ${msg.tick ?? 0})`;
+      }
+      return;
+    }
+    if (msg.type === "LOAD_RESULT" && msg.requestId !== undefined && msg.bytes !== undefined) {
+      const pending = pendingLoads.get(msg.requestId);
+      if (pending !== undefined) {
+        pendingLoads.delete(msg.requestId);
+        if (pending.kind === "FORT") {
+          currentSaveName = pending.name;
+          fortWorker.postMessage({
+            type: "LOAD_BYTES",
+            requestId: msg.requestId,
+            bytes: msg.bytes,
+          });
+          fortWorker.postMessage({ type: "SET_PAUSED", paused: false });
+        } else {
+          macroWorker.postMessage({
+            type: "LOAD_CIV_BYTES",
+            requestId: msg.requestId,
+            bytes: msg.bytes,
+          });
+        }
+      }
+      return;
+    }
+    if (msg.type === "LOAD_ERROR" && msg.requestId !== undefined) {
+      const pending = pendingLoads.get(msg.requestId);
+      pendingLoads.delete(msg.requestId);
+      if (pending?.kind === "FORT") {
+        ui.statusMessage = `Load failed: ${msg.error ?? "unknown error"}`;
+      }
+      return;
+    }
     if (msg.type !== "IPC_REQUEST" || msg.rpcId === undefined) return;
     const rpcId = msg.rpcId;
     if (msg.kind === "query") {
@@ -258,10 +374,10 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
   if (socketPath !== undefined) {
     persistWorker.postMessage({ type: "START_IPC", socketPath });
   }
-  macroWorker.postMessage({ type: "INIT", seed });
+  macroWorker.postMessage({ type: "INIT", seed: currentSeed });
   fortWorker.postMessage({
     type: "INIT",
-    seed,
+    seed: currentSeed,
     width: 64,
     height: 64,
     depth: 64,
@@ -271,9 +387,10 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
     snapshotSab: snapshotBuf.sab,
     tickIntervalMs: 25,
   });
+  if (!headless) {
+    fortWorker.postMessage({ type: "SET_PAUSED", paused: true });
+  }
 
-  const initialFrame = readSnapshot(snapshotBuf);
-  const ui = createClientUiState(initialFrame.meta.camZ);
   const initialGeom = buildFrameGeometry(initialFrame, ui, tilesetMgr.current, raws);
   backend.init("Adit", initialGeom.totalWidthPx, initialGeom.totalHeightPx);
   backend.uploadAtlas(tilesetMgr.current);
@@ -298,22 +415,82 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
       for (const act of res.actions) {
         if (act.kind === "RELOAD_TILESET") {
           backend.uploadAtlas(reloadTileset(tilesetMgr));
+        } else if (act.kind === "TOGGLE_FULLSCREEN") {
+          const isFs = backend.toggleFullscreen();
+          ui.statusMessage = isFs ? "Fullscreen ON (F11 to exit)" : "Windowed mode";
         } else if (act.kind === "MOVE_CAMERA_Z") {
-          fortWorker.postMessage({ type: "SET_CAMERA", camZ: ui.cameraZ, zWatches: ui.zWatches });
+          fortWorker.postMessage({
+            type: "SET_CAMERA",
+            camX: ui.cameraX,
+            camY: ui.cameraY,
+            camZ: ui.cameraZ,
+            zWatches: ui.zWatches,
+          });
+        } else if (act.kind === "MOVE_CAMERA") {
+          fortWorker.postMessage({
+            type: "SET_CAMERA",
+            camX: act.camX,
+            camY: act.camY,
+            camZ: act.camZ,
+            zWatches: ui.zWatches,
+          });
         } else if (act.kind === "TOGGLE_PAUSE") {
           fortWorker.postMessage({ type: "SET_PAUSED", paused: !snapshot.meta.paused });
+        } else if (act.kind === "START_NEW_GAME") {
+          currentSeed = act.seed;
+          currentSaveName = `fortress-${currentSeed.toString(16)}`;
+          ui.cameraX = 0;
+          ui.cameraY = 0;
+          ui.cursorX = 0;
+          ui.cursorY = 0;
+          macroWorker.postMessage({ type: "INIT", seed: act.seed });
+          fortWorker.postMessage({
+            type: "INIT",
+            seed: act.seed,
+            width: act.width,
+            height: act.height,
+            depth: act.depth,
+            aquifer: act.aquifer,
+            dwarfCount: act.dwarfCount,
+            commandRingSab: commandRing.sab,
+            snapshotSab: snapshotBuf.sab,
+            tickIntervalMs: 25,
+          });
+        } else if (act.kind === "REFRESH_SAVES") {
+          ui.saveSlots = listSaveSlots(saveDir);
         } else if (act.kind === "REQUEST_SAVE") {
+          const slotName = act.slotName ?? currentSaveName;
+          const basePath = path.join(saveDir, slotName);
           const reqId = nextReq++;
           fortWorker.postMessage({
             type: "REQUEST_SAVE",
             requestId: reqId,
-            filePath: path.join(tmpdir(), "adit-autosave.adiz"),
+            filePath: `${basePath}.adiz`,
           });
           macroWorker.postMessage({
             type: "REQUEST_CIV_SAVE",
             requestId: reqId + 1,
-            filePath: path.join(tmpdir(), "adit-autosave.adciv"),
+            filePath: `${basePath}.adciv`,
           });
+          ui.statusMessage = `Saving ${slotName}...`;
+        } else if (act.kind === "REQUEST_LOAD") {
+          const fortReq = nextReq++;
+          pendingLoads.set(fortReq, { kind: "FORT", name: act.name });
+          persistWorker.postMessage({
+            type: "LOAD_SAVE",
+            requestId: fortReq,
+            filePath: act.filePath,
+          });
+          const civPath = `${act.filePath.replace(/\.adiz$/, "")}.adciv`;
+          if (existsSync(civPath)) {
+            const civReq = nextReq++;
+            pendingLoads.set(civReq, { kind: "CIV", name: act.name });
+            persistWorker.postMessage({
+              type: "LOAD_SAVE",
+              requestId: civReq,
+              filePath: civPath,
+            });
+          }
         } else if (act.kind === "QUIT") {
           running = false;
         }

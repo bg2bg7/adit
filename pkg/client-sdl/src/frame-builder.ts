@@ -569,7 +569,119 @@ export function buildFrameGeometry(
   const hi = pal(tileset, 14);
   const cyan = pal(tileset, 11);
 
-  if (ui.mode === "RELATIONS") {
+  if (ui.mode === "MAIN_MENU") {
+    pushSolidRect(uiBatch, 0, 0, totalWidthPx, totalHeightPx, bg[0], bg[1], bg[2], 252);
+    const mLine = (rowIdx: number, text: string, color: RgbaColor = fg, col = 6): void => {
+      if (uh * (rowIdx + 1) > totalHeightPx - uh) return;
+      drawText(uiBatch, text, uw * col, uh * rowIdx, uw, uh, color);
+    };
+    mLine(2, "================================================", hi);
+    mLine(3, "       A D I T   -   3D Colony Simulation       ", hi);
+    mLine(4, "================================================", hi);
+    mLine(5, "  Clean-room CP437 18x18 / 9x18  |  SDL3 Engine ", cyan);
+
+    const latest = ui.saveSlots[0];
+    const firstLabel = ui.hasActiveWorld
+      ? "Resume Active Fortress"
+      : latest !== undefined
+        ? `Continue Latest (${latest.name})`
+        : "Quick Embark (Default Seed)";
+    const items = [
+      firstLabel,
+      "New Fortress (Worldgen Options)",
+      `Load Saved Fortress (${ui.saveSlots.length} found)`,
+      "Toggle Fullscreen (F11 / Alt+Enter)",
+      "Quit",
+    ];
+    for (let i = 0; i < items.length; i++) {
+      const selected = i === ui.menuCursor;
+      mLine(8 + i * 2, `${selected ? ">>" : "  "} ${items[i] ?? ""}`, selected ? hi : fg, 8);
+    }
+
+    mLine(20, "Controls:", cyan);
+    mLine(21, "  Arrows / hjkl : Move cursor & pan map edge", dim);
+    mLine(22, "  Shift+Arrows  : Fast pan camera (8 tiles)", dim);
+    mLine(23, "  < / > / Wheel : Go up / down Z-levels", dim);
+    mLine(24, "  Space / S     : Pause / Quick Save", dim);
+    mLine(25, "  F11 / Alt+Ent : Toggle Fullscreen  |  Esc: Menu", dim);
+    if (ui.statusMessage.length > 0 && ui.statusMessage !== "Ready") {
+      mLine(27, `Status: ${ui.statusMessage}`, hi);
+    }
+    drawText(uiBatch, formatKeybindHintBar(ui), uw * 2, totalHeightPx - uh - 2, uw, uh, cyan);
+    layerCounts.ui = uiBatch.quadCount;
+  } else if (ui.mode === "NEW_GAME") {
+    pushSolidRect(uiBatch, 0, 0, totalWidthPx, totalHeightPx, bg[0], bg[1], bg[2], 252);
+    const nLine = (rowIdx: number, text: string, color: RgbaColor = fg, col = 6): void => {
+      if (uh * (rowIdx + 1) > totalHeightPx - uh) return;
+      drawText(uiBatch, text, uw * col, uh * rowIdx, uw, uh, color);
+    };
+    nLine(2, "NEW FORTRESS  -  WORLDGEN & EMBARK SETUP", hi);
+    nLine(3, "------------------------------------------------", dim);
+    const rows = [
+      `World Seed   : [${ui.newGame.seedText}_]  (Tab: Randomize, Type: Edit)`,
+      `Map Depth    : < ${ui.newGame.depth === 96 ? "64x64x96 (96-Z Stack: Caverns + Magma + Hell)" : "64x64x64 (Classic Compact Embark)"} >`,
+      `Aquifer      : < ${ui.newGame.aquifer ? "ON (Light/Heavy Aquifer Layer)" : "OFF (Dry Strata)"} >`,
+      `Dwarves      : < ${ui.newGame.dwarfCount} Starting Citizens >`,
+      "[ EMBARK NOW ]",
+    ];
+    for (let i = 0; i < rows.length; i++) {
+      const selected = i === ui.menuCursor;
+      nLine(6 + i * 2, `${selected ? ">>" : "  "} ${rows[i] ?? ""}`, selected ? hi : fg, 6);
+    }
+    nLine(18, "Worldgen Summary:", cyan);
+    nLine(19, "  - Generates 40-node regional civ graph + deterministic 3D embark", dim);
+    nLine(20, "  - Strata: Soil, Sedimentary, Flux, Igneous, Ores, Brook, Caverns", dim);
+    nLine(21, "  - 96-Z mode adds sealed Aquifer, 2 Caverns, Magma Sea, & Hell", dim);
+    drawText(uiBatch, formatKeybindHintBar(ui), uw * 2, totalHeightPx - uh - 2, uw, uh, cyan);
+    layerCounts.ui = uiBatch.quadCount;
+  } else if (ui.mode === "LOAD_GAME") {
+    pushSolidRect(uiBatch, 0, 0, totalWidthPx, totalHeightPx, bg[0], bg[1], bg[2], 248);
+    const lLine = (rowIdx: number, text: string, color: RgbaColor = fg, col = 6): void => {
+      if (uh * (rowIdx + 1) > totalHeightPx - uh) return;
+      drawText(uiBatch, text, uw * col, uh * rowIdx, uw, uh, color);
+    };
+    lLine(2, "LOAD SAVED FORTRESS", hi);
+    lLine(3, "------------------------------------------------", dim);
+    if (ui.saveSlots.length === 0) {
+      lLine(6, "  (No saved fortresses found yet. Press S in-game to save.)", dim);
+    } else {
+      for (let i = 0; i < Math.min(ui.saveSlots.length, 18); i++) {
+        const slot = ui.saveSlots[i];
+        if (slot === undefined) continue;
+        const selected = i === ui.loadCursor;
+        lLine(
+          5 + i,
+          `${selected ? ">>" : "  "} ${slot.name.padEnd(28, " ")} ${slot.modifiedLabel}  (${slot.sizeKb} KB)`,
+          selected ? hi : fg,
+          6,
+        );
+      }
+    }
+    drawText(uiBatch, formatKeybindHintBar(ui), uw * 2, totalHeightPx - uh - 2, uw, uh, cyan);
+    layerCounts.ui = uiBatch.quadCount;
+  } else if (ui.mode === "PAUSE_MENU") {
+    pushSolidRect(uiBatch, 0, 0, totalWidthPx, totalHeightPx, bg[0], bg[1], bg[2], 220);
+    const pLine = (rowIdx: number, text: string, color: RgbaColor = fg, col = 10): void => {
+      if (uh * (rowIdx + 1) > totalHeightPx - uh) return;
+      drawText(uiBatch, text, uw * col, uh * rowIdx, uw, uh, color);
+    };
+    pLine(4, "===========  PAUSED  ===========", hi);
+    const pItems = [
+      "Resume Fortress",
+      "Save Fortress",
+      "Load Fortress",
+      "Toggle Fullscreen (F11)",
+      "Return to Main Menu",
+      "Quit Adit",
+    ];
+    for (let i = 0; i < pItems.length; i++) {
+      const selected = i === ui.menuCursor;
+      pLine(7 + i * 2, `${selected ? ">>" : "  "} ${pItems[i] ?? ""}`, selected ? hi : fg, 12);
+    }
+    pLine(21, `Status: ${ui.statusMessage}`, dim, 10);
+    drawText(uiBatch, formatKeybindHintBar(ui), uw * 2, totalHeightPx - uh - 2, uw, uh, cyan);
+    layerCounts.ui = uiBatch.quadCount;
+  } else if (ui.mode === "RELATIONS") {
     pushSolidRect(uiBatch, 0, 0, totalWidthPx, totalHeightPx, bg[0], bg[1], bg[2], 246);
     const rLine = (rowIdx: number, text: string, color: RgbaColor = fg): void => {
       if (uh * (rowIdx + 1) > totalHeightPx - uh) return;

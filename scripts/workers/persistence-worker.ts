@@ -1,4 +1,5 @@
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { type Command, type IpcServerHandle, startIpcServer } from "@adit/protocol";
 import { compressSaveZstd, decompressSaveZstd } from "./persistence-codec";
 
@@ -34,6 +35,7 @@ self.onmessage = (event: MessageEvent<PersistenceWorkerInboundMsg>) => {
   const msg = event.data;
 
   if (msg.type === "WRITE_SAVE") {
+    mkdirSync(path.dirname(msg.filePath), { recursive: true });
     const compressed = compressSaveZstd(msg.bytes);
     const tmpPath = `${msg.filePath}.tmp`;
     writeFileSync(tmpPath, compressed);
@@ -51,13 +53,23 @@ self.onmessage = (event: MessageEvent<PersistenceWorkerInboundMsg>) => {
   }
 
   if (msg.type === "LOAD_SAVE") {
-    const framed = readFileSync(msg.filePath);
-    const raw = decompressSaveZstd(framed);
-    self.postMessage({
-      type: "LOAD_RESULT",
-      requestId: msg.requestId,
-      bytes: raw,
-    });
+    try {
+      const framed = readFileSync(msg.filePath);
+      const raw = decompressSaveZstd(framed);
+      self.postMessage({
+        type: "LOAD_RESULT",
+        requestId: msg.requestId,
+        filePath: msg.filePath,
+        bytes: raw,
+      });
+    } catch (err) {
+      self.postMessage({
+        type: "LOAD_ERROR",
+        requestId: msg.requestId,
+        filePath: msg.filePath,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
     return;
   }
 

@@ -3,10 +3,12 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 
 export const SDL_INIT_VIDEO = 0x00000020;
+export const SDL_WINDOW_RESIZABLE = 0x0000000000000020n;
 export const SDL_PIXELFORMAT_ABGR8888 = 0x16762004;
 export const SDL_TEXTUREACCESS_STATIC = 0;
 export const SDL_BLENDMODE_BLEND = 0x00000001;
 export const SDL_SCALEMODE_NEAREST = 0;
+export const SDL_LOGICAL_PRESENTATION_LETTERBOX = 2;
 
 export const SDL_EVENT_QUIT = 0x100;
 export const SDL_EVENT_WINDOW_CLOSE_REQUESTED = 0x203;
@@ -22,6 +24,7 @@ export const SDL_MOUSEWHEEL_FLIPPED = 1;
 
 export const SDL_KMOD_SHIFT = 0x0003;
 export const SDL_KMOD_CTRL = 0x00c0;
+export const SDL_KMOD_ALT = 0x0300;
 
 export interface Sdl3Symbols {
   readonly SDL_Init: (flags: number) => boolean;
@@ -34,6 +37,14 @@ export interface Sdl3Symbols {
     outWindow: Pointer,
     outRenderer: Pointer,
   ) => boolean;
+  readonly SDL_SetWindowFullscreen: (window: Pointer, fullscreen: boolean) => boolean;
+  readonly SDL_SetRenderLogicalPresentation: (
+    renderer: Pointer,
+    w: number,
+    h: number,
+    mode: number,
+  ) => boolean;
+  readonly SDL_ConvertEventToRenderCoordinates: (renderer: Pointer, event: Pointer) => boolean;
   readonly SDL_CreateTexture: (
     renderer: Pointer,
     format: number,
@@ -82,6 +93,9 @@ export const SDL3_REQUIRED_SYMBOLS: readonly string[] = Object.freeze([
   "SDL_Init",
   "SDL_Quit",
   "SDL_CreateWindowAndRenderer",
+  "SDL_SetWindowFullscreen",
+  "SDL_SetRenderLogicalPresentation",
+  "SDL_ConvertEventToRenderCoordinates",
   "SDL_CreateTexture",
   "SDL_SetTextureBlendMode",
   "SDL_SetTextureScaleMode",
@@ -101,6 +115,18 @@ const SDL3_FFI_SPEC = {
   SDL_Quit: { args: [], returns: FFIType.void },
   SDL_CreateWindowAndRenderer: {
     args: [FFIType.ptr, FFIType.i32, FFIType.i32, FFIType.u64, FFIType.ptr, FFIType.ptr],
+    returns: FFIType.bool,
+  },
+  SDL_SetWindowFullscreen: {
+    args: [FFIType.ptr, FFIType.bool],
+    returns: FFIType.bool,
+  },
+  SDL_SetRenderLogicalPresentation: {
+    args: [FFIType.ptr, FFIType.i32, FFIType.i32, FFIType.i32],
+    returns: FFIType.bool,
+  },
+  SDL_ConvertEventToRenderCoordinates: {
+    args: [FFIType.ptr, FFIType.ptr],
     returns: FFIType.bool,
   },
   SDL_CreateTexture: {

@@ -20,6 +20,10 @@ import {
 } from "@adit/raws";
 
 export type UiMode =
+  | "MAIN_MENU"
+  | "NEW_GAME"
+  | "LOAD_GAME"
+  | "PAUSE_MENU"
   | "NORMAL"
   | "DESIGNATE"
   | "BUILD"
@@ -74,6 +78,7 @@ export interface KeyInputEvent {
   readonly key: string;
   readonly shift?: boolean;
   readonly ctrl?: boolean;
+  readonly alt?: boolean;
 }
 
 export interface MouseInputEvent {
@@ -83,10 +88,44 @@ export interface MouseInputEvent {
   readonly deltaY?: number;
 }
 
-export interface UiAction {
-  readonly kind: "RELOAD_TILESET" | "TOGGLE_PAUSE" | "MOVE_CAMERA_Z" | "REQUEST_SAVE" | "QUIT";
-  readonly deltaZ?: number;
+export interface SaveSlotSummary {
+  readonly name: string;
+  readonly filePath: string;
+  readonly modifiedLabel: string;
+  readonly sizeKb: number;
 }
+
+export interface NewGameConfig {
+  seedText: string;
+  depth: 64 | 96;
+  aquifer: boolean;
+  dwarfCount: 7 | 14 | 21;
+}
+
+export type UiAction =
+  | { readonly kind: "RELOAD_TILESET" }
+  | { readonly kind: "TOGGLE_PAUSE" }
+  | { readonly kind: "TOGGLE_FULLSCREEN" }
+  | { readonly kind: "MOVE_CAMERA_Z"; readonly deltaZ?: number }
+  | {
+      readonly kind: "MOVE_CAMERA";
+      readonly camX: number;
+      readonly camY: number;
+      readonly camZ: number;
+    }
+  | { readonly kind: "REQUEST_SAVE"; readonly slotName?: string }
+  | { readonly kind: "REQUEST_LOAD"; readonly filePath: string; readonly name: string }
+  | { readonly kind: "REFRESH_SAVES" }
+  | {
+      readonly kind: "START_NEW_GAME";
+      readonly seed: number;
+      readonly width: number;
+      readonly height: number;
+      readonly depth: 64 | 96;
+      readonly aquifer: boolean;
+      readonly dwarfCount: number;
+    }
+  | { readonly kind: "QUIT" };
 
 export interface GhostOverlayTile {
   readonly x: number;
@@ -112,6 +151,8 @@ export interface ClientUiState {
   readonly modalStack: UiMode[];
   cursorX: number;
   cursorY: number;
+  cameraX: number;
+  cameraY: number;
   cameraZ: number;
   showStockpileBorders: boolean;
   activeList: FilterableListState | null;
@@ -135,16 +176,42 @@ export interface ClientUiState {
   civOutpostKindIndex: number;
   relationsCursor: number;
   relationKindIndex: number;
+  menuCursor: number;
+  loadCursor: number;
+  newGame: NewGameConfig;
+  saveSlots: readonly SaveSlotSummary[];
+  hasActiveWorld: boolean;
   paneIndex: number;
   statusMessage: string;
 }
 
-export function createClientUiState(cameraZ = 0): ClientUiState {
+export function parseSeedString(raw: string): number {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return 0x0ad17202;
+  if (/^0x[0-9a-f]+$/i.test(trimmed)) {
+    const parsed = Number.parseInt(trimmed.slice(2), 16) >>> 0;
+    return parsed === 0 ? 1 : parsed;
+  }
+  if (/^\d+$/.test(trimmed)) {
+    const parsed = Number.parseInt(trimmed, 10) >>> 0;
+    return parsed === 0 ? 1 : parsed;
+  }
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    h ^= trimmed.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h === 0 ? 1 : h;
+}
+
+export function createClientUiState(cameraZ = 0, initialMode: UiMode = "NORMAL"): ClientUiState {
   return {
-    mode: "NORMAL",
+    mode: initialMode,
     modalStack: [],
     cursorX: 0,
     cursorY: 0,
+    cameraX: 0,
+    cameraY: 0,
     cameraZ,
     showStockpileBorders: true,
     activeList: null,
@@ -168,6 +235,16 @@ export function createClientUiState(cameraZ = 0): ClientUiState {
     civOutpostKindIndex: 0,
     relationsCursor: 0,
     relationKindIndex: 0,
+    menuCursor: 0,
+    loadCursor: 0,
+    newGame: {
+      seedText: "181498370",
+      depth: 64,
+      aquifer: false,
+      dwarfCount: 7,
+    },
+    saveSlots: [],
+    hasActiveWorld: initialMode === "NORMAL",
     paneIndex: 0,
     statusMessage: "Ready",
   };
@@ -323,8 +400,16 @@ export function loadQuickfortPreview(
 
 export function formatKeybindHintBar(ui: ClientUiState): string {
   switch (ui.mode) {
+    case "MAIN_MENU":
+      return "Up/Down:Select Enter:Confirm F11:Fullscreen";
+    case "NEW_GAME":
+      return "Up/Down:Row Left/Right:Toggle r:RandomSeed Enter:Embark Esc:Back";
+    case "LOAD_GAME":
+      return "Up/Down:Select Enter:Load Esc:Back";
+    case "PAUSE_MENU":
+      return "Up/Down:Select Enter:Confirm F11:Fullscreen Esc:Resume";
     case "NORMAL":
-      return "d:Dig b:Build p:Stock i:Zone q:Query k:Look r:Rel u:Units e:Econ c:Civ j:Jobs z:Stocks W:ZWatch Tab:Therapist";
+      return "Arrows:Pan Shift+Arrows:FastPan </>:Z Space:Pause S:Save F11:Full Esc:Menu";
     case "DESIGNATE":
       return "d:Mine h:Chan u:Up j:Dn i:UD r:Ramp s:Smooth x:Cancel Enter:Corner Esc:Back";
     case "BUILD":
@@ -439,6 +524,220 @@ export function handleKeyInput(
   if (key === "F5") {
     actions.push({ kind: "RELOAD_TILESET" });
     ui.statusMessage = "Reloaded tileset";
+    return { commands, actions };
+  }
+
+  if (key === "F11" || (key === "Enter" && event.alt === true)) {
+    actions.push({ kind: "TOGGLE_FULLSCREEN" });
+    return { commands, actions };
+  }
+
+  // Main menu modal (5 rows: Continue/Resume, New Fortress, Load Fortress, Fullscreen, Quit).
+  if (ui.mode === "MAIN_MENU") {
+    const rowCount = 5;
+    if (key === "ArrowDown" || key === "j") {
+      ui.menuCursor = (ui.menuCursor + 1) % rowCount;
+      return { commands, actions };
+    }
+    if (key === "ArrowUp" || key === "k") {
+      ui.menuCursor = (ui.menuCursor - 1 + rowCount) % rowCount;
+      return { commands, actions };
+    }
+    if (key === "Escape" && ui.hasActiveWorld) {
+      ui.mode = "NORMAL";
+      return { commands, actions };
+    }
+    if (key === "Enter" || key === " ") {
+      if (ui.menuCursor === 0) {
+        if (ui.hasActiveWorld) {
+          ui.mode = "NORMAL";
+        } else {
+          const latest = ui.saveSlots[0];
+          if (latest !== undefined) {
+            actions.push({ kind: "REQUEST_LOAD", filePath: latest.filePath, name: latest.name });
+            ui.statusMessage = `Loading ${latest.name}...`;
+          } else {
+            const seed = parseSeedString(ui.newGame.seedText);
+            actions.push({
+              kind: "START_NEW_GAME",
+              seed,
+              width: 64,
+              height: 64,
+              depth: ui.newGame.depth,
+              aquifer: ui.newGame.aquifer,
+              dwarfCount: ui.newGame.dwarfCount,
+            });
+            ui.hasActiveWorld = true;
+            ui.mode = "NORMAL";
+            ui.statusMessage = `Embarking (seed ${seed})...`;
+          }
+        }
+      } else if (ui.menuCursor === 1) {
+        ui.menuCursor = 0;
+        pushMode(ui, "NEW_GAME");
+      } else if (ui.menuCursor === 2) {
+        actions.push({ kind: "REFRESH_SAVES" });
+        ui.loadCursor = 0;
+        pushMode(ui, "LOAD_GAME");
+      } else if (ui.menuCursor === 3) {
+        actions.push({ kind: "TOGGLE_FULLSCREEN" });
+      } else if (ui.menuCursor === 4) {
+        actions.push({ kind: "QUIT" });
+      }
+      return { commands, actions };
+    }
+    return { commands, actions };
+  }
+
+  // New Fortress worldgen setup screen (5 rows: Seed, Depth, Aquifer, Dwarves, Embark).
+  if (ui.mode === "NEW_GAME") {
+    const rowCount = 5;
+    if (key === "Escape") {
+      ui.menuCursor = 1;
+      popMode(ui);
+      return { commands, actions };
+    }
+    if (key === "ArrowDown") {
+      ui.menuCursor = (ui.menuCursor + 1) % rowCount;
+      return { commands, actions };
+    }
+    if (key === "ArrowUp") {
+      ui.menuCursor = (ui.menuCursor - 1 + rowCount) % rowCount;
+      return { commands, actions };
+    }
+    if (ui.menuCursor === 0) {
+      if (key === "Backspace") {
+        ui.newGame.seedText = ui.newGame.seedText.slice(0, -1);
+        return { commands, actions };
+      }
+      if (key === "r" && event.ctrl === true) {
+        const nextSeed =
+          (Math.imul(parseSeedString(ui.newGame.seedText), 1664525) + 1013904223) >>> 0;
+        ui.newGame.seedText = String(nextSeed === 0 ? 1 : nextSeed);
+        return { commands, actions };
+      }
+      if (key === "Tab") {
+        const nextSeed =
+          (Math.imul(parseSeedString(ui.newGame.seedText), 1664525) + 1013904223) >>> 0;
+        ui.newGame.seedText = String(nextSeed === 0 ? 1 : nextSeed);
+        return { commands, actions };
+      }
+      if (key.length === 1 && ui.newGame.seedText.length < 20) {
+        ui.newGame.seedText += key;
+        return { commands, actions };
+      }
+      if (key === "Enter") {
+        ui.menuCursor = 4;
+        return { commands, actions };
+      }
+      return { commands, actions };
+    }
+    if (
+      ui.menuCursor === 1 &&
+      (key === "ArrowLeft" || key === "ArrowRight" || key === " " || key === "Enter")
+    ) {
+      ui.newGame.depth = ui.newGame.depth === 64 ? 96 : 64;
+      return { commands, actions };
+    }
+    if (
+      ui.menuCursor === 2 &&
+      (key === "ArrowLeft" || key === "ArrowRight" || key === " " || key === "Enter")
+    ) {
+      ui.newGame.aquifer = !ui.newGame.aquifer;
+      return { commands, actions };
+    }
+    if (
+      ui.menuCursor === 3 &&
+      (key === "ArrowLeft" || key === "ArrowRight" || key === " " || key === "Enter")
+    ) {
+      const counts: readonly (7 | 14 | 21)[] = [7, 14, 21];
+      const idx = counts.indexOf(ui.newGame.dwarfCount);
+      const step = key === "ArrowLeft" ? -1 : 1;
+      ui.newGame.dwarfCount = counts[(idx + step + counts.length) % counts.length] ?? 7;
+      return { commands, actions };
+    }
+    if (ui.menuCursor === 4 && (key === "Enter" || key === " ")) {
+      const seed = parseSeedString(ui.newGame.seedText);
+      actions.push({
+        kind: "START_NEW_GAME",
+        seed,
+        width: 64,
+        height: 64,
+        depth: ui.newGame.depth,
+        aquifer: ui.newGame.aquifer,
+        dwarfCount: ui.newGame.dwarfCount,
+      });
+      ui.hasActiveWorld = true;
+      ui.modalStack.length = 0;
+      ui.mode = "NORMAL";
+      ui.statusMessage = `Embarking (seed ${seed})...`;
+      return { commands, actions };
+    }
+    return { commands, actions };
+  }
+
+  // Load Saved Fortress screen.
+  if (ui.mode === "LOAD_GAME") {
+    if (key === "Escape") {
+      popMode(ui);
+      return { commands, actions };
+    }
+    if (key === "ArrowDown" || key === "j") {
+      ui.loadCursor = Math.min(Math.max(0, ui.saveSlots.length - 1), ui.loadCursor + 1);
+      return { commands, actions };
+    }
+    if (key === "ArrowUp" || key === "k") {
+      ui.loadCursor = Math.max(0, ui.loadCursor - 1);
+      return { commands, actions };
+    }
+    if (key === "Enter" || key === " ") {
+      const slot = ui.saveSlots[ui.loadCursor];
+      if (slot !== undefined) {
+        actions.push({ kind: "REQUEST_LOAD", filePath: slot.filePath, name: slot.name });
+        ui.statusMessage = `Loading ${slot.name}...`;
+      }
+      return { commands, actions };
+    }
+    return { commands, actions };
+  }
+
+  // In-game Pause Menu (6 rows: Resume, Save, Load, Fullscreen, Main Menu, Quit).
+  if (ui.mode === "PAUSE_MENU") {
+    const rowCount = 6;
+    if (key === "Escape") {
+      popMode(ui);
+      return { commands, actions };
+    }
+    if (key === "ArrowDown" || key === "j") {
+      ui.menuCursor = (ui.menuCursor + 1) % rowCount;
+      return { commands, actions };
+    }
+    if (key === "ArrowUp" || key === "k") {
+      ui.menuCursor = (ui.menuCursor - 1 + rowCount) % rowCount;
+      return { commands, actions };
+    }
+    if (key === "Enter" || key === " ") {
+      if (ui.menuCursor === 0) {
+        popMode(ui);
+      } else if (ui.menuCursor === 1) {
+        actions.push({ kind: "REQUEST_SAVE" });
+        popMode(ui);
+      } else if (ui.menuCursor === 2) {
+        actions.push({ kind: "REFRESH_SAVES" });
+        ui.loadCursor = 0;
+        pushMode(ui, "LOAD_GAME");
+      } else if (ui.menuCursor === 3) {
+        actions.push({ kind: "TOGGLE_FULLSCREEN" });
+      } else if (ui.menuCursor === 4) {
+        actions.push({ kind: "REFRESH_SAVES" });
+        ui.modalStack.length = 0;
+        ui.menuCursor = 0;
+        ui.mode = "MAIN_MENU";
+      } else if (ui.menuCursor === 5) {
+        actions.push({ kind: "QUIT" });
+      }
+      return { commands, actions };
+    }
     return { commands, actions };
   }
 
@@ -866,9 +1165,14 @@ export function handleKeyInput(
     return { commands, actions };
   }
 
-  // Escape pops modal stack.
+  // Escape pops modal stack, or opens Pause Menu from NORMAL mode.
   if (key === "Escape") {
-    if (ui.mode !== "NORMAL") popMode(ui);
+    if (ui.mode !== "NORMAL") {
+      popMode(ui);
+    } else {
+      ui.menuCursor = 0;
+      pushMode(ui, "PAUSE_MENU");
+    }
     return { commands, actions };
   }
 
@@ -922,25 +1226,60 @@ export function handleKeyInput(
     }
   }
 
-  // Movement keys (when in NORMAL, LOOK, or box/placement targeting).
+  // Movement & camera panning keys (when in NORMAL, LOOK, or box/placement targeting).
+  let moveDx = 0;
+  let moveDy = 0;
   if (key === "ArrowLeft" || (key === "h" && ui.activeList === null)) {
-    ui.cursorX -= 1;
-    clampCursor(ui, snapshot);
-    return { commands, actions };
+    moveDx = -1;
+  } else if (key === "ArrowRight" || (key === "l" && ui.activeList === null)) {
+    moveDx = 1;
+  } else if (key === "ArrowUp" || (key === "k" && ui.activeList === null && ui.mode !== "NORMAL")) {
+    moveDy = -1;
+  } else if (
+    key === "ArrowDown" ||
+    (key === "j" && ui.activeList === null && ui.mode !== "NORMAL")
+  ) {
+    moveDy = 1;
   }
-  if (key === "ArrowRight" || (key === "l" && ui.activeList === null)) {
-    ui.cursorX += 1;
-    clampCursor(ui, snapshot);
-    return { commands, actions };
-  }
-  if (key === "ArrowUp" || (key === "k" && ui.activeList === null && ui.mode !== "NORMAL")) {
-    ui.cursorY -= 1;
-    clampCursor(ui, snapshot);
-    return { commands, actions };
-  }
-  if (key === "ArrowDown" || (key === "j" && ui.activeList === null && ui.mode !== "NORMAL")) {
-    ui.cursorY += 1;
-    clampCursor(ui, snapshot);
+
+  if (moveDx !== 0 || moveDy !== 0) {
+    const maxCamX = Math.max(0, snapshot.meta.worldWidth - snapshot.viewCols);
+    const maxCamY = Math.max(0, snapshot.meta.worldHeight - snapshot.viewRows);
+    const prevCamX = ui.cameraX;
+    const prevCamY = ui.cameraY;
+
+    if (event.shift === true) {
+      const step = 8;
+      ui.cameraX = Math.max(0, Math.min(maxCamX, ui.cameraX + moveDx * step));
+      ui.cameraY = Math.max(0, Math.min(maxCamY, ui.cameraY + moveDy * step));
+    } else {
+      const nextCursorX = ui.cursorX + moveDx;
+      const nextCursorY = ui.cursorY + moveDy;
+      if (nextCursorX < 0) {
+        ui.cameraX = Math.max(0, ui.cameraX - 1);
+      } else if (nextCursorX >= snapshot.viewCols) {
+        ui.cameraX = Math.min(maxCamX, ui.cameraX + 1);
+      } else {
+        ui.cursorX = nextCursorX;
+      }
+      if (nextCursorY < 0) {
+        ui.cameraY = Math.max(0, ui.cameraY - 1);
+      } else if (nextCursorY >= snapshot.viewRows) {
+        ui.cameraY = Math.min(maxCamY, ui.cameraY + 1);
+      } else {
+        ui.cursorY = nextCursorY;
+      }
+      clampCursor(ui, snapshot);
+    }
+
+    if (ui.cameraX !== prevCamX || ui.cameraY !== prevCamY) {
+      actions.push({
+        kind: "MOVE_CAMERA",
+        camX: ui.cameraX,
+        camY: ui.cameraY,
+        camZ: ui.cameraZ,
+      });
+    }
     return { commands, actions };
   }
 

@@ -10,12 +10,15 @@ import {
   SDL_EVENT_QUIT,
   SDL_EVENT_WINDOW_CLOSE_REQUESTED,
   SDL_INIT_VIDEO,
+  SDL_KMOD_ALT,
   SDL_KMOD_CTRL,
   SDL_KMOD_SHIFT,
+  SDL_LOGICAL_PRESENTATION_LETTERBOX,
   SDL_MOUSEWHEEL_FLIPPED,
   SDL_PIXELFORMAT_ABGR8888,
   SDL_SCALEMODE_NEAREST,
   SDL_TEXTUREACCESS_STATIC,
+  SDL_WINDOW_RESIZABLE,
   type Sdl3Symbols,
   toCStringPointer,
   toTypedArrayPointer,
@@ -36,6 +39,8 @@ export interface RenderBackend {
   uploadAtlas(pack: TilesetPack): void;
   presentFrame(geometry: FrameGeometry): void;
   pollEvents(): readonly BackendInputEvent[];
+  toggleFullscreen(): boolean;
+  isFullscreen(): boolean;
   destroy(): void;
 }
 
@@ -43,6 +48,7 @@ export interface HeadlessBackendState {
   readonly name: "headless";
   initialized: boolean;
   destroyed: boolean;
+  fullscreen: boolean;
   frameCount: number;
   lastTextureGeneration: number;
   lastLayerCounts: LayerQuadCounts | null;
@@ -67,6 +73,7 @@ const SDLK_TAB = 0x09;
 const SDLK_SPACE = 0x20;
 const SDLK_DELETE = 0x7f;
 const SDLK_F5 = 0x4000003e;
+const SDLK_F11 = 0x40000044;
 const SDLK_RIGHT = 0x4000004f;
 const SDLK_LEFT = 0x40000050;
 const SDLK_DOWN = 0x40000051;
@@ -119,6 +126,7 @@ export function convertRgba8ToFloatColors(
 export function decodeSdl3Keycode(keycode: number, mod: number): KeyInputEvent | null {
   const shift = (mod & SDL_KMOD_SHIFT) !== 0;
   const ctrl = (mod & SDL_KMOD_CTRL) !== 0;
+  const alt = (mod & SDL_KMOD_ALT) !== 0;
 
   let key: string | null = null;
   switch (keycode) {
@@ -143,6 +151,9 @@ export function decodeSdl3Keycode(keycode: number, mod: number): KeyInputEvent |
       break;
     case SDLK_F5:
       key = "F5";
+      break;
+    case SDLK_F11:
+      key = "F11";
       break;
     case SDLK_RIGHT:
       key = "ArrowRight";
@@ -177,6 +188,7 @@ export function decodeSdl3Keycode(keycode: number, mod: number): KeyInputEvent |
     key,
     ...(shift ? { shift: true } : {}),
     ...(ctrl ? { ctrl: true } : {}),
+    ...(alt ? { alt: true } : {}),
   };
 }
 
@@ -268,6 +280,7 @@ export function createHeadlessRenderBackend(): RenderBackend & {
     name: "headless",
     initialized: false,
     destroyed: false,
+    fullscreen: false,
     frameCount: 0,
     lastTextureGeneration: 0,
     lastLayerCounts: null,
@@ -293,6 +306,13 @@ export function createHeadlessRenderBackend(): RenderBackend & {
     pollEvents(): readonly BackendInputEvent[] {
       return state.queuedInputs.splice(0, state.queuedInputs.length);
     },
+    toggleFullscreen(): boolean {
+      state.fullscreen = !state.fullscreen;
+      return state.fullscreen;
+    },
+    isFullscreen(): boolean {
+      return state.fullscreen;
+    },
     destroy(): void {
       state.destroyed = true;
     },
@@ -309,6 +329,7 @@ export function createSdl3RenderBackend(): RenderBackend | null {
   let uiTex: ReturnType<typeof sdl.SDL_CreateTexture> = null;
   let mapFloatColors = new Float32Array(0);
   let uiFloatColors = new Float32Array(0);
+  let fullscreen = false;
   const evBuf = new Uint8Array(128);
   const dragState: Sdl3MouseDragState = { leftDown: false, downX: 0, downY: 0 };
 
@@ -323,13 +344,19 @@ export function createSdl3RenderBackend(): RenderBackend | null {
         cTitle.ptr,
         widthPx,
         heightPx,
-        0n,
+        SDL_WINDOW_RESIZABLE,
         toTypedArrayPointer(winSlot),
         toTypedArrayPointer(renSlot),
       );
       if (!ok) return false;
       windowPtr = readPointerSlot(winSlot);
       rendererPtr = readPointerSlot(renSlot);
+      sdl.SDL_SetRenderLogicalPresentation(
+        rendererPtr,
+        widthPx,
+        heightPx,
+        SDL_LOGICAL_PRESENTATION_LETTERBOX,
+      );
       return true;
     },
     uploadAtlas(pack: TilesetPack): void {
@@ -413,13 +440,28 @@ export function createSdl3RenderBackend(): RenderBackend | null {
     },
     pollEvents(): readonly BackendInputEvent[] {
       const events: BackendInputEvent[] = [];
-      while (sdl.SDL_PollEvent(toTypedArrayPointer(evBuf))) {
+      const evPtr = toTypedArrayPointer(evBuf);
+      while (sdl.SDL_PollEvent(evPtr)) {
+        if (rendererPtr !== null) {
+          sdl.SDL_ConvertEventToRenderCoordinates(rendererPtr, evPtr);
+        }
         const decoded = decodeSdl3Event(evBuf, dragState);
         for (const ev of decoded) {
           events.push(ev);
         }
       }
       return events;
+    },
+    toggleFullscreen(): boolean {
+      if (windowPtr === null) return fullscreen;
+      const next = !fullscreen;
+      if (sdl.SDL_SetWindowFullscreen(windowPtr, next)) {
+        fullscreen = next;
+      }
+      return fullscreen;
+    },
+    isFullscreen(): boolean {
+      return fullscreen;
     },
     destroy(): void {
       if (mapTex !== null) sdl.SDL_DestroyTexture(mapTex);

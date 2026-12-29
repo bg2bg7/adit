@@ -136,6 +136,14 @@ function advanceOneTick(): void {
 self.onmessage = (event: MessageEvent<FortressWorkerInboundMsg>) => {
   const msg = event.data;
   if (msg.type === "INIT") {
+    if (timer !== null) {
+      clearInterval(timer);
+      timer = null;
+    }
+    paused = false;
+    pendingIpcCommands.length = 0;
+    pendingBoundarySimCommands.length = 0;
+    pendingDailyCivCommands.length = 0;
     world = generateEmbarkWorld({
       width: msg.width,
       height: msg.height,
@@ -160,7 +168,7 @@ self.onmessage = (event: MessageEvent<FortressWorkerInboundMsg>) => {
         publish();
       }, intervalMs);
     }
-    self.postMessage({ type: "READY", tick: world.tick, hash: hashWorld(world), camZ });
+    self.postMessage({ type: "READY", tick: world.tick, hash: hashWorld(world), camX, camY, camZ });
     return;
   }
 
@@ -265,12 +273,18 @@ self.onmessage = (event: MessageEvent<FortressWorkerInboundMsg>) => {
 
   if (msg.type === "LOAD_BYTES") {
     world = deserializeWorld(msg.bytes, raws);
+    camX = Math.max(0, Math.min(world.grid.width - 1, camX));
+    camY = Math.max(0, Math.min(world.grid.height - 1, camY));
+    camZ = Math.max(0, Math.min(world.grid.depth - 1, Math.floor(world.grid.depth * 0.72)));
     publish();
     self.postMessage({
       type: "LOAD_DONE",
       requestId: msg.requestId,
       tick: world.tick,
       hash: hashWorld(world),
+      camX,
+      camY,
+      camZ,
     });
     return;
   }
