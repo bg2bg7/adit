@@ -18,6 +18,7 @@ import {
   inspectCursorTile,
   loadQuickfortPreview,
   matchTilesetOverride,
+  parseSeedString,
   reloadTileset,
   SDL3_REQUIRED_SYMBOLS,
   type Sdl3MouseDragState,
@@ -428,5 +429,113 @@ describe("@adit/client-sdl clean-room atlases, compositor, UI, and backend", () 
     expect(decodeSdl3Event(buf, drag)).toEqual([
       { kind: "MOUSE", event: { kind: "WHEEL", pixelX: 40, pixelY: 60, deltaY: 1 } },
     ]);
+
+    // F11 and Alt+Enter keycode decoding for fullscreen.
+    expect(decodeSdl3Keycode(0x40000044, 0)).toEqual({ key: "F11" });
+    expect(decodeSdl3Keycode(0x0d, 0x0100)).toEqual({ key: "Enter", alt: true });
+  });
+
+  test("fullscreen hotkeys, camera edge/fast panning, and main/new/load/pause menus work end-to-end", () => {
+    const raws = createStarterRawRegistry();
+    const h = loadDiorama({
+      raws,
+      layers: [Array.from({ length: 16 }, () => "################")],
+    });
+    h.runTicks(1);
+
+    // Viewport 8x6 inside a 16x16 world so panning has 8x10 range.
+    const snapBuf = createDoubleBufferedSnapshot(8, 6);
+    publishSnapshot(snapBuf, createReadonlyWorldView(h.world), {
+      camX: 0,
+      camY: 0,
+      camZ: 0,
+      paused: false,
+    });
+    const frame = readSnapshot(snapBuf);
+    const tileset = createTilesetManager(ASSETS_DIR).current;
+
+    // 1. Main menu -> New Fortress -> configure seed/depth/aquifer/dwarves -> Embark.
+    const ui = createClientUiState(0, "MAIN_MENU");
+    expect(buildFrameGeometry(frame, ui, tileset, raws).layerCounts.ui).toBeGreaterThan(20);
+
+    // F11 & Alt+Enter emit TOGGLE_FULLSCREEN even from Main Menu.
+    expect(handleKeyInput(ui, { key: "F11" }, frame, raws).actions[0]?.kind).toBe(
+      "TOGGLE_FULLSCREEN",
+    );
+    expect(handleKeyInput(ui, { key: "Enter", alt: true }, frame, raws).actions[0]?.kind).toBe(
+      "TOGGLE_FULLSCREEN",
+    );
+    const headless = createHeadlessRenderBackend();
+    expect(headless.isFullscreen()).toBe(false);
+    expect(headless.toggleFullscreen()).toBe(true);
+    expect(headless.isFullscreen()).toBe(true);
+
+    // Navigate to "New Fortress" (row 1) and open NEW_GAME.
+    handleKeyInput(ui, { key: "ArrowDown" }, frame, raws);
+    handleKeyInput(ui, { key: "Enter" }, frame, raws);
+    expect(ui.mode).toBe("NEW_GAME");
+    expect(buildFrameGeometry(frame, ui, tileset, raws).layerCounts.ui).toBeGreaterThan(20);
+
+    // Edit seed, toggle depth to 96, aquifer to ON, dwarves to 14, and embark.
+    ui.newGame.seedText = "my-fort";
+    expect(parseSeedString("my-fort")).toBeGreaterThan(0);
+    handleKeyInput(ui, { key: "ArrowDown" }, frame, raws); // row 1: depth
+    handleKeyInput(ui, { key: "ArrowRight" }, frame, raws);
+    expect(ui.newGame.depth).toBe(96);
+    handleKeyInput(ui, { key: "ArrowDown" }, frame, raws); // row 2: aquifer
+    handleKeyInput(ui, { key: " " }, frame, raws);
+    expect(ui.newGame.aquifer).toBe(true);
+    handleKeyInput(ui, { key: "ArrowDown" }, frame, raws); // row 3: dwarves
+    handleKeyInput(ui, { key: "ArrowRight" }, frame, raws);
+    expect(ui.newGame.dwarfCount).toBe(14);
+    handleKeyInput(ui, { key: "ArrowDown" }, frame, raws); // row 4: Embark
+    const embarkRes = handleKeyInput(ui, { key: "Enter" }, frame, raws);
+    expect(ui.mode).toBe("NORMAL");
+    expect(embarkRes.actions[0]?.kind).toBe("START_NEW_GAME");
+    if (embarkRes.actions[0]?.kind === "START_NEW_GAME") {
+      expect(embarkRes.actions[0].depth).toBe(96);
+      expect(embarkRes.actions[0].aquifer).toBe(true);
+      expect(embarkRes.actions[0].dwarfCount).toBe(14);
+    }
+
+    // 2. Camera edge panning & Shift+Arrow fast panning.
+    ui.cursorX = frame.viewCols - 1;
+    const edgePan = handleKeyInput(ui, { key: "ArrowRight" }, frame, raws);
+    expect(ui.cameraX).toBe(1);
+    expect(edgePan.actions[0]).toEqual({ kind: "MOVE_CAMERA", camX: 1, camY: 0, camZ: 0 });
+
+    const fastPan = handleKeyInput(ui, { key: "ArrowDown", shift: true }, frame, raws);
+    expect(ui.cameraY).toBe(8);
+    expect(fastPan.actions[0]).toEqual({ kind: "MOVE_CAMERA", camX: 1, camY: 8, camZ: 0 });
+
+    // 3. Pause Menu (Esc from NORMAL) -> Save, and Load screen.
+    handleKeyInput(ui, { key: "Escape" }, frame, raws);
+    expect(ui.mode).toBe("PAUSE_MENU");
+    expect(buildFrameGeometry(frame, ui, tileset, raws).layerCounts.ui).toBeGreaterThan(20);
+    handleKeyInput(ui, { key: "ArrowDown" }, frame, raws); // row 1: Save
+    const saveRes = handleKeyInput(ui, { key: "Enter" }, frame, raws);
+    expect(saveRes.actions[0]?.kind).toBe("REQUEST_SAVE");
+    expect(ui.mode).toBe("NORMAL");
+
+    handleKeyInput(ui, { key: "Escape" }, frame, raws);
+    ui.saveSlots = [
+      {
+        name: "fortress-1",
+        filePath: "/tmp/fortress-1.adiz",
+        modifiedLabel: "2026-12-29",
+        sizeKb: 42,
+      },
+    ];
+    handleKeyInput(ui, { key: "ArrowDown" }, frame, raws);
+    handleKeyInput(ui, { key: "ArrowDown" }, frame, raws); // row 2: Load
+    handleKeyInput(ui, { key: "Enter" }, frame, raws);
+    expect(ui.mode).toBe("LOAD_GAME");
+    expect(buildFrameGeometry(frame, ui, tileset, raws).layerCounts.ui).toBeGreaterThan(20);
+    const loadRes = handleKeyInput(ui, { key: "Enter" }, frame, raws);
+    expect(loadRes.actions[0]).toEqual({
+      kind: "REQUEST_LOAD",
+      filePath: "/tmp/fortress-1.adiz",
+      name: "fortress-1",
+    });
   });
 });
