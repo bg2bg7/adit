@@ -45,19 +45,21 @@ function resolveAssetsDir(): string {
   return path.resolve(import.meta.dir, "..", "data", "assets");
 }
 
+function resolveWorkerSpecifier(name: string): string {
+  const besideExe = path.join(path.dirname(process.execPath), "workers", `${name}.js`);
+  if (existsSync(besideExe)) return besideExe;
+  const ext = IS_COMPILED_BINARY ? "js" : "ts";
+  return new URL(`./workers/${name}.${ext}`, import.meta.url).href;
+}
+
 function createBundledWorkers(): {
   readonly fortWorker: Worker;
   readonly macroWorker: Worker;
   readonly persistWorker: Worker;
 } {
-  const ext = IS_COMPILED_BINARY ? "js" : "ts";
-  const fortWorker = new Worker(new URL(`./workers/fortress-worker.${ext}`, import.meta.url).href);
-  const macroWorker = new Worker(
-    new URL(`./workers/macro-world-worker.${ext}`, import.meta.url).href,
-  );
-  const persistWorker = new Worker(
-    new URL(`./workers/persistence-worker.${ext}`, import.meta.url).href,
-  );
+  const fortWorker = new Worker(resolveWorkerSpecifier("fortress-worker"));
+  const macroWorker = new Worker(resolveWorkerSpecifier("macro-world-worker"));
+  const persistWorker = new Worker(resolveWorkerSpecifier("persistence-worker"));
   for (const [name, worker] of [
     ["fortress-worker", fortWorker],
     ["macro-world-worker", macroWorker],

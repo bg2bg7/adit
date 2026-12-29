@@ -61,15 +61,15 @@ jobs:
           New-Item -ItemType Directory -Path "dist/adit-windows-x64" -Force | Out-Null
           Copy-Item -Path $dll.FullName -Destination "dist/adit-windows-x64/SDL3.dll" -Force
 
-      - name: Compile standalone Windows binary
+      - name: Compile standalone Windows binary and workers
         shell: pwsh
         run: |
-          bun build --compile --target=bun-windows-x64 `
-            scripts/adit.ts `
+          bun build --compile --target=bun-windows-x64 scripts/adit.ts --outfile dist/adit-windows-x64/adit.exe
+          bun build --target=bun `
             scripts/workers/fortress-worker.ts `
             scripts/workers/macro-world-worker.ts `
             scripts/workers/persistence-worker.ts `
-            --outfile dist/adit-windows-x64/adit.exe
+            --outdir dist/adit-windows-x64/workers
 
       - name: Stage assets and license
         shell: pwsh

@@ -17,7 +17,7 @@
     "gen:atlas": "bun run scripts/generate-atlas.ts",
     "adit": "bun run scripts/adit.ts",
     "adit-ctl": "bun run scripts/adit-ctl.ts",
-    "build:exe": "bun build --compile scripts/adit.ts scripts/workers/fortress-worker.ts scripts/workers/macro-world-worker.ts scripts/workers/persistence-worker.ts --outfile dist/adit"
+    "build:exe": "bun build --compile scripts/adit.ts --outfile dist/adit && bun build --target=bun scripts/workers/fortress-worker.ts scripts/workers/macro-world-worker.ts scripts/workers/persistence-worker.ts --outdir dist/workers"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.12",
