@@ -632,9 +632,28 @@ export interface TickDiagnostics {
   thermalConductionUpdates: number;
 }
 
+export type WorldAnnouncementSeverity = "INFO" | "WARN" | "ALERT";
+
+export interface WorldAnnouncementEntry {
+  readonly id: number;
+  readonly tick: number;
+  readonly severity: WorldAnnouncementSeverity;
+  readonly category: string;
+  readonly text: string;
+  readonly x?: number;
+  readonly y?: number;
+  readonly z?: number;
+  readonly entityId?: number;
+}
+
+export const MAX_WORLD_ANNOUNCEMENTS = 128;
+
 export interface WorldState {
   readonly schemaVersion: number;
   tick: number;
+  embarkCenter: { readonly x: number; readonly y: number; readonly z: number };
+  readonly announcements: WorldAnnouncementEntry[];
+  nextAnnouncementId: number;
   readonly raws: RawRegistry;
   readonly prng: PrngState;
   readonly grid: VoxelGrid;
@@ -744,6 +763,8 @@ export interface ConstructionStagingTile {
 export type ReadonlyWorldState = {
   readonly schemaVersion: number;
   readonly tick: number;
+  readonly embarkCenter: { readonly x: number; readonly y: number; readonly z: number };
+  readonly announcements: readonly WorldAnnouncementEntry[];
   readonly raws: RawRegistry;
   readonly grid: VoxelGrid;
   readonly regions: RegionIndex;
@@ -1902,6 +1923,13 @@ export function createWorld(options: {
   return {
     schemaVersion: SIM_SCHEMA_VERSION,
     tick: 0,
+    embarkCenter: {
+      x: Math.floor(grid.width / 2),
+      y: Math.floor(grid.height / 2),
+      z: 0,
+    },
+    announcements: [],
+    nextAnnouncementId: 1,
     raws,
     prng,
     grid,
@@ -11118,8 +11146,163 @@ export function stepWorld(world: WorldState, commands: readonly SimCommand[]): S
   stepTacticalBreaches(world, events, (w, jId) =>
     cancelJob(w, jId, "DESIGNATION_CANCELLED", events),
   );
+  recordStepAnnouncements(world, commands, events);
   world.tick++;
   return events;
+}
+
+export function pushWorldAnnouncement(
+  world: WorldState,
+  entry: Omit<WorldAnnouncementEntry, "id" | "tick">,
+): void {
+  world.announcements.push({
+    ...entry,
+    id: world.nextAnnouncementId++,
+    tick: world.tick,
+  });
+  if (world.announcements.length > MAX_WORLD_ANNOUNCEMENTS) {
+    world.announcements.splice(0, world.announcements.length - MAX_WORLD_ANNOUNCEMENTS);
+  }
+}
+
+function recordStepAnnouncements(
+  world: WorldState,
+  commands: readonly SimCommand[],
+  events: readonly SimEvent[],
+): void {
+  for (const cmd of commands) {
+    if (cmd.kind === "DesignateBox") {
+      pushWorldAnnouncement(world, {
+        severity: "INFO",
+        category: "DESIGNATE",
+        text: `Designated area at (${cmd.x0},${cmd.y0},${cmd.z0})`,
+        x: cmd.x0,
+        y: cmd.y0,
+        z: cmd.z0,
+      });
+    }
+  }
+  for (const ev of events) {
+    switch (ev.kind) {
+      case "TileMined":
+        pushWorldAnnouncement(world, {
+          severity: "INFO",
+          category: "MINING",
+          text: `Mined tile at (${ev.x},${ev.y},${ev.z})`,
+          x: ev.x,
+          y: ev.y,
+          z: ev.z,
+        });
+        break;
+      case "JobCancelled":
+        pushWorldAnnouncement(world, {
+          severity: "WARN",
+          category: "JOB",
+          text: `Job #${ev.jobId} cancelled (${ev.reason})`,
+          x: indexToX(world.grid, ev.targetTile),
+          y: indexToY(world.grid, ev.targetTile),
+          z: indexToZ(world.grid, ev.targetTile),
+          entityId: ev.unitId,
+        });
+        break;
+      case "BuildingCompleted":
+        pushWorldAnnouncement(world, {
+          severity: "INFO",
+          category: "BUILD",
+          text: `Building #${ev.buildingId} completed`,
+          entityId: ev.buildingId,
+        });
+        break;
+      case "CombatStrike":
+        pushWorldAnnouncement(world, {
+          severity: "WARN",
+          category: "COMBAT",
+          text: `Unit #${ev.attackerId} struck Unit #${ev.defenderId} (${ev.damage} dmg)`,
+          entityId: ev.defenderId,
+        });
+        break;
+      case "UnitDied":
+        pushWorldAnnouncement(world, {
+          severity: "ALERT",
+          category: "DEATH",
+          text: `Unit #${ev.unitId} has died`,
+          entityId: ev.unitId,
+        });
+        break;
+      case "CavernBreached":
+        pushWorldAnnouncement(world, {
+          severity: ev.hostilesSpotted > 0 ? "ALERT" : "WARN",
+          category: "CAVERN",
+          text: `Cavern breached (${ev.exposedTiles} tiles, ${ev.hostilesSpotted} hostiles)`,
+          x: indexToX(world.grid, ev.tile),
+          y: indexToY(world.grid, ev.tile),
+          z: indexToZ(world.grid, ev.tile),
+        });
+        break;
+      case "RoofStressWarning":
+        pushWorldAnnouncement(world, {
+          severity: "WARN",
+          category: "HAZARD",
+          text: `Roof stress warning at (${ev.x},${ev.y},${ev.z})`,
+          x: ev.x,
+          y: ev.y,
+          z: ev.z,
+        });
+        break;
+      case "RoofCollapsed":
+        pushWorldAnnouncement(world, {
+          severity: "ALERT",
+          category: "HAZARD",
+          text: `Roof collapsed at (${ev.x},${ev.y},${ev.z})`,
+          x: ev.x,
+          y: ev.y,
+          z: ev.z,
+        });
+        break;
+      case "AcousticAlert":
+        pushWorldAnnouncement(world, {
+          severity: "WARN",
+          category: "HAZARD",
+          text: `Acoustic disturbance at (${ev.x},${ev.y},${ev.z}) woke ${ev.wokenUnitIds.length} threats`,
+          x: ev.x,
+          y: ev.y,
+          z: ev.z,
+        });
+        break;
+      case "BarrierSeeping":
+        pushWorldAnnouncement(world, {
+          severity: "WARN",
+          category: "HAZARD",
+          text: `Barrier seeping at (${ev.x},${ev.y},${ev.z})`,
+          x: ev.x,
+          y: ev.y,
+          z: ev.z,
+        });
+        break;
+      case "BarrierRuptured":
+        pushWorldAnnouncement(world, {
+          severity: "ALERT",
+          category: "HAZARD",
+          text: `Barrier ruptured at (${ev.x},${ev.y},${ev.z})`,
+          x: ev.x,
+          y: ev.y,
+          z: ev.z,
+        });
+        break;
+      case "GasExplosion":
+        pushWorldAnnouncement(world, {
+          severity: "ALERT",
+          category: "HAZARD",
+          text: `Gas explosion at (${ev.x},${ev.y},${ev.z})`,
+          x: ev.x,
+          y: ev.y,
+          z: ev.z,
+        });
+        break;
+      default:
+        break;
+    }
+  }
 }
 
 /**

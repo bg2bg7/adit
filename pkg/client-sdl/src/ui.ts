@@ -202,6 +202,7 @@ export interface ClientUiState {
   workOrderBatchSize: number;
   selectedUnitId: number | null;
   lookStackIndex: number;
+  lookStack: readonly LookStackEntry[];
   quickfortGhosts: readonly GhostOverlayTile[];
   quickfortCommands: readonly Command[];
   zWatches: ZWatchConfig[];
@@ -284,6 +285,7 @@ export function createClientUiState(cameraZ = 0, initialMode: UiMode = "NORMAL")
     workOrderBatchSize: 5,
     selectedUnitId: null,
     lookStackIndex: 0,
+    lookStack: [],
     quickfortGhosts: [],
     quickfortCommands: [],
     zWatches: [],
@@ -1762,6 +1764,7 @@ export function handleKeyInput(
   // LOOK mode tile-stack cycling (intercepted before global Tab handler).
   if (ui.mode === "LOOK" && (key === "Tab" || key === "." || key === ",")) {
     const stack = getLookStackEntries(snapshot, ui.cursorX, ui.cursorY, raws);
+    ui.lookStack = stack;
     if (stack.length > 0) {
       const delta = key === "," ? -1 : 1;
       ui.lookStackIndex = (ui.lookStackIndex + delta + stack.length) % stack.length;
@@ -1959,6 +1962,9 @@ export function handleKeyInput(
     const cursorMoved = ui.cursorX !== prevCursorX || ui.cursorY !== prevCursorY;
     if (camMoved || cursorMoved) {
       ui.lookStackIndex = 0;
+      if (ui.mode === "LOOK") {
+        ui.lookStack = getLookStackEntries(snapshot, ui.cursorX, ui.cursorY, raws);
+      }
     }
     if (camMoved) {
       actions.push({
@@ -2066,6 +2072,30 @@ export function handleKeyInput(
       pushMode(ui, "ZONE");
     } else if (key === "q") {
       pushMode(ui, "QUERY");
+      const cell = decodeSnapshotCell(snapshot, ui.cursorX, ui.cursorY);
+      if (cell.buildingId > 0) {
+        const b = snapshot.meta.buildings.find((it) => it.id === cell.buildingId);
+        const wsId =
+          b !== undefined
+            ? raws.workshopTypeIdByCode[b.workshopCode]
+            : cell.workshopTypeId > 0
+              ? asWorkshopTypeId(cell.workshopTypeId)
+              : undefined;
+        const reactions = wsId !== undefined ? getReactionsForWorkshop(raws, wsId) : [];
+        if (reactions.length > 0) {
+          ui.queryBuildingId = cell.buildingId;
+          ui.activeList = {
+            title: `Add Task (${b?.workshopCode ?? "Workshop"})`,
+            items: reactions.map((rx) => ({
+              id: rx.code,
+              label: `${rx.name} [${rx.code}]`,
+            })),
+            cursor: 0,
+            filtering: false,
+            filterQuery: "",
+          };
+        }
+      }
       actions.push({
         kind: "MOVE_CURSOR",
         worldX: ui.cameraX + ui.cursorX,
@@ -2074,6 +2104,7 @@ export function handleKeyInput(
       });
     } else if (key === "k") {
       ui.lookStackIndex = 0;
+      ui.lookStack = getLookStackEntries(snapshot, ui.cursorX, ui.cursorY, raws);
       pushMode(ui, "LOOK");
       actions.push({
         kind: "MOVE_CURSOR",

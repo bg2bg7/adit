@@ -30,6 +30,7 @@ import { rebuildAllRegions } from "./regions";
 import {
   applyTileGeometryAndUpdateRegions,
   createWorld,
+  pushWorldAnnouncement,
   spawnOrMergeItemOnTile,
   spawnUnit,
   type WorldState,
@@ -728,6 +729,16 @@ function generateVerticalStackWorld(options: EmbarkOptions): WorldState {
     }
   }
 
+  world.embarkCenter = { x: centerX, y: centerY, z: baseSurfaceZ };
+  pushWorldAnnouncement(world, {
+    severity: "INFO",
+    category: "EMBARK",
+    text: `Expedition arrived at (${centerX},${centerY},${baseSurfaceZ})`,
+    x: centerX,
+    y: centerY,
+    z: baseSurfaceZ,
+  });
+
   return world;
 }
 
@@ -1111,6 +1122,16 @@ export function generateEmbarkWorld(options: EmbarkOptions): WorldState {
       }
     }
   }
+
+  world.embarkCenter = { x: centerX, y: centerY, z: baseSurfaceZ };
+  pushWorldAnnouncement(world, {
+    severity: "INFO",
+    category: "EMBARK",
+    text: `Expedition arrived at (${centerX},${centerY},${baseSurfaceZ})`,
+    x: centerX,
+    y: centerY,
+    z: baseSurfaceZ,
+  });
 
   return world;
 }

@@ -70,6 +70,8 @@ import {
   SIM_SCHEMA_VERSION,
   UNIT_COLUMN_SPECS,
   type WeatherKind,
+  type WorldAnnouncementEntry,
+  type WorldAnnouncementSeverity,
   type WorldState,
 } from "./sim";
 import { getI32, getU8, getU32 } from "./soa/access";
@@ -185,6 +187,7 @@ const SectionTag = {
   TRADE: 30,
   RELIGION_AND_JUSTICE: 31,
   MINECARTS: 32,
+  EMBARK_AND_ANNOUNCEMENTS: 33,
 } as const;
 
 function weatherToCode(weather: WeatherKind): number {
@@ -1863,6 +1866,40 @@ export function serializeWorld(world: WorldState): Uint8Array {
     }
   });
 
+  writeTlvSection(w, SectionTag.EMBARK_AND_ANNOUNCEMENTS, (s) => {
+    const body = createWriter();
+    writeU32(body, world.embarkCenter.x);
+    writeU32(body, world.embarkCenter.y);
+    writeU32(body, world.embarkCenter.z);
+    writeU32(body, world.nextAnnouncementId);
+    writeU32(body, world.announcements.length);
+    for (const ann of world.announcements) {
+      writeU32(body, ann.id);
+      writeU32(body, ann.tick);
+      writeU8(body, ann.severity === "ALERT" ? 2 : ann.severity === "WARN" ? 1 : 0);
+      writeString(body, ann.category);
+      writeString(body, ann.text);
+      const flags =
+        (ann.x !== undefined ? 1 : 0) |
+        (ann.y !== undefined ? 2 : 0) |
+        (ann.z !== undefined ? 4 : 0) |
+        (ann.entityId !== undefined ? 8 : 0);
+      writeU8(body, flags);
+      if (ann.x !== undefined) writeI32(body, ann.x);
+      if (ann.y !== undefined) writeI32(body, ann.y);
+      if (ann.z !== undefined) writeI32(body, ann.z);
+      if (ann.entityId !== undefined) writeI32(body, ann.entityId);
+    }
+    const bodyBytes = finishWriter(body);
+    let checksum = 0x811c9dc5 >>> 0;
+    for (let i = 0; i < bodyBytes.byteLength; i++) {
+      checksum ^= bodyBytes[i] ?? 0;
+      checksum = Math.imul(checksum, 0x01000193) >>> 0;
+    }
+    writeBytes(s, bodyBytes);
+    writeU32(s, checksum);
+  });
+
   return finishWriter(w);
 }
 
@@ -3141,9 +3178,75 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     }
   }
 
+  let embarkCenter: { readonly x: number; readonly y: number; readonly z: number } = {
+    x: Math.floor(grid.width / 2),
+    y: Math.floor(grid.height / 2),
+    z: 0,
+  };
+  let nextAnnouncementId = 1;
+  const announcements: WorldAnnouncementEntry[] = [];
+  const embarkAnnBytes = sections.get(SectionTag.EMBARK_AND_ANNOUNCEMENTS);
+  if (embarkAnnBytes !== undefined) {
+    if (embarkAnnBytes.byteLength < 4) {
+      throw new Error("Corrupted EMBARK_AND_ANNOUNCEMENTS section (truncated)");
+    }
+    const bodyLen = embarkAnnBytes.byteLength - 4;
+    let computedChecksum = 0x811c9dc5 >>> 0;
+    for (let i = 0; i < bodyLen; i++) {
+      computedChecksum ^= embarkAnnBytes[i] ?? 0;
+      computedChecksum = Math.imul(computedChecksum, 0x01000193) >>> 0;
+    }
+    const er = createReader(embarkAnnBytes);
+    const ex = readU32(er);
+    const ey = readU32(er);
+    const ez = readU32(er);
+    embarkCenter = { x: ex, y: ey, z: ez };
+    nextAnnouncementId = readU32(er);
+    const annCount = readU32(er);
+    for (let i = 0; i < annCount; i++) {
+      const id = readU32(er);
+      const annTick = readU32(er);
+      const sevCode = readU8(er);
+      const severity: WorldAnnouncementSeverity =
+        sevCode === 2 ? "ALERT" : sevCode === 1 ? "WARN" : "INFO";
+      const category = readString(er);
+      const text = readString(er);
+      const flags = readU8(er);
+      const x = (flags & 1) !== 0 ? readI32(er) : undefined;
+      const y = (flags & 2) !== 0 ? readI32(er) : undefined;
+      const z = (flags & 4) !== 0 ? readI32(er) : undefined;
+      const entityId = (flags & 8) !== 0 ? readI32(er) : undefined;
+      announcements.push({
+        id,
+        tick: annTick,
+        severity,
+        category,
+        text,
+        ...(x !== undefined ? { x } : {}),
+        ...(y !== undefined ? { y } : {}),
+        ...(z !== undefined ? { z } : {}),
+        ...(entityId !== undefined ? { entityId } : {}),
+      });
+    }
+    const storedChecksum = readU32(er);
+    if (storedChecksum !== computedChecksum) {
+      throw new Error(
+        `Corrupted EMBARK_AND_ANNOUNCEMENTS section checksum (expected ${storedChecksum}, got ${computedChecksum})`,
+      );
+    }
+    if (er.offset !== er.bytes.byteLength) {
+      throw new Error(
+        `Unexpected trailing bytes in EMBARK_AND_ANNOUNCEMENTS section (${er.bytes.byteLength - er.offset})`,
+      );
+    }
+  }
+
   const world: WorldState = {
     schemaVersion,
     tick,
+    embarkCenter,
+    announcements,
+    nextAnnouncementId,
     raws,
     prng: clonePrngFromWords(prngWords),
     grid,

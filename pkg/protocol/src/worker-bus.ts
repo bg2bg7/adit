@@ -720,10 +720,23 @@ export function publishSnapshot(
   }
 
   const workOrders = view.listWorkOrders();
+  const rawStocks = view.getItemStockCounts();
+  const stocks: Record<string, number> = {
+    ...rawStocks,
+    DRINK: rawStocks["DRINK"] ?? 0,
+    FOOD:
+      (rawStocks["PLANT"] ?? 0) +
+      (rawStocks["MEAL"] ?? 0) +
+      (rawStocks["EGG"] ?? 0) +
+      (rawStocks["ROAST"] ?? 0) +
+      (rawStocks["MILK_BUCKET"] ?? 0),
+    WOOD: rawStocks["LOG"] ?? 0,
+    STONE: (rawStocks["BOULDER"] ?? 0) + (rawStocks["BLOCK"] ?? 0),
+  };
   const meta: SnapshotMetadata = {
     tick: view.tick,
     calendar: view.getCalendarDate(),
-    announcements: options.announcements ?? [],
+    announcements: options.announcements ?? view.listAnnouncements(),
     ...(cursorStack !== undefined ? { cursorStack } : {}),
     ...(cursorDiagnostic !== undefined ? { cursorDiagnostic } : {}),
     weather: view.getWeather(),
@@ -741,7 +754,7 @@ export function publishSnapshot(
     worldHeight: view.height,
     worldDepth: view.depth,
     paused: options.paused,
-    stocks: view.getItemStockCounts(),
+    stocks,
     unitCount: units.length,
     idleUnitCount: units.filter((u) => u.status === 1).length,
     designatedCount: view.getDesignatedCount(),

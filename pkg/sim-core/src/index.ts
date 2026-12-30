@@ -269,7 +269,9 @@ export {
   JobStatus,
   JobStep,
   type JobStore,
+  MAX_WORLD_ANNOUNCEMENTS,
   mergeOrPlaceItemOnTile,
+  pushWorldAnnouncement,
   type ReadonlyWorldState,
   SIM_SCHEMA_VERSION,
   type SimCommand,
@@ -292,6 +294,8 @@ export {
   WINCH_HOIST_RAISE_TICKS,
   WORK_ORDER_EVAL_INTERVAL,
   WORSHIP_THRESHOLD,
+  type WorldAnnouncementEntry,
+  type WorldAnnouncementSeverity,
   type WorldState,
 } from "./sim";
 export { getI32, getU8, getU16, getU32 } from "./soa/access";

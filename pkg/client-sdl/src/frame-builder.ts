@@ -621,12 +621,19 @@ export function buildFrameGeometry(
   }
 
   // BUILD mode green/red footprint validity ghost.
-  if (ui.mode === "BUILD" && ui.selectedWorkshopCode !== null && ui.activeList === null) {
+  const ghostWorkshopCode =
+    ui.mode === "BUILD"
+      ? (ui.selectedWorkshopCode ??
+        (ui.activeList !== null
+          ? (getFilteredItems(ui.activeList)[ui.activeList.cursor]?.id ?? null)
+          : null))
+      : null;
+  if (ghostWorkshopCode !== null) {
     const ghost = computeBuildFootprintGhost(
       snapshot,
       ui.cursorX,
       ui.cursorY,
-      ui.selectedWorkshopCode,
+      ghostWorkshopCode,
       raws,
     );
     if (ghost !== null) {

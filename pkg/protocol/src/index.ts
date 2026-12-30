@@ -391,6 +391,7 @@ export interface ReadonlyWorldView {
   getTradeLedger(): TradeLedgerSnapshot;
   getPantheon(): PantheonSnapshot;
   listMinecartRoutes(): readonly MinecartRouteSnapshot[];
+  listAnnouncements(): readonly AnnouncementEntry[];
 }
 
 export interface MinecartRouteSnapshot {
@@ -3680,6 +3681,9 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
         );
       }
       return out;
+    },
+    listAnnouncements(): readonly AnnouncementEntry[] {
+      return world.announcements.map((a) => Object.freeze({ ...a }));
     },
   });
 }
