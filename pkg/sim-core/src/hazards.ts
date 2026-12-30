@@ -68,6 +68,7 @@ export const GasType = {
   CHOKEDAMP: 2,
   MAGMA_FUME: 3,
   SPORES: 4,
+  SPORE: 4,
 } as const;
 export type GasType = (typeof GasType)[keyof typeof GasType];
 

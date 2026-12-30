@@ -720,6 +720,17 @@ export function stepFluids(world: WorldState, events: SimEvent[], callbacks: Flu
             }
           }
 
+          // 2.5 Phase 10 (#26): Hydrostatic head pressure check on full vertical columns (head >= 3)
+          // before horizontal equalization transiently lowers depth during bottom-up z sweeps.
+          if (
+            depth === 7 &&
+            z + 2 < grid.depth &&
+            getTileLiquid(grid, x, y, z + 1) === 7 &&
+            getTileLiquid(grid, x, y, z + 2) === 7
+          ) {
+            evaluateHydrostaticPressureAt(world, x, y, z, kind, events);
+          }
+
           // 3. Magma viscosity: horizontal/pressure flow only on even ticks.
           if (kind === LiquidKind.MAGMA && !magmaSpreadTick) {
             let canSpreadLater = false;
@@ -779,16 +790,6 @@ export function stepFluids(world: WorldState, events: SimEvent[], callbacks: Flu
           if (kind === LiquidKind.WATER && tryUBendPressureTransfer(world, x, y, z, depth)) {
             depth -= 1;
             if (depth === 0) continue;
-          }
-
-          // 5.5 Phase 10 (#26): Hydrostatic head pressure check on full vertical columns (head >= 3).
-          if (
-            depth === 7 &&
-            z + 2 < grid.depth &&
-            getTileLiquid(grid, x, y, z + 1) === 7 &&
-            getTileLiquid(grid, x, y, z + 2) === 7
-          ) {
-            evaluateHydrostaticPressureAt(world, x, y, z, kind, events);
           }
 
           // 6. Depth-1 water evaporation (stays awake until evaporated; skipped beside active aquifers).
