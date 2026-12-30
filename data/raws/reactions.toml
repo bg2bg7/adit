@@ -622,3 +622,29 @@ outputItemCodes = ["AXE"]
 outputCounts = [1]
 outputMaterialCodes = ["INHERIT"]
 growTicks = 0
+
+[[reaction]]
+id = "MAKE_WHEELBARROW"
+name = "Construct Wheelbarrow"
+workshopCode = "CARPENTER"
+labor = "CARPENTRY"
+workTicks = 12
+inputItemCodes = ["LOG"]
+inputCounts = [1]
+outputItemCodes = ["WHEELBARROW"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_HANDCART"
+name = "Construct Handcart"
+workshopCode = "CARPENTER"
+labor = "CARPENTRY"
+workTicks = 16
+inputItemCodes = ["LOG", "MECHANISM"]
+inputCounts = [2, 1]
+outputItemCodes = ["HANDCART"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0

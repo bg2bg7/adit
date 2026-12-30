@@ -541,3 +541,51 @@ requiresSmoothedFloor = false
 blocksMovement = false
 isDoor = false
 labor = "CARPENTRY"
+
+[[workshop]]
+id = "CHUTE_INLET"
+name = "Chute Inlet"
+kind = "LOGISTICS"
+width = 1
+height = 1
+glyph = "v"
+buildTicks = 6
+buildItemCodes = ["BLOCK", "LOG", "BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "CHUTE_HOPPER"
+name = "Chute Hopper"
+kind = "LOGISTICS"
+width = 1
+height = 1
+glyph = "u"
+buildTicks = 6
+buildItemCodes = ["BLOCK", "LOG", "BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "WINCH_HOIST"
+name = "Winch Hoist"
+kind = "LOGISTICS"
+width = 1
+height = 1
+glyph = "H"
+buildTicks = 8
+buildItemCodes = ["MECHANISM", "LOG", "BLOCK"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "MECHANICS"

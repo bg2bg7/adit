@@ -16,6 +16,10 @@ import {
   type CivVipEntry,
   type CivWorldState,
   createEmptyBundle,
+  type EmbarkBiome,
+  type EmbarkSiteNeighbor,
+  type EmbarkSitePreview,
+  type EmbarkWaterFeature,
   type EquipmentVector,
   getSeasonForDay,
   type NodeReportedStatus,
@@ -1436,4 +1440,174 @@ export function auditCivInvariants(civ: ReadonlyCivWorldState): void {
       );
     }
   }
+}
+
+function hashSiteCoords(nodeId: number, x: number, y: number, kind: number): number {
+  let h =
+    (Math.imul(nodeId + 1, 374761393) +
+      Math.imul(x + 17, 668265263) +
+      Math.imul(y + 31, 1274126177) +
+      Math.imul(kind + 7, 2246822519)) |
+    0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) | 0;
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+function civFactionLabel(factionId: number): string {
+  switch (factionId) {
+    case CivFactionId.DWARF:
+      return "DWARF";
+    case CivFactionId.HUMAN:
+      return "HUMAN";
+    case CivFactionId.ELF:
+      return "ELF";
+    case CivFactionId.GOBLIN:
+      return "GOBLIN";
+    default:
+      return "NEUTRAL";
+  }
+}
+
+function deriveEmbarkBiome(kind: CivNodeKind, h: number): EmbarkBiome {
+  switch (kind) {
+    case CivNodeKind.FORTRESS:
+    case CivNodeKind.MOUNTAINHOME:
+    case CivNodeKind.RETIRED_FORTRESS:
+      return "ALPINE_MOUNTAIN";
+    case CivNodeKind.MOUNTAIN_PASS:
+    case CivNodeKind.VASSAL_WATCHTOWER:
+      return "HIGHLAND_PASS";
+    case CivNodeKind.ELVEN_GROVE:
+    case CivNodeKind.VASSAL_LOGGING:
+      return "TEMPERATE_FOREST";
+    case CivNodeKind.RIVER_PORT:
+    case CivNodeKind.VASSAL_SALTWORKS:
+      return "RIVER_VALLEY";
+    case CivNodeKind.GOBLIN_PIT:
+      return "BADLANDS";
+    case CivNodeKind.RUIN:
+      return "RUINED_FRONTIER";
+    case CivNodeKind.HUMAN_TOWN:
+    case CivNodeKind.VASSAL_GRANGE:
+      return (h & 1) === 0 ? "ROLLING_HILLS" : "RIVER_VALLEY";
+    default:
+      return "ROLLING_HILLS";
+  }
+}
+
+function deriveEmbarkElevation(biome: EmbarkBiome, h: number): number {
+  const offset = (h >>> 4) % 45;
+  switch (biome) {
+    case "ALPINE_MOUNTAIN":
+      return 160 + offset;
+    case "HIGHLAND_PASS":
+      return 125 + offset;
+    case "BADLANDS":
+      return 85 + offset;
+    case "RUINED_FRONTIER":
+      return 70 + offset;
+    case "ROLLING_HILLS":
+      return 60 + offset;
+    case "TEMPERATE_FOREST":
+      return 45 + offset;
+    case "RIVER_VALLEY":
+      return 20 + (offset % 25);
+    default:
+      return assertNever(biome);
+  }
+}
+
+function deriveEmbarkWaterFeature(
+  kind: CivNodeKind,
+  biome: EmbarkBiome,
+  h: number,
+): EmbarkWaterFeature {
+  if (kind === CivNodeKind.RIVER_PORT || biome === "RIVER_VALLEY") {
+    return "RIVER";
+  }
+  const roll = (h >>> 12) % 4;
+  if (biome === "TEMPERATE_FOREST" || biome === "ROLLING_HILLS") {
+    return roll === 0 ? "RIVER" : roll <= 2 ? "BROOK" : "NONE";
+  }
+  if (biome === "ALPINE_MOUNTAIN" || biome === "HIGHLAND_PASS") {
+    return roll <= 1 ? "BROOK" : "NONE";
+  }
+  return roll === 0 ? "BROOK" : "NONE";
+}
+
+function deriveAquiferPresence(biome: EmbarkBiome, h: number): boolean {
+  const roll = (h >>> 16) % 5;
+  if (biome === "RIVER_VALLEY") return roll < 3;
+  if (biome === "TEMPERATE_FOREST" || biome === "ROLLING_HILLS") return roll < 2;
+  return roll === 0;
+}
+
+export function previewEmbarkSite(civ: ReadonlyCivWorldState, nodeId: NodeId): EmbarkSitePreview {
+  const n = civ.nodes;
+  if (nodeId <= 0 || nodeId >= n.nextId || n.alive[nodeId] !== 1) {
+    throw new RangeError(`Invalid or inactive civ nodeId for embark preview: ${nodeId}`);
+  }
+  const kind = (n.kind[nodeId] ?? CivNodeKind.RUIN) as CivNodeKind;
+  const mapX = n.mapX[nodeId] ?? 0;
+  const mapY = n.mapY[nodeId] ?? 0;
+  const factionId = n.factionId[nodeId] ?? CivFactionId.NEUTRAL;
+  const name = n.names[nodeId] ?? `Site #${nodeId}`;
+
+  const h = hashSiteCoords(nodeId, mapX, mapY, kind);
+  const biome = deriveEmbarkBiome(kind, h);
+  const elevation = deriveEmbarkElevation(biome, h);
+  const waterFeature = deriveEmbarkWaterFeature(kind, biome, h);
+  const aquiferPresence = deriveAquiferPresence(biome, h);
+  const suggestedSeed = h === 0 ? 1 : h;
+
+  const neighborMap = new Map<NodeId, EmbarkSiteNeighbor>();
+  for (const e of civ.edges) {
+    let otherId: NodeId | null = null;
+    if (e.fromNodeId === nodeId) {
+      otherId = e.toNodeId;
+    } else if (e.toNodeId === nodeId) {
+      otherId = e.fromNodeId;
+    }
+    if (otherId === null || n.alive[otherId] !== 1) continue;
+    const travelDays = getEffectiveEdgeTravelDays(e);
+    const existing = neighborMap.get(otherId);
+    if (existing !== undefined && existing.travelDays <= travelDays) continue;
+    const oFaction = n.factionId[otherId] ?? CivFactionId.NEUTRAL;
+    const oKind = (n.kind[otherId] ?? CivNodeKind.RUIN) as CivNodeKind;
+    neighborMap.set(otherId, {
+      nodeId: otherId,
+      name: n.names[otherId] ?? `Site #${otherId}`,
+      factionId: oFaction,
+      factionName: civFactionLabel(oFaction),
+      kind: oKind,
+      travelDays,
+    });
+  }
+
+  const neighbors = Array.from(neighborMap.values()).sort((a, b) => a.nodeId - b.nodeId);
+
+  return {
+    nodeId,
+    name,
+    mapX,
+    mapY,
+    kind,
+    factionId,
+    factionName: civFactionLabel(factionId),
+    biome,
+    elevation,
+    waterFeature,
+    aquiferPresence,
+    neighbors,
+    suggestedSeed,
+  };
+}
+
+export function listEmbarkSitePreviews(civ: ReadonlyCivWorldState): readonly EmbarkSitePreview[] {
+  const out: EmbarkSitePreview[] = [];
+  for (let id = 1; id < civ.nodes.nextId; id++) {
+    if (civ.nodes.alive[id] !== 1) continue;
+    out.push(previewEmbarkSite(civ, asNodeId(id)));
+  }
+  return out;
 }

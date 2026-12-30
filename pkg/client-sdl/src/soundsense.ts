@@ -1,4 +1,6 @@
+import path from "node:path";
 import type { TickEvent } from "@adit/protocol";
+import { createSdl3AudioPlayer, type Sdl3AudioSymbols } from "./ffi";
 
 export interface SoundSenseSoundFile {
   readonly fileName: string;
@@ -140,6 +142,8 @@ export function formatTickEventForSoundSense(event: TickEvent): string | null {
       return `${event.trapKind} trap triggered on unit #${event.victimUnitId}.`;
     case "EconomyActivated":
       return `Fortress coin economy activated for ${event.citizenCount} citizens.`;
+    case "CavernBreached":
+      return `Cavern breached! ${event.exposedTiles} tiles exposed (${event.hostilesSpotted} hostiles spotted).`;
     default:
       return null;
   }
@@ -166,10 +170,14 @@ function selectWeightedFile(
  * selection and per-channel tick throttling (zero Math.random / Date usage).
  */
 export function createSoundSenseBridge(pack: SoundSensePack, sink?: SoundSink): SoundSenseBridge {
-  const compiled = pack.rules.map((rule) => ({
-    rule,
-    regex: new RegExp(rule.logPattern, "i"),
-  }));
+  const compiled: { rule: SoundSenseRule; regex: RegExp }[] = [];
+  for (const rule of pack.rules) {
+    try {
+      compiled.push({ rule, regex: new RegExp(rule.logPattern, "i") });
+    } catch {
+      // Skip malformed regex rules safely instead of crashing audio initialization.
+    }
+  }
   const lastTickByChannel = new Map<string, number>();
   const emitted: SoundPlaybackRequest[] = [];
   let pickCounter = 0;
@@ -211,5 +219,83 @@ export function createSoundSenseBridge(pack: SoundSensePack, sink?: SoundSink): 
       if (line === null) return [];
       return processLogLine(line, tick);
     },
+  };
+}
+
+export interface AudioOutputBackend {
+  readonly name: "sdl3" | "headless";
+  readonly available: boolean;
+  playFile(filePath: string, volumePct: number, loop: boolean): boolean;
+  destroy(): void;
+}
+
+export interface HeadlessAudioBackend extends AudioOutputBackend {
+  readonly name: "headless";
+  readonly played: {
+    readonly filePath: string;
+    readonly volumePct: number;
+    readonly loop: boolean;
+  }[];
+}
+
+export function createHeadlessAudioBackend(): HeadlessAudioBackend {
+  const played: {
+    readonly filePath: string;
+    readonly volumePct: number;
+    readonly loop: boolean;
+  }[] = [];
+  return {
+    name: "headless",
+    available: true,
+    played,
+    playFile(filePath: string, volumePct: number, loop: boolean): boolean {
+      played.push({ filePath, volumePct, loop });
+      return true;
+    },
+    destroy(): void {
+      // No-op in headless mode.
+    },
+  };
+}
+
+export function createSdl3AudioBackend(options?: {
+  readonly baseDir?: string;
+  readonly symbols?: Sdl3AudioSymbols | null;
+}): AudioOutputBackend {
+  const player = createSdl3AudioPlayer(options?.symbols);
+  const baseDir = options?.baseDir;
+  return {
+    name: "sdl3",
+    get available(): boolean {
+      return player.available;
+    },
+    playFile(filePath: string, _volumePct: number, _loop: boolean): boolean {
+      if (!player.available || filePath.length === 0) return false;
+      try {
+        const resolved =
+          baseDir !== undefined && !path.isAbsolute(filePath)
+            ? path.resolve(baseDir, filePath)
+            : filePath;
+        return player.playWav(resolved);
+      } catch {
+        return false;
+      }
+    },
+    destroy(): void {
+      player.destroy();
+    },
+  };
+}
+
+export function createSoundSenseAudioSink(
+  backend: AudioOutputBackend,
+  baseDir?: string,
+): SoundSink {
+  return (req: SoundPlaybackRequest): void => {
+    const targetPath =
+      baseDir !== undefined && !path.isAbsolute(req.fileName)
+        ? path.resolve(baseDir, req.fileName)
+        : req.fileName;
+    backend.playFile(targetPath, req.volume, req.loop);
   };
 }

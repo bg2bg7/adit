@@ -14,7 +14,67 @@ import {
 } from "@adit/sim-core";
 
 export const MAX_ANNOUNCEMENTS = 128;
+export const JOB_CANCEL_DEDUP_WINDOW_TICKS = 100;
 const NEED_WARN_COOLDOWN_TICKS = 200;
+
+export const SPEED_MULTIPLIERS = [0.25, 0.5, 1, 2, 4] as const;
+export type SpeedMultiplier = (typeof SPEED_MULTIPLIERS)[number];
+export const DEFAULT_COMBAT_SLOWDOWN_TICKS = 80;
+
+export interface TimePolicyConfig {
+  readonly autoPauseOnHostileBreach: boolean;
+  readonly combatSlowdownEnabled: boolean;
+  readonly combatSlowdownDurationTicks: number;
+}
+
+export interface TimePolicyState {
+  userSpeed: SpeedMultiplier;
+  combatSlowdownRemainingTicks: number;
+  autoPausedReason: string | null;
+}
+
+export function createTimePolicyState(userSpeed: SpeedMultiplier = 1): TimePolicyState {
+  return {
+    userSpeed,
+    combatSlowdownRemainingTicks: 0,
+    autoPausedReason: null,
+  };
+}
+
+export function evaluateTimePolicyForEvents(
+  state: TimePolicyState,
+  events: readonly SimEvent[],
+  config: TimePolicyConfig,
+): {
+  readonly shouldPause: boolean;
+  readonly effectiveSpeed: SpeedMultiplier;
+  readonly pauseReason: string | null;
+} {
+  let shouldPause = false;
+  let sawCombat = false;
+  for (const ev of events) {
+    if (ev.kind === "CavernBreached" && ev.hostilesSpotted > 0 && config.autoPauseOnHostileBreach) {
+      shouldPause = true;
+      state.autoPausedReason = "Hostile cavern breach!";
+    } else if (ev.kind === "CombatStrike" && config.combatSlowdownEnabled) {
+      sawCombat = true;
+    }
+  }
+  if (sawCombat) {
+    state.combatSlowdownRemainingTicks = config.combatSlowdownDurationTicks;
+  } else if (state.combatSlowdownRemainingTicks > 0) {
+    state.combatSlowdownRemainingTicks -= 1;
+  }
+  const effectiveSpeed: SpeedMultiplier =
+    state.combatSlowdownRemainingTicks > 0
+      ? (Math.min(state.userSpeed, 0.25) as SpeedMultiplier)
+      : state.userSpeed;
+  return {
+    shouldPause,
+    effectiveSpeed,
+    pauseReason: shouldPause ? state.autoPausedReason : null,
+  };
+}
 
 export interface CenteredCameraResult {
   readonly camX: number;
@@ -70,10 +130,18 @@ export function computeCenteredCameraForWorld(
   return { camX, camY, camZ, focusX, focusY, focusZ };
 }
 
+export interface JobCancelDedupEntry {
+  readonly entryId: number;
+  readonly baseText: string;
+  count: number;
+  lastTick: number;
+}
+
 export interface AnnouncementRingState {
   nextId: number;
   readonly entries: AnnouncementEntry[];
   readonly lastNeedWarnTick: Map<string, number>;
+  readonly jobCancelDedup: Map<string, JobCancelDedupEntry>;
 }
 
 export function createAnnouncementRing(): AnnouncementRingState {
@@ -81,6 +149,7 @@ export function createAnnouncementRing(): AnnouncementRingState {
     nextId: 1,
     entries: [],
     lastNeedWarnTick: new Map(),
+    jobCancelDedup: new Map(),
   };
 }
 
@@ -88,6 +157,7 @@ export function resetAnnouncementRing(state: AnnouncementRingState): void {
   state.nextId = 1;
   state.entries.length = 0;
   state.lastNeedWarnTick.clear();
+  state.jobCancelDedup.clear();
 }
 
 export function pushAnnouncement(
@@ -144,6 +214,21 @@ function buildingCoords(
     y: bc.originY[buildingId] ?? 0,
     z: bc.originZ[buildingId] ?? 0,
   };
+}
+
+function citizenCentroidCoords(
+  world: WorldState,
+):
+  | { readonly x: number; readonly y: number; readonly z: number; readonly entityId?: number }
+  | undefined {
+  const uc = world.units.columns;
+  for (let rawId = 1; rawId < world.units.nextId; rawId++) {
+    if ((uc.alive[rawId] ?? 0) !== 1) continue;
+    if ((uc.faction[rawId] ?? 0) !== UnitFaction.CITIZEN) continue;
+    const pos = tileCoords(world, (uc.tileIndex[rawId] ?? 0) as TileIndex);
+    return { ...pos, entityId: rawId };
+  }
+  return undefined;
 }
 
 /**
@@ -227,8 +312,8 @@ export function appendSimEventAnnouncements(
         const pos = tileCoords(world, ev.tile);
         pushAnnouncement(state, {
           tick: ev.tick,
-          severity: "ALERT",
-          category: "CAVERN",
+          severity: ev.hostilesSpotted > 0 ? "ALERT" : "WARN",
+          category: ev.hostilesSpotted > 0 ? "BREACH" : "CAVERN",
           text: `Cavern breached! ${ev.exposedTiles} tiles exposed (${ev.hostilesSpotted} hostiles)`,
           ...pos,
         });
@@ -249,13 +334,40 @@ export function appendSimEventAnnouncements(
       case "JobCancelled": {
         const name = getUnitName(world, ev.unitId);
         const pos = tileCoords(world, ev.targetTile);
-        pushAnnouncement(state, {
+        const dedupKey = `${ev.reason}:${ev.targetTile}`;
+        const prev = state.jobCancelDedup.get(dedupKey);
+        if (prev !== undefined && ev.tick - prev.lastTick <= JOB_CANCEL_DEDUP_WINDOW_TICKS) {
+          const idx = state.entries.findIndex((e) => e.id === prev.entryId);
+          if (idx >= 0) {
+            const existing = state.entries[idx];
+            if (existing !== undefined) {
+              prev.count += 1;
+              prev.lastTick = ev.tick;
+              state.entries[idx] = {
+                ...existing,
+                tick: ev.tick,
+                text: `${prev.baseText} (x${prev.count})`,
+                ...pos,
+                entityId: ev.unitId,
+              };
+              break;
+            }
+          }
+        }
+        const baseText = `${name} cancelled job: ${ev.reason}`;
+        const created = pushAnnouncement(state, {
           tick: ev.tick,
           severity: "WARN",
           category: "JOB",
-          text: `${name} cancelled job: ${ev.reason}`,
+          text: baseText,
           ...pos,
           entityId: ev.unitId,
+        });
+        state.jobCancelDedup.set(dedupKey, {
+          entryId: created.id,
+          baseText,
+          count: 1,
+          lastTick: ev.tick,
         });
         break;
       }
@@ -286,11 +398,17 @@ export function appendSimEventAnnouncements(
         break;
       }
       case "SiegePhaseChanged": {
+        const siege = world.tactical.sieges.get(ev.siegeId);
+        const leadUnit = siege?.memberIds[0];
+        const pos =
+          leadUnit !== undefined ? unitCoords(world, leadUnit) : citizenCentroidCoords(world);
         pushAnnouncement(state, {
           tick: ev.tick,
           severity: "WARN",
           category: "SIEGE",
           text: `Siege #${ev.siegeId} phase: ${ev.phase} (morale ${ev.morale})`,
+          ...(pos !== undefined ? { x: pos.x, y: pos.y, z: pos.z } : {}),
+          ...(leadUnit !== undefined ? { entityId: leadUnit } : {}),
         });
         break;
       }
@@ -321,29 +439,35 @@ export function appendSimEventAnnouncements(
         break;
       }
       case "MigrantsArrived": {
+        const pos = citizenCentroidCoords(world);
         pushAnnouncement(state, {
           tick: ev.tick,
           severity: "INFO",
           category: "MIGRANTS",
           text: `${ev.count} migrants arrived from node #${ev.originNodeId}`,
+          ...(pos !== undefined ? pos : {}),
         });
         break;
       }
       case "VisitorArrived": {
+        const pos = citizenCentroidCoords(world);
         pushAnnouncement(state, {
           tick: ev.tick,
           severity: "INFO",
           category: "VISITOR",
           text: `Visitor ${ev.visitorName} arrived`,
+          ...(pos !== undefined ? pos : {}),
         });
         break;
       }
       case "FortCaravanSettled": {
+        const pos = citizenCentroidCoords(world);
         pushAnnouncement(state, {
           tick: ev.tick,
           severity: "INFO",
           category: "TRADE",
           text: `Caravan settled (exp ${ev.exportedValue}, imp ${ev.importedValue})`,
+          ...(pos !== undefined ? pos : {}),
         });
         break;
       }
@@ -421,6 +545,61 @@ export function appendSimEventAnnouncements(
           severity: "INFO",
           category: "EXPEDITION",
           text: `Expedition #${ev.expeditionId} returned with loot`,
+        });
+        break;
+      }
+      case "SeasonalFestival": {
+        const pos = citizenCentroidCoords(world);
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "INFO",
+          category: "FESTIVAL",
+          text: `${ev.season} Festival begins (${ev.participants} citizens celebrating)!`,
+          ...(pos !== undefined ? pos : {}),
+        });
+        break;
+      }
+      case "SpringSnowmelt": {
+        const pos = citizenCentroidCoords(world);
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "INFO",
+          category: "CALENDAR",
+          text: `Spring snowmelt surges (${ev.boostedTiles} water tiles swelled)`,
+          ...(pos !== undefined ? pos : {}),
+        });
+        break;
+      }
+      case "AutumnTradeSettlement": {
+        const pos = citizenCentroidCoords(world);
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "INFO",
+          category: "TRADE",
+          text: `Autumn trade settled: ${ev.exportedItems} exported (+${ev.treasuryDelta}c, treasury ${ev.treasury}c)`,
+          ...(pos !== undefined ? pos : {}),
+        });
+        break;
+      }
+      case "QuarterlyAudit": {
+        const pos = citizenCentroidCoords(world);
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "INFO",
+          category: "ECONOMY",
+          text: `${ev.season} Audit: Treasury ${ev.treasury}c, Vault ${ev.vaultCoins}c, Rooms ${ev.occupiedBedrooms}/${ev.occupiedBedrooms + ev.vacantBedrooms}`,
+          ...(pos !== undefined ? pos : {}),
+        });
+        break;
+      }
+      case "WeatherChanged": {
+        const pos = citizenCentroidCoords(world);
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "INFO",
+          category: "WEATHER",
+          text: `Weather shifted to ${ev.weather} (${ev.season})`,
+          ...(pos !== undefined ? pos : {}),
         });
         break;
       }

@@ -349,8 +349,8 @@ describe("Phase 7 Slice 7.0: tileMeta, subterranean raws, computeRawsHash, and V
     expect(cLookHidden.tileMeta).toBe(0x00);
   });
 
-  test("SIM_SCHEMA_VERSION is 7, V6/V7 TLV sections 23/24/25/26 round-trip with hash parity, and V5 saves are rejected", () => {
-    expect(SIM_SCHEMA_VERSION).toBe(7);
+  test("SIM_SCHEMA_VERSION is 9, V6/V7/V8/V9 TLV sections 23/24/25/26/27/28 round-trip with hash parity, and old saves are rejected", () => {
+    expect(SIM_SCHEMA_VERSION).toBe(9);
 
     const raws = createStarterRawRegistry();
     const world = createWorld({ width: 8, height: 8, depth: 4, seed: 999, raws });
@@ -400,9 +400,11 @@ describe("Phase 7 Slice 7.0: tileMeta, subterranean raws, computeRawsHash, and V
     expect(tags).toContain(23);
     expect(tags).toContain(24);
     expect(tags).toContain(25);
+    expect(tags).toContain(27);
+    expect(tags).toContain(28);
 
     const reloaded = deserializeWorld(bytes, raws);
-    expect(reloaded.schemaVersion).toBe(7);
+    expect(reloaded.schemaVersion).toBe(9);
     expect(hashWorld(reloaded)).toBe(hashBefore);
 
     expect(getTileMetaAt(reloaded.grid, t1)).toBe(getTileMetaAt(world.grid, t1));
@@ -420,10 +422,13 @@ describe("Phase 7 Slice 7.0: tileMeta, subterranean raws, computeRawsHash, and V
     reloaded.constructions.set(t3, { kind: "FLOOR", prioritySeal: false });
     expect(hashWorld(reloaded)).not.toBe(hashBefore);
 
-    // Reject schemaVersion 5 save header.
+    // Reject schemaVersion 5 and 7 save headers.
     const v5Bytes = new Uint8Array(bytes);
     new DataView(v5Bytes.buffer, v5Bytes.byteOffset, v5Bytes.byteLength).setUint32(4, 5, true);
     expect(() => deserializeWorld(v5Bytes, raws)).toThrow(/schemaVersion 5/i);
+    const v7Bytes = new Uint8Array(bytes);
+    new DataView(v7Bytes.buffer, v7Bytes.byteOffset, v7Bytes.byteLength).setUint32(4, 7, true);
+    expect(() => deserializeWorld(v7Bytes, raws)).toThrow(/schemaVersion 7/i);
   });
 
   test("TLV 23/24/25 decoders enforce section-local bounds and reject trailing bytes", () => {

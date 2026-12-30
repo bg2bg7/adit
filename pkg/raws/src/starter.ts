@@ -650,6 +650,22 @@ name = "Axe"
 stackable = false
 maxStack = 1
 tags = ["TOOL", "WOODCUTTING_TOOL", "EQUIPPABLE"]
+
+[[item]]
+id = "WHEELBARROW"
+name = "Wheelbarrow"
+stackable = false
+maxStack = 1
+tags = ["TOOL", "CART"]
+cartCapacity = 15
+
+[[item]]
+id = "HANDCART"
+name = "Handcart"
+stackable = false
+maxStack = 1
+tags = ["TOOL", "CART"]
+cartCapacity = 25
 `,
   creatures: `[[creature]]
 id = "DWARF"
@@ -714,6 +730,30 @@ glyph = "D"
 moveTicks = 2
 defaultLabors = ["COMBAT"]
 tags = ["HOSTILE", "HELL", "DEMON", "MAGMA_IMMUNE"]
+
+[[creature]]
+id = "DEER"
+name = "Deer"
+glyph = "d"
+moveTicks = 4
+defaultLabors = []
+tags = ["WILDLIFE", "GRAZER"]
+
+[[creature]]
+id = "RABBIT"
+name = "Rabbit"
+glyph = "r"
+moveTicks = 3
+defaultLabors = []
+tags = ["WILDLIFE", "GRAZER"]
+
+[[creature]]
+id = "FOX"
+name = "Fox"
+glyph = "f"
+moveTicks = 3
+defaultLabors = []
+tags = ["WILDLIFE"]
 `,
   workshops: `[[workshop]]
 id = "CARPENTER"
@@ -1258,6 +1298,54 @@ requiresSmoothedFloor = false
 blocksMovement = false
 isDoor = false
 labor = "CARPENTRY"
+
+[[workshop]]
+id = "CHUTE_INLET"
+name = "Chute Inlet"
+kind = "LOGISTICS"
+width = 1
+height = 1
+glyph = "v"
+buildTicks = 6
+buildItemCodes = ["BLOCK", "LOG", "BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "CHUTE_HOPPER"
+name = "Chute Hopper"
+kind = "LOGISTICS"
+width = 1
+height = 1
+glyph = "u"
+buildTicks = 6
+buildItemCodes = ["BLOCK", "LOG", "BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "WINCH_HOIST"
+name = "Winch Hoist"
+kind = "LOGISTICS"
+width = 1
+height = 1
+glyph = "H"
+buildTicks = 8
+buildItemCodes = ["MECHANISM", "LOG", "BLOCK"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "MECHANICS"
 `,
   reactions: `[[reaction]]
 id = "MAKE_BED"
@@ -1880,6 +1968,32 @@ inputItemCodes = ["BAR", "FUEL"]
 inputCounts = [1, 1]
 inputMaterialFilters = ["METAL", "ANY"]
 outputItemCodes = ["AXE"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_WHEELBARROW"
+name = "Construct Wheelbarrow"
+workshopCode = "CARPENTER"
+labor = "CARPENTRY"
+workTicks = 12
+inputItemCodes = ["LOG"]
+inputCounts = [1]
+outputItemCodes = ["WHEELBARROW"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_HANDCART"
+name = "Construct Handcart"
+workshopCode = "CARPENTER"
+labor = "CARPENTRY"
+workTicks = 16
+inputItemCodes = ["LOG", "MECHANISM"]
+inputCounts = [2, 1]
+outputItemCodes = ["HANDCART"]
 outputCounts = [1]
 outputMaterialCodes = ["INHERIT"]
 growTicks = 0

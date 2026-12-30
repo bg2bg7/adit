@@ -50,11 +50,13 @@ import { createRegionIndex } from "./regions";
 import {
   applyTileGeometryAndUpdateRegions,
   type ConstructionPlan,
+  type ConstructionStagingTile,
   createWorld,
   ITEM_COLUMN_SPECS,
   JOB_COLUMN_SPECS,
   SIM_SCHEMA_VERSION,
   UNIT_COLUMN_SPECS,
+  type WeatherKind,
   type WorldState,
 } from "./sim";
 import { getI32, getU8, getU32 } from "./soa/access";
@@ -73,6 +75,12 @@ import {
   hashU32,
   isValidColumnLength,
 } from "./soa/schema";
+import {
+  createSocialStore,
+  MAX_SOCIAL_FAMILY,
+  MAX_SOCIAL_FRIENDS,
+  MAX_SOCIAL_RIVALS,
+} from "./social";
 import { BUILDING_COLUMN_SPECS, type WorkshopReactionTask } from "./stores/buildings";
 import {
   createSquadStore,
@@ -111,8 +119,10 @@ import {
 } from "./tables/relations";
 import {
   createReservationTable,
+  getAllPartialReservationEntriesSorted,
   getAllReservationEntriesSorted,
   type ResourceKind,
+  reserveItemPartial,
   reserveResource,
 } from "./tables/reservation";
 import {
@@ -155,11 +165,25 @@ const SectionTag = {
   AQUIFERS: 24,
   BREACH_OBJECTIVES: 25,
   SURFACE_PLANTS: 26,
+  BULK_LOGISTICS: 27,
+  SOCIAL_AND_ATMOSPHERE: 28,
 } as const;
+
+function weatherToCode(weather: WeatherKind): number {
+  if (weather === "RAIN") return 1;
+  if (weather === "SNOW") return 2;
+  return 0;
+}
+
+function codeToWeather(code: number): WeatherKind {
+  if (code === 1) return "RAIN";
+  if (code === 2) return "SNOW";
+  return "CLEAR";
+}
 
 export function hashWorld(world: WorldState): string {
   const h = createHasher64();
-  hashString(h, "ADIT_WORLD_V7");
+  hashString(h, "ADIT_WORLD_V9");
   hashU32(h, world.schemaVersion);
   hashU32(h, world.tick);
   hashU32(h, world.grid.width);
@@ -219,6 +243,13 @@ export function hashWorld(world: WorldState): string {
     hashU32(h, e.jobId);
     hashU32(h, e.kind);
     hashU32(h, e.id);
+  }
+  const partialResEntries = getAllPartialReservationEntriesSorted(world.reservations);
+  hashU32(h, partialResEntries.length);
+  for (const e of partialResEntries) {
+    hashU32(h, e.jobId);
+    hashU32(h, e.itemId);
+    hashU32(h, e.count);
   }
 
   // Unit paths
@@ -610,6 +641,42 @@ export function hashWorld(world: WorldState): string {
     hashU32(h, p.yieldCount);
   }
 
+  // Bulk logistics staging tiles (Phase 9 V8)
+  const stagingKeys = [...world.stagingTiles.keys()].sort((a, b) => a - b);
+  hashU32(h, stagingKeys.length);
+  for (const stTile of stagingKeys) {
+    const st = world.stagingTiles.get(stTile);
+    if (st === undefined) continue;
+    hashU32(h, st.tileIndex);
+    hashU32(h, st.desiredCount);
+    hashU32(h, st.itemTypeId);
+    hashU32(h, st.blueprintTiles.length);
+    for (const bpTile of st.blueprintTiles) {
+      hashU32(h, bpTile);
+    }
+  }
+
+  // Social graph & atmosphere (Phase 9 V9)
+  hashU32(h, weatherToCode(world.weather));
+  hashU32(h, world.festivalTicksRemaining);
+  const socialLimit = Math.min(world.units.nextId, world.social.capacity);
+  hashU32(h, socialLimit);
+  for (let rawId = 1; rawId < socialLimit; rawId++) {
+    const fBase = rawId * MAX_SOCIAL_FAMILY;
+    for (let i = 0; i < MAX_SOCIAL_FAMILY; i++) {
+      hashU32(h, getU32(world.social.family, fBase + i));
+    }
+    const frBase = rawId * MAX_SOCIAL_FRIENDS;
+    for (let i = 0; i < MAX_SOCIAL_FRIENDS; i++) {
+      hashU32(h, getU32(world.social.friends, frBase + i));
+      hashU32(h, getU8(world.social.friendStrength, frBase + i));
+    }
+    const rBase = rawId * MAX_SOCIAL_RIVALS;
+    for (let i = 0; i < MAX_SOCIAL_RIVALS; i++) {
+      hashU32(h, getU32(world.social.rivals, rBase + i));
+    }
+  }
+
   return finalizeHasher64Hex(h);
 }
 
@@ -857,6 +924,13 @@ export function serializeWorld(world: WorldState): Uint8Array {
       writeU32(s, e.jobId);
       writeU8(s, e.kind);
       writeU32(s, e.id);
+    }
+    const partialEntries = getAllPartialReservationEntriesSorted(world.reservations);
+    writeU32(s, partialEntries.length);
+    for (const e of partialEntries) {
+      writeU32(s, e.jobId);
+      writeU32(s, e.itemId);
+      writeU32(s, e.count);
     }
   });
 
@@ -1266,6 +1340,47 @@ export function serializeWorld(world: WorldState): Uint8Array {
     }
   });
 
+  writeTlvSection(w, SectionTag.BULK_LOGISTICS, (s) => {
+    const stagingKeys = [...world.stagingTiles.keys()].sort((a, b) => a - b);
+    writeU32(s, stagingKeys.length);
+    for (const stTile of stagingKeys) {
+      const st = world.stagingTiles.get(stTile);
+      if (st === undefined) continue;
+      writeU32(s, st.tileIndex);
+      writeU32(s, st.desiredCount);
+      writeU32(s, st.itemTypeId);
+      writeU32(s, st.blueprintTiles.length);
+      for (const bpTile of st.blueprintTiles) {
+        writeU32(s, bpTile);
+      }
+    }
+  });
+
+  writeTlvSection(w, SectionTag.SOCIAL_AND_ATMOSPHERE, (s) => {
+    writeU8(s, weatherToCode(world.weather));
+    writeU32(s, world.festivalTicksRemaining);
+    writeU32(s, world.social.capacity);
+    const unitCount = Math.min(world.units.nextId, world.social.capacity);
+    writeU32(s, unitCount);
+    for (let rawId = 0; rawId < unitCount; rawId++) {
+      const fBase = rawId * MAX_SOCIAL_FAMILY;
+      for (let i = 0; i < MAX_SOCIAL_FAMILY; i++) {
+        writeU32(s, getU32(world.social.family, fBase + i));
+      }
+      const frBase = rawId * MAX_SOCIAL_FRIENDS;
+      for (let i = 0; i < MAX_SOCIAL_FRIENDS; i++) {
+        writeU32(s, getU32(world.social.friends, frBase + i));
+      }
+      for (let i = 0; i < MAX_SOCIAL_FRIENDS; i++) {
+        writeU8(s, getU8(world.social.friendStrength, frBase + i));
+      }
+      const rBase = rawId * MAX_SOCIAL_RIVALS;
+      for (let i = 0; i < MAX_SOCIAL_RIVALS; i++) {
+        writeU32(s, getU32(world.social.rivals, rBase + i));
+      }
+    }
+  });
+
   return finishWriter(w);
 }
 
@@ -1481,6 +1596,24 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
       const kind = readU8(rr) as ResourceKind;
       const id = readU32(rr);
       reserveResource(reservations, jobId, kind, id);
+    }
+    const partialCount = readU32(rr);
+    for (let i = 0; i < partialCount; i++) {
+      const jobId = asJobId(readU32(rr));
+      const itemId = asItemId(readU32(rr));
+      const qty = readU32(rr);
+      if (itemId <= 0 || itemId >= itemsData.nextId) {
+        throw new Error(`Out-of-bounds partial reservation itemId ${itemId}`);
+      }
+      const stackCount = getU32(itemsData.columns.count, itemId);
+      if (!reserveItemPartial(reservations, jobId, itemId, qty, stackCount)) {
+        throw new Error(`Invalid partial reservation (job=${jobId}, item=${itemId}, qty=${qty})`);
+      }
+    }
+    if (rr.offset !== rr.bytes.byteLength) {
+      throw new Error(
+        `Unexpected trailing bytes in RESERVATIONS section (${rr.bytes.byteLength - rr.offset})`,
+      );
     }
   }
 
@@ -2120,6 +2253,78 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     }
   }
 
+  const stagingTiles = new Map<TileIndex, ConstructionStagingTile>();
+  const blSec = sections.get(SectionTag.BULK_LOGISTICS);
+  if (blSec !== undefined) {
+    const blr = createReader(blSec);
+    const stCount = readU32(blr);
+    for (let i = 0; i < stCount; i++) {
+      const tileIndex = asTileIndex(readU32(blr));
+      if (tileIndex >= grid.tileCount) {
+        throw new Error(`Out-of-bounds staging tile ${tileIndex} in BULK_LOGISTICS section`);
+      }
+      const desiredCount = readU32(blr);
+      const itemTypeId = asItemTypeId(readU32(blr));
+      const bpLen = readU32(blr);
+      const blueprintTiles: TileIndex[] = [];
+      for (let j = 0; j < bpLen; j++) {
+        const bpTile = asTileIndex(readU32(blr));
+        if (bpTile >= grid.tileCount) {
+          throw new Error(`Out-of-bounds blueprint tile ${bpTile} in BULK_LOGISTICS section`);
+        }
+        blueprintTiles.push(bpTile);
+      }
+      stagingTiles.set(tileIndex, { tileIndex, blueprintTiles, desiredCount, itemTypeId });
+    }
+    if (blr.offset !== blr.bytes.byteLength) {
+      throw new Error(
+        `Unexpected trailing bytes in BULK_LOGISTICS section (${blr.bytes.byteLength - blr.offset})`,
+      );
+    }
+  }
+
+  let weather: WeatherKind = "CLEAR";
+  let festivalTicksRemaining = 0;
+  const social = createSocialStore(Math.max(unitsData.capacity, 64));
+  const saSec = sections.get(SectionTag.SOCIAL_AND_ATMOSPHERE);
+  if (saSec !== undefined) {
+    const sar = createReader(saSec);
+    weather = codeToWeather(readU8(sar));
+    festivalTicksRemaining = readU32(sar);
+    const savedCap = readU32(sar);
+    const unitCount = readU32(sar);
+    const targetCap = Math.max(unitsData.capacity, savedCap, unitCount + 1, 64);
+    if (targetCap > social.capacity) {
+      social.capacity = targetCap;
+      social.family = new Uint32Array(targetCap * MAX_SOCIAL_FAMILY);
+      social.friends = new Uint32Array(targetCap * MAX_SOCIAL_FRIENDS);
+      social.friendStrength = new Uint8Array(targetCap * MAX_SOCIAL_FRIENDS);
+      social.rivals = new Uint32Array(targetCap * MAX_SOCIAL_RIVALS);
+    }
+    for (let rawId = 0; rawId < unitCount; rawId++) {
+      const fBase = rawId * MAX_SOCIAL_FAMILY;
+      for (let i = 0; i < MAX_SOCIAL_FAMILY; i++) {
+        social.family[fBase + i] = readU32(sar);
+      }
+      const frBase = rawId * MAX_SOCIAL_FRIENDS;
+      for (let i = 0; i < MAX_SOCIAL_FRIENDS; i++) {
+        social.friends[frBase + i] = readU32(sar);
+      }
+      for (let i = 0; i < MAX_SOCIAL_FRIENDS; i++) {
+        social.friendStrength[frBase + i] = readU8(sar);
+      }
+      const rBase = rawId * MAX_SOCIAL_RIVALS;
+      for (let i = 0; i < MAX_SOCIAL_RIVALS; i++) {
+        social.rivals[rBase + i] = readU32(sar);
+      }
+    }
+    if (sar.offset !== sar.bytes.byteLength) {
+      throw new Error(
+        `Unexpected trailing bytes in SOCIAL_AND_ATMOSPHERE section (${sar.bytes.byteLength - sar.offset})`,
+      );
+    }
+  }
+
   const world: WorldState = {
     schemaVersion,
     tick,
@@ -2175,7 +2380,10 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     economy,
     thoughts,
     moods,
+    social,
     fortressRenown,
+    festivalTicksRemaining,
+    weather,
     activeFluidChunks,
     activeTempTiles,
     activeAquiferTiles,
@@ -2184,10 +2392,18 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     designatedTiles,
     constructions,
     surfacePlants,
+    stagingTiles,
     pathScratch: createPathScratch(grid.tileCount),
     pickItemTypeId: requireItemTypeId(raws, "PICK"),
     axeItemTypeId: requireItemTypeId(raws, "AXE"),
     logItemTypeId: requireItemTypeId(raws, "LOG"),
+    blockItemTypeId: requireItemTypeId(raws, "BLOCK"),
+    boulderItemTypeId: requireItemTypeId(raws, "BOULDER"),
+    wheelbarrowItemTypeId: requireItemTypeId(raws, "WHEELBARROW"),
+    handcartItemTypeId: requireItemTypeId(raws, "HANDCART"),
+    chuteInletWorkshopTypeId: requireWorkshopTypeId(raws, "CHUTE_INLET"),
+    chuteHopperWorkshopTypeId: requireWorkshopTypeId(raws, "CHUTE_HOPPER"),
+    winchHoistWorkshopTypeId: requireWorkshopTypeId(raws, "WINCH_HOIST"),
     oakWoodMaterialId: requireMaterialId(raws, "OAK_WOOD"),
     plumpHelmetMaterialId: requireMaterialId(raws, "PLUMP_HELMET"),
     embarkWagonWorkshopTypeId: requireWorkshopTypeId(raws, "EMBARK_WAGON"),

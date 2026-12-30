@@ -839,8 +839,8 @@ describe("Phase 6 — Tactical Military AI, Agent Relations & Fog-Fair Sieges", 
       auditWorldInvariants(cleanupWorld);
     }
 
-    // Part B: 400-tick deterministic replay + tick-200 V7 binary save/reload parity.
-    expect(SIM_SCHEMA_VERSION).toBe(7);
+    // Part B: 400-tick deterministic replay + tick-200 V9 binary save/reload parity.
+    expect(SIM_SCHEMA_VERSION).toBe(9);
     const run1 = buildScenario();
     const run2 = buildScenario();
 

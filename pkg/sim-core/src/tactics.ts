@@ -75,7 +75,12 @@ import {
   removeFreeItemFromIndex,
 } from "./tables/placement";
 import { getBuddyUnitId, getRelationsForActor, type RelationEntry } from "./tables/relations";
-import { isResourceReserved, ResourceKind, reserveResource } from "./tables/reservation";
+import {
+  hasAnyItemReservation,
+  isResourceReserved,
+  ResourceKind,
+  reserveResource,
+} from "./tables/reservation";
 
 export type SiegePhase =
   "SCOUT_PROBE" | "ASSAULT_COUNTERPLAY" | "OBJECTIVE_RAID" | "COHESIVE_RETREAT";
@@ -1094,7 +1099,7 @@ export function tryAssignRelationJob(
         if (getU8(world.items.columns.alive, itId) === 0) continue;
         if (getU16(world.items.columns.itemTypeId, itId) !== typeId) continue;
         if (getItemLocationKind(world.placement, itId) !== LocationKind.ON_TILE) continue;
-        if (isResourceReserved(world.reservations, ResourceKind.ITEM, itId)) continue;
+        if (hasAnyItemReservation(world.reservations, itId)) continue;
         const itTile = asTileIndex(getItemLocationTarget(world.placement, itId));
         if (getTileRegion(world.regions, itTile) !== unitRegion) continue;
         if (manhattan3DLocal(world, pTile, itTile) <= 2) continue;
@@ -1142,7 +1147,7 @@ export function tryAssignRelationJob(
         const itType = getU16(world.items.columns.itemTypeId, itId);
         if (itType !== boulderType && itType !== logType) continue;
         if (getItemLocationKind(world.placement, itId) !== LocationKind.ON_TILE) continue;
-        if (isResourceReserved(world.reservations, ResourceKind.ITEM, itId)) continue;
+        if (hasAnyItemReservation(world.reservations, itId)) continue;
         const t = asTileIndex(getItemLocationTarget(world.placement, itId));
         if (getTileRegion(world.regions, t) !== unitRegion) continue;
         if (manhattan3DLocal(world, pTile, t) > rel.leashTiles) continue;

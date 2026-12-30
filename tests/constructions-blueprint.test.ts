@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { compileDeclarativeBlueprint } from "@adit/plugins-std";
 import { createReadonlyWorldView, validateCommand } from "@adit/protocol";
 import {
+  asItemId,
   asRegionId,
   createStarterRawRegistry,
   LABOR_BIT_MASONRY,
@@ -31,6 +32,7 @@ import {
   getTileShape,
   getU8,
   getU32,
+  hasAnyItemReservation,
   hashWorld,
   isItemAlive,
   isResourceReserved,
@@ -169,7 +171,7 @@ describe("Phase 7 Slice 7.1: Terrain constructions & PRIORITY_SEAL", () => {
             resItem as Parameters<typeof getItemLocationKind>[1],
           ) === LocationKind.ON_TILE
         ) {
-          expect(isResourceReserved(h.world.reservations, ResourceKind.ITEM, resItem)).toBe(true);
+          expect(hasAnyItemReservation(h.world.reservations, asItemId(resItem))).toBe(true);
           const reg = getTileRegion(
             h.world.regions,
             getU32(h.world.units.columns.tileIndex, masonId) as typeof targetIdx,
@@ -420,7 +422,7 @@ describe("Phase 7 Slice 7.1: Terrain constructions & PRIORITY_SEAL", () => {
     expect(getU8(h.world.jobs.columns.kind, activeJob)).toBe(JobKind.CONSTRUCT_TERRAIN);
     const reservedItem = getU32(h.world.jobs.columns.itemId, activeJob);
     expect(reservedItem).not.toBe(0);
-    expect(isResourceReserved(h.world.reservations, ResourceKind.ITEM, reservedItem)).toBe(true);
+    expect(hasAnyItemReservation(h.world.reservations, asItemId(reservedItem))).toBe(true);
 
     // Cancel BOTH the in-progress PRIORITY_SEAL job and the pending WALL plan.
     h.dispatch({ kind: "CancelConstruct", x: 3, y: 2, z: 0 });
@@ -430,7 +432,7 @@ describe("Phase 7 Slice 7.1: Terrain constructions & PRIORITY_SEAL", () => {
     expect(h.world.constructions.has(openIdx)).toBe(false);
     expect(h.world.constructions.has(wallPlanIdx)).toBe(false);
     expect(isTilePrioritySeal(h.world.grid, 3, 2, 0)).toBe(false);
-    expect(isResourceReserved(h.world.reservations, ResourceKind.ITEM, reservedItem)).toBe(false);
+    expect(hasAnyItemReservation(h.world.reservations, asItemId(reservedItem))).toBe(false);
     expect(isResourceReserved(h.world.reservations, ResourceKind.TILE, openIdx)).toBe(false);
 
     // Reserved item must be back in freeItemsByTypeAndRegion!

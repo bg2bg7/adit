@@ -555,3 +555,39 @@ export interface ReadonlyCivWorldState {
   readonly beaconWarnings: readonly BeaconWarningRecord[];
   readonly domesticDemand: DomesticDemandState;
 }
+
+export type EmbarkBiome =
+  | "ALPINE_MOUNTAIN"
+  | "TEMPERATE_FOREST"
+  | "RIVER_VALLEY"
+  | "ROLLING_HILLS"
+  | "HIGHLAND_PASS"
+  | "BADLANDS"
+  | "RUINED_FRONTIER";
+
+export type EmbarkWaterFeature = "NONE" | "BROOK" | "RIVER";
+
+export interface EmbarkSiteNeighbor {
+  readonly nodeId: NodeId;
+  readonly name: string;
+  readonly factionId: number;
+  readonly factionName: string;
+  readonly kind: CivNodeKind;
+  readonly travelDays: number;
+}
+
+export interface EmbarkSitePreview {
+  readonly nodeId: NodeId;
+  readonly name: string;
+  readonly mapX: number;
+  readonly mapY: number;
+  readonly kind: CivNodeKind;
+  readonly factionId: number;
+  readonly factionName: string;
+  readonly biome: EmbarkBiome;
+  readonly elevation: number;
+  readonly waterFeature: EmbarkWaterFeature;
+  readonly aquiferPresence: boolean;
+  readonly neighbors: readonly EmbarkSiteNeighbor[];
+  readonly suggestedSeed: number;
+}

@@ -106,7 +106,7 @@ describe("Phase 2A headless fortress loop", () => {
       z1: 0,
     });
     h.dispatch({ kind: "CopyStockpileSettings", sourceId: sp1, targetId: sp2 });
-    h.runTicks(220);
+    h.runTicks(900);
 
     // All 25 boulders should have been preserved (split-on-pickup & merge-on-drop).
     expect(countItemsOfType(h.world, "BOULDER")).toBe(25);

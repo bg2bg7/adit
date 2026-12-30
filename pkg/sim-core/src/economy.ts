@@ -29,6 +29,8 @@ import { isZoneAlive, ZoneRole } from "./stores/zones";
 export const TICKS_PER_DAY = 1200;
 export const DAYS_PER_WEEK = 7;
 export const TICKS_PER_WEEK = TICKS_PER_DAY * DAYS_PER_WEEK;
+export const DAYS_PER_SEASON = 21;
+export const TICKS_PER_SEASON = TICKS_PER_DAY * DAYS_PER_SEASON;
 export const WEEKS_PER_YEAR = 12;
 export const TICKS_PER_YEAR = TICKS_PER_WEEK * WEEKS_PER_YEAR;
 export const MIN_BEDROOM_RENT = 5;

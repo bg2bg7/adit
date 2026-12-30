@@ -4,12 +4,19 @@ export {
   MedicalState,
   WoundFlag,
 } from "./combat";
+export {
+  analyzeTileStall,
+  getStallDiagnostic,
+  type StallDiagnostic,
+  type StallKind,
+} from "./diagnostics";
 export { type DioramaHarness, type DioramaSpec, loadDiorama } from "./diorama";
 export {
   activateEconomy,
   computeBedroomBaseRent,
   countVaultCoins,
   createEconomyState,
+  DAYS_PER_SEASON,
   DAYS_PER_WEEK,
   type EconomyPolicy,
   type EconomyState,
@@ -22,6 +29,7 @@ export {
   RESTRICTED_SHOP_MASK,
   TAVERN_ROUND_PRICE,
   TICKS_PER_DAY,
+  TICKS_PER_SEASON,
   TICKS_PER_WEEK,
   TICKS_PER_YEAR,
   UnitNobleRole,
@@ -171,7 +179,9 @@ export {
 export {
   applyTileGeometryAndUpdateRegions,
   auditWorldInvariants,
+  CART_HAUL_DISTANCE_THRESHOLD,
   type ConstructionPlan,
+  type ConstructionStagingTile,
   consumeItem,
   createWorld,
   type DebugEntityKind,
@@ -194,6 +204,7 @@ export {
   type SimCommand,
   type SimEvent,
   SOCIAL_THRESHOLD,
+  STAGING_TILE_MIN_BLUEPRINT_TILES,
   spawnOrMergeItemOnTile,
   spawnUnit,
   splitItemStack,
@@ -205,6 +216,9 @@ export {
   UnitFaction,
   UnitStatus,
   type UnitStore,
+  type WeatherKind,
+  WINCH_HOIST_CRATE_CAPACITY,
+  WINCH_HOIST_RAISE_TICKS,
   WORK_ORDER_EVAL_INTERVAL,
   WORSHIP_THRESHOLD,
   type WorldState,
@@ -219,6 +233,21 @@ export {
   growColumnArray,
   growColumnsFromSpecs,
 } from "./soa/schema";
+export {
+  addFamilyBond,
+  addFriendBond,
+  addRivalBond,
+  createSocialStore,
+  ensureSocialCapacity,
+  getUnitSocialBonds,
+  MAX_SOCIAL_FAMILY,
+  MAX_SOCIAL_FRIENDS,
+  MAX_SOCIAL_RIVALS,
+  removeUnitFromSocialGraph,
+  type SocialStore,
+  seedEmbarkSocialBonds,
+  type UnitSocialSnapshot,
+} from "./social";
 export {
   BUILDING_COLUMN_SPECS,
   BuildingStatus,
@@ -243,12 +272,15 @@ export {
 } from "./stores/squads";
 export {
   getStockpileAtTile,
+  getStockpileDesiredCount,
   isStockpileAlive,
   itemMatchesStockpile,
+  MAX_STOCKPILE_DESIRED_COUNT,
   STOCKPILE_COLUMN_SPECS,
   type StockpileFilter,
   type StockpilePresetCode,
   type StockpileStore,
+  setStockpileDesiredCount,
 } from "./stores/stockpiles";
 export type {
   WorkOrderCondition,
@@ -297,14 +329,24 @@ export {
   removeRelation,
 } from "./tables/relations";
 export {
+  getAllPartialReservationEntriesSorted,
   getAllReservationEntriesSorted,
+  getAllReservingJobsForItem,
+  getAvailableItemCount,
+  getItemReservedCount,
   getJobReservations,
+  getPartialReservationCount,
   getReservingJob,
+  hasAnyItemReservation,
+  isItemFullyReserved,
   isResourceReserved,
+  type PartialReservationEntry,
   type ReservationTable,
   type ResourceKey,
   ResourceKind,
   type ResourceRef,
+  releaseItemPartial,
+  reserveItemPartial,
 } from "./tables/reservation";
 export {
   type BreachObjective,

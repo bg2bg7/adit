@@ -63,8 +63,8 @@ describe("deterministic seeded embark generator", () => {
     expect(classesSeen.has("IRON_ORE")).toBe(true);
     expect(liquidTiles).toBeGreaterThan(20);
     expect(cavernOpen).toBeGreaterThan(20);
-    // 7 starter dwarves + 2 sheep + 2 poultry
-    expect(w1.units.nextId - 1).toBe(11);
+    // 7 starter dwarves + 2 sheep + 2 poultry + 4 surface wildlife
+    expect(w1.units.nextId - 1).toBe(15);
     expect(w1.surfacePlants.size).toBeGreaterThan(10);
     expect(w1.buildings.nextId - 1).toBeGreaterThanOrEqual(1);
   });

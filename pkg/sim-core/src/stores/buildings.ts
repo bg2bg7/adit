@@ -71,6 +71,8 @@ export const BUILDING_COLUMN_SPECS = [
   { name: "plateTriggered", dtype: "u8" },
   { name: "trapArmed", dtype: "u8" },
   { name: "cagedUnitId", dtype: "u32" },
+  { name: "hoistTicksRemaining", dtype: "i32" },
+  { name: "hoistTargetZ", dtype: "u16" },
 ] as const satisfies readonly ColumnSpec[];
 
 export interface WorkshopReactionTask {
@@ -226,6 +228,8 @@ export function createBuildingRecord(
   c.plateTriggered[id] = 0;
   c.trapArmed[id] = 1;
   c.cagedUnitId[id] = NO_UNIT;
+  c.hoistTicksRemaining[id] = 0;
+  c.hoistTargetZ[id] = 0;
 
   for (let dy = 0; dy < height; dy++) {
     for (let dx = 0; dx < width; dx++) {
@@ -260,6 +264,8 @@ export function removeBuildingRecord(
   c.status[buildingId] = BuildingStatus.NONE;
   c.ownerUnitId[buildingId] = NO_UNIT;
   c.cagedUnitId[buildingId] = NO_UNIT;
+  c.hoistTicksRemaining[buildingId] = 0;
+  c.hoistTargetZ[buildingId] = 0;
 }
 
 export function getBuildingCenterTile(

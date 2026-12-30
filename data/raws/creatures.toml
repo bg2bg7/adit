@@ -61,3 +61,27 @@ glyph = "D"
 moveTicks = 2
 defaultLabors = ["COMBAT"]
 tags = ["HOSTILE", "HELL", "DEMON", "MAGMA_IMMUNE"]
+
+[[creature]]
+id = "DEER"
+name = "Deer"
+glyph = "d"
+moveTicks = 4
+defaultLabors = []
+tags = ["WILDLIFE", "GRAZER"]
+
+[[creature]]
+id = "RABBIT"
+name = "Rabbit"
+glyph = "r"
+moveTicks = 3
+defaultLabors = []
+tags = ["WILDLIFE", "GRAZER"]
+
+[[creature]]
+id = "FOX"
+name = "Fox"
+glyph = "f"
+moveTicks = 3
+defaultLabors = []
+tags = ["WILDLIFE"]

@@ -9,13 +9,24 @@ import {
   type ClientUiState,
   formatAnnouncementLine,
   formatCivNodeInspectionBanner,
+  formatEmbarkSiteNeighbor,
   formatKeybindHintBar,
+  formatSpeedBadge,
+  formatStallDiagnosticLines,
   formatUnitDetailLines,
+  getCursorStallDiagnostic,
   getFilteredItems,
   getLookStackEntries,
   inspectCursorTile,
   RELATION_KINDS,
 } from "./ui";
+
+function weatherParticleHash(col: number, row: number, phase: number): number {
+  let h =
+    Math.imul((col + 374761393) | 0, 668265263) ^ Math.imul((row + 1274126177) | 0, 2246822519);
+  h = Math.imul(h ^ Math.imul(phase | 0, 3266489917), 668265263);
+  return (h ^ (h >>> 16)) >>> 0;
+}
 
 export interface LayerQuadCounts {
   terrain: number;
@@ -640,12 +651,105 @@ export function buildFrameGeometry(
     }
   }
 
+  // Deterministic seasonal weather visual overlay on revealed, sky-exposed, non-solid tiles.
+  const weather = snapshot.meta.weather ?? "CLEAR";
+  if (weather === "RAIN" || weather === "SNOW") {
+    let hasSkyExposedTile = false;
+    for (let row = 0; row < snapshot.viewRows && !hasSkyExposedTile; row++) {
+      for (let col = 0; col < snapshot.viewCols; col++) {
+        const cell = decodeSnapshotCell(snapshot, col, row);
+        if ((cell.tileMeta & 0x01) !== 0 && (cell.tileFlags & 0x08) !== 0 && cell.shape !== 1) {
+          hasSkyExposedTile = true;
+          break;
+        }
+      }
+    }
+    if (hasSkyExposedTile) {
+      const safeTw = Math.max(4, tw);
+      const safeTh = Math.max(8, th);
+      if (weather === "RAIN") {
+        pushSolidRect(mapBatch, 0, 0, mapWidthPx, mapHeightPx, 48, 86, 148, 36);
+      } else {
+        pushSolidRect(mapBatch, 0, 0, mapWidthPx, mapHeightPx, 200, 220, 245, 32);
+      }
+      layerCounts.overlays += 1;
+      const phase = weather === "RAIN" ? snapshot.meta.tick >>> 0 : snapshot.meta.tick >>> 2;
+      for (let row = 0; row < snapshot.viewRows; row++) {
+        for (let col = 0; col < snapshot.viewCols; col++) {
+          const cell = decodeSnapshotCell(snapshot, col, row);
+          if ((cell.tileMeta & 0x01) === 0 || (cell.tileFlags & 0x08) === 0 || cell.shape === 1) {
+            continue;
+          }
+          const h = weatherParticleHash(
+            col + snapshot.meta.camX,
+            row + snapshot.meta.camY + phase,
+            phase,
+          );
+          if ((h & 0x07) !== 0) continue;
+          if (weather === "RAIN") {
+            const ox = (h >>> 3) % Math.max(1, safeTw - 2);
+            const oy = (h >>> 8) % Math.max(1, safeTh - 6);
+            pushSolidRect(mapBatch, col * tw + ox, row * th + oy, 2, 6, 110, 175, 245, 140);
+          } else {
+            const ox = (h >>> 3) % Math.max(1, safeTw - 3);
+            const oy = (h >>> 8) % Math.max(1, safeTh - 3);
+            pushSolidRect(mapBatch, col * tw + ox, row * th + oy, 3, 3, 235, 245, 255, 165);
+          }
+          layerCounts.overlays += 1;
+        }
+      }
+    }
+  }
+
   // Cursor highlight frame.
   const cx = ui.cursorX * tw;
   const cy = ui.cursorY * th;
   pushSolidRect(mapBatch, cx, cy, tw, 2, 238, 214, 96, 255);
   pushSolidRect(mapBatch, cx, cy + th - 2, tw, 2, 238, 214, 96, 255);
   layerCounts.overlays += 2;
+
+  // Announcement / actor highlight box.
+  if (
+    (ui.highlightedEntityId !== null || ui.highlightedTile !== null) &&
+    (ui.highlightUntilTick === 0 || snapshot.meta.tick <= ui.highlightUntilTick)
+  ) {
+    let hx: number | null = null;
+    let hy: number | null = null;
+    let hz: number | null = null;
+    if (ui.highlightedEntityId !== null) {
+      const targetUnit = snapshot.meta.units.find((u) => u.id === ui.highlightedEntityId);
+      if (targetUnit !== undefined) {
+        hx = targetUnit.x;
+        hy = targetUnit.y;
+        hz = targetUnit.z;
+      } else {
+        const targetBldg = snapshot.meta.buildings.find((b) => b.id === ui.highlightedEntityId);
+        if (targetBldg !== undefined) {
+          hx = targetBldg.originX;
+          hy = targetBldg.originY;
+          hz = targetBldg.originZ;
+        }
+      }
+    }
+    if (hx === null && ui.highlightedTile !== null) {
+      hx = ui.highlightedTile.x;
+      hy = ui.highlightedTile.y;
+      hz = ui.highlightedTile.z;
+    }
+    if (hx !== null && hy !== null && hz === snapshot.meta.camZ) {
+      const hCol = hx - snapshot.meta.camX;
+      const hRow = hy - snapshot.meta.camY;
+      if (hCol >= 0 && hCol < snapshot.viewCols && hRow >= 0 && hRow < snapshot.viewRows) {
+        const px = hCol * tw;
+        const py = hRow * th;
+        pushSolidRect(mapBatch, px, py, tw, 2, 80, 255, 255, 255);
+        pushSolidRect(mapBatch, px, py + th - 2, tw, 2, 80, 255, 255, 255);
+        pushSolidRect(mapBatch, px, py, 2, th, 80, 255, 255, 255);
+        pushSolidRect(mapBatch, px + tw - 2, py, 2, th, 80, 255, 255, 255);
+        layerCounts.overlays += 4;
+      }
+    }
+  }
 
   // LOOK mode tether highlight overlays linking cursor unit to relations & squad stations.
   const lookTetherSummaries: string[] = [];
@@ -773,15 +877,68 @@ export function buildFrameGeometry(
       `Aquifer      : < ${ui.newGame.aquifer ? "ON (Light/Heavy Aquifer Layer)" : "OFF (Dry Strata)"} >`,
       `Dwarves      : < ${ui.newGame.dwarfCount} Starting Citizens >`,
       "[ EMBARK NOW ]",
+      "[ CHOOSE EMBARK SITE (World Map) ]",
     ];
     for (let i = 0; i < rows.length; i++) {
       const selected = i === ui.menuCursor;
       nLine(6 + i * 2, `${selected ? ">>" : "  "} ${rows[i] ?? ""}`, selected ? hi : fg, 6);
     }
-    nLine(18, "Worldgen Summary:", cyan);
-    nLine(19, "  - Generates 40-node regional civ graph + deterministic 3D embark", dim);
-    nLine(20, "  - Strata: Soil, Sedimentary, Flux, Igneous, Ores, Brook, Caverns", dim);
-    nLine(21, "  - 96-Z mode adds sealed Aquifer, 2 Caverns, Magma Sea, & Hell", dim);
+    nLine(19, "Worldgen Summary:", cyan);
+    nLine(20, "  - Generates 40-node regional civ graph + deterministic 3D embark", dim);
+    nLine(21, "  - Strata: Soil, Sedimentary, Flux, Igneous, Ores, Brook, Caverns", dim);
+    nLine(22, "  - 96-Z mode adds sealed Aquifer, 2 Caverns, Magma Sea, & Hell", dim);
+    drawText(uiBatch, formatKeybindHintBar(ui), uw * 2, totalHeightPx - uh - 2, uw, uh, cyan);
+    layerCounts.ui = uiBatch.quadCount;
+  } else if (ui.mode === "EMBARK_PICKER") {
+    pushSolidRect(uiBatch, 0, 0, totalWidthPx, totalHeightPx, bg[0], bg[1], bg[2], 252);
+    const eLine = (rowIdx: number, text: string, color: RgbaColor = fg, col = 4): void => {
+      if (uh * (rowIdx + 1) > totalHeightPx - uh) return;
+      drawText(uiBatch, text, uw * col, uh * rowIdx, uw, uh, color);
+    };
+    eLine(2, `EMBARK SITE PICKER  (Seed: ${ui.newGame.seedText})`, hi);
+    eLine(3, "--------------------------------------------------------------", dim);
+    if (ui.embarkSites.length === 0) {
+      eLine(6, "  Loading regional world-map sites...", dim);
+    } else {
+      const maxVisible = 12;
+      const startIdx = Math.max(
+        0,
+        Math.min(
+          ui.embarkSiteCursor - Math.floor(maxVisible / 2),
+          Math.max(0, ui.embarkSites.length - maxVisible),
+        ),
+      );
+      for (let i = 0; i < Math.min(maxVisible, ui.embarkSites.length - startIdx); i++) {
+        const idx = startIdx + i;
+        const s = ui.embarkSites[idx];
+        if (s === undefined) continue;
+        const selected = idx === ui.embarkSiteCursor;
+        eLine(
+          5 + i,
+          `${selected ? ">>" : "  "} #${s.nodeId} ${s.name.padEnd(20, " ")} [${s.biome}] Elev:${s.elevation} Water:${s.waterFeature}`,
+          selected ? hi : fg,
+        );
+      }
+      const sel = ui.embarkSites[ui.embarkSiteCursor];
+      if (sel !== undefined) {
+        eLine(
+          19,
+          `Selected Site: ${sel.name} (#${sel.nodeId})  Coords:(${sel.mapX},${sel.mapY})`,
+          cyan,
+        );
+        eLine(20, `  Biome     : ${sel.biome}    Elevation: ${sel.elevation}m`, fg);
+        eLine(
+          21,
+          `  Water     : ${sel.waterFeature}    Aquifer: ${sel.aquiferPresence ? "PRESENT" : "NONE"}`,
+          fg,
+        );
+        const neighborText =
+          sel.neighbors.length > 0
+            ? sel.neighbors.slice(0, 4).map(formatEmbarkSiteNeighbor).join(", ")
+            : "None";
+        eLine(22, `  Neighbors : ${neighborText}`, dim);
+      }
+    }
     drawText(uiBatch, formatKeybindHintBar(ui), uw * 2, totalHeightPx - uh - 2, uw, uh, cyan);
     layerCounts.ui = uiBatch.quadCount;
   } else if (ui.mode === "LOAD_GAME") {
@@ -1182,11 +1339,20 @@ export function buildFrameGeometry(
     };
 
     const coreStocks = summarizeCoreStocks(snapshot.meta.stocks);
-    line(`ADIT  ${formatCalendarHeader(snapshot.meta.calendar)}  Z:${snapshot.meta.camZ}`, hi);
+    const weatherTag = weather === "RAIN" ? "[RAIN]" : weather === "SNOW" ? "[SNOW]" : "";
+    const speedBadge = formatSpeedBadge(ui, snapshot.meta.paused);
     line(
-      `T:${snapshot.meta.tick} U:${snapshot.meta.unitCount} Idle:${snapshot.meta.idleUnitCount} ${snapshot.meta.paused ? "[PAUSED]" : "[RUN]"}`,
-      dim,
+      `ADIT ${formatCalendarHeader(snapshot.meta.calendar)}${weatherTag ? ` ${weatherTag}` : ""} Z:${snapshot.meta.camZ}`,
+      hi,
     );
+    line(
+      `T:${snapshot.meta.tick} U:${snapshot.meta.unitCount} Idle:${snapshot.meta.idleUnitCount} ${speedBadge}`,
+      snapshot.meta.paused ? hi : dim,
+    );
+    const autoPauseReason = snapshot.meta.autoPausedReason ?? ui.autoPausedReason;
+    if (snapshot.meta.paused && autoPauseReason !== null && autoPauseReason !== undefined) {
+      line(`Auto-Pause: ${autoPauseReason}`, [255, 112, 72, 255]);
+    }
     line(
       `Drk:${coreStocks.drink} Fd:${coreStocks.food} Wd:${coreStocks.wood} Stn:${coreStocks.stone}`,
       fg,
@@ -1236,6 +1402,12 @@ export function buildFrameGeometry(
     }
 
     if (ui.mode === "LOOK") {
+      const stallDiag = getCursorStallDiagnostic(snapshot);
+      if (stallDiag !== null) {
+        for (const dl of formatStallDiagnosticLines(stallDiag, SIDEBAR_UI_COLS - 2)) {
+          line(dl, pal(tileset, 12));
+        }
+      }
       const stack = getLookStackEntries(snapshot, ui.cursorX, ui.cursorY, raws);
       if (stack.length > 0) {
         const idx = ((ui.lookStackIndex % stack.length) + stack.length) % stack.length;
@@ -1343,26 +1515,32 @@ export function buildFrameGeometry(
     if (hasTicker) {
       drawText(
         uiBatch,
-        "--- Announcements (a:Log) ---".slice(0, SIDEBAR_UI_COLS - 2),
+        (ui.tickerFocused
+          ? "--- TICKER [Up/Dn Ent:Jump] ---"
+          : "--- Announcements (a:Log t:Focus) ---"
+        ).slice(0, SIDEBAR_UI_COLS - 2),
         sx,
         tickerTopY,
         uw,
         uh,
-        dim,
+        ui.tickerFocused ? hi : dim,
       );
       const recent = snapshot.meta.announcements.slice(-3);
       for (let ai = 0; ai < recent.length; ai++) {
         const entry = recent[ai];
         if (entry === undefined) continue;
-        const col =
-          entry.severity === "ALERT"
+        const isSelected = ui.tickerFocused && ai === recent.length - 1 - ui.tickerCursor;
+        const col = isSelected
+          ? hi
+          : entry.severity === "ALERT"
             ? pal(tileset, 12)
             : entry.severity === "WARN"
               ? pal(tileset, 14)
               : fg;
+        const prefix = isSelected ? "> " : "";
         drawText(
           uiBatch,
-          entry.text.slice(0, SIDEBAR_UI_COLS - 2),
+          `${prefix}${entry.text}`.slice(0, SIDEBAR_UI_COLS - 2),
           sx,
           tickerTopY + uh * (ai + 1),
           uw,

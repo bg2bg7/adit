@@ -4,6 +4,8 @@ import type {
   CivTreatyKind,
   Command,
   CursorStackItem,
+  EmbarkSiteNeighbor,
+  EmbarkSitePreview,
   SnapshotCellView,
   SnapshotFrame,
   SnapshotMetadata,
@@ -32,6 +34,7 @@ import {
 export type UiMode =
   | "MAIN_MENU"
   | "NEW_GAME"
+  | "EMBARK_PICKER"
   | "LOAD_GAME"
   | "PAUSE_MENU"
   | "NORMAL"
@@ -50,6 +53,15 @@ export type UiMode =
   | "TREASURY"
   | "CIV_MAP"
   | "RELATIONS";
+
+export const SIM_SPEED_MULTIPLIERS = [0.25, 0.5, 1, 2, 4] as const;
+export type SimSpeedMultiplier = (typeof SIM_SPEED_MULTIPLIERS)[number];
+
+export interface SmartTimePolicyConfig {
+  autoPauseOnHostileBreach: boolean;
+  combatSlowdownEnabled: boolean;
+  combatSlowdownMultiplier: SimSpeedMultiplier;
+}
 
 export const RELATION_KINDS: readonly (
   | "ESCORT"
@@ -116,6 +128,9 @@ export interface NewGameConfig {
 export type UiAction =
   | { readonly kind: "RELOAD_TILESET" }
   | { readonly kind: "TOGGLE_PAUSE" }
+  | { readonly kind: "SET_PAUSED"; readonly paused: boolean }
+  | { readonly kind: "STEP_TICK" }
+  | { readonly kind: "SET_SPEED"; readonly speedMultiplier: SimSpeedMultiplier }
   | { readonly kind: "TOGGLE_FULLSCREEN" }
   | { readonly kind: "MOVE_CAMERA_Z"; readonly deltaZ?: number }
   | {
@@ -133,6 +148,7 @@ export type UiAction =
   | { readonly kind: "REQUEST_SAVE"; readonly slotName?: string }
   | { readonly kind: "REQUEST_LOAD"; readonly filePath: string; readonly name: string }
   | { readonly kind: "REFRESH_SAVES" }
+  | { readonly kind: "REQUEST_EMBARK_PREVIEW"; readonly seed: number }
   | {
       readonly kind: "START_NEW_GAME";
       readonly seed: number;
@@ -141,6 +157,7 @@ export type UiAction =
       readonly depth: 64 | 96;
       readonly aquifer: boolean;
       readonly dwarfCount: number;
+      readonly embarkNodeId?: number;
     }
   | { readonly kind: "QUIT" };
 
@@ -205,6 +222,19 @@ export interface ClientUiState {
   hasActiveWorld: boolean;
   paneIndex: number;
   statusMessage: string;
+  highlightedEntityId: number | null;
+  highlightedTile: BoxCorner | null;
+  highlightUntilTick: number;
+  tickerFocused: boolean;
+  tickerCursor: number;
+  speedMultiplier: SimSpeedMultiplier;
+  effectiveSpeedMultiplier: SimSpeedMultiplier;
+  autoPausedReason: string | null;
+  readonly seenBreachIds: Set<number>;
+  smartTimePolicy: SmartTimePolicyConfig;
+  embarkSites: readonly EmbarkSitePreview[];
+  embarkSiteCursor: number;
+  selectedEmbarkNodeId: number | null;
 }
 
 export function parseSeedString(raw: string): number {
@@ -274,7 +304,152 @@ export function createClientUiState(cameraZ = 0, initialMode: UiMode = "NORMAL")
     hasActiveWorld: initialMode === "NORMAL",
     paneIndex: 0,
     statusMessage: "Ready",
+    highlightedEntityId: null,
+    highlightedTile: null,
+    highlightUntilTick: 0,
+    tickerFocused: false,
+    tickerCursor: 0,
+    speedMultiplier: 1,
+    effectiveSpeedMultiplier: 1,
+    autoPausedReason: null,
+    seenBreachIds: new Set<number>(),
+    smartTimePolicy: {
+      autoPauseOnHostileBreach: true,
+      combatSlowdownEnabled: true,
+      combatSlowdownMultiplier: 0.25,
+    },
+    embarkSites: [],
+    embarkSiteCursor: 0,
+    selectedEmbarkNodeId: null,
   };
+}
+
+export function getCursorStallDiagnostic(snapshot: SnapshotFrame): string | null {
+  const diag = snapshot.meta.cursorDiagnostic;
+  return diag !== undefined && diag.trim().length > 0 ? diag : null;
+}
+
+export function formatStallDiagnosticLines(message: string, maxCols = 42): readonly string[] {
+  const trimmed = message.trim();
+  if (trimmed.length === 0) return [];
+  const limit = Math.max(12, maxCols);
+  const words = trimmed.split(/\s+/);
+  const lines: string[] = [];
+  let cur = "";
+  for (const w of words) {
+    if (cur.length === 0) {
+      cur = w;
+    } else if (cur.length + 1 + w.length <= limit) {
+      cur = `${cur} ${w}`;
+    } else {
+      lines.push(cur);
+      cur = w;
+    }
+  }
+  if (cur.length > 0) lines.push(cur);
+  return lines;
+}
+
+export function formatEmbarkSiteNeighbor(n: EmbarkSiteNeighbor): string {
+  return `${n.name} (${n.factionName}, ${n.travelDays}d)`;
+}
+
+export function formatSpeedBadge(ui: ClientUiState, paused: boolean): string {
+  if (paused) {
+    return ui.autoPausedReason !== null ? "[AUTO-PAUSE]" : "[PAUSED]";
+  }
+  if (ui.effectiveSpeedMultiplier < ui.speedMultiplier) {
+    return `[${ui.effectiveSpeedMultiplier}x COMBAT]`;
+  }
+  return `[${ui.effectiveSpeedMultiplier}x]`;
+}
+
+export function evaluateSmartTimePolicy(
+  ui: ClientUiState,
+  snapshot: SnapshotFrame,
+): readonly UiAction[] {
+  const actions: UiAction[] = [];
+  if (ui.smartTimePolicy.autoPauseOnHostileBreach) {
+    for (const b of snapshot.meta.breaches ?? []) {
+      if (b.active && !ui.seenBreachIds.has(b.id)) {
+        ui.seenBreachIds.add(b.id);
+        ui.autoPausedReason = "CavernBreached";
+        if (!snapshot.meta.paused) {
+          actions.push({ kind: "SET_PAUSED", paused: true });
+        }
+      }
+    }
+    for (const ann of snapshot.meta.announcements) {
+      const isHostileBreachAnnouncement =
+        ann.severity === "ALERT" &&
+        (ann.category === "BREACH" ||
+          ann.category === "CavernBreached" ||
+          (ann.category === "CAVERN" && !ann.text.includes("(0 hostiles)")));
+      if (isHostileBreachAnnouncement && !ui.seenBreachIds.has(-ann.id)) {
+        ui.seenBreachIds.add(-ann.id);
+        ui.autoPausedReason = "CavernBreached";
+        if (!snapshot.meta.paused) {
+          actions.push({ kind: "SET_PAUSED", paused: true });
+        }
+      }
+    }
+  }
+
+  const hasHostile = snapshot.meta.units.some((u) => u.faction === 1);
+  const inSquadCombat =
+    snapshot.meta.units.some((u) => u.faction === 0 && u.activeJobKind === 11) ||
+    (hasHostile && snapshot.meta.squads.some((s) => s.alerted));
+  const desired: SimSpeedMultiplier =
+    inSquadCombat && ui.smartTimePolicy.combatSlowdownEnabled
+      ? (Math.min(
+          ui.speedMultiplier,
+          ui.smartTimePolicy.combatSlowdownMultiplier,
+        ) as SimSpeedMultiplier)
+      : ui.speedMultiplier;
+  if (ui.effectiveSpeedMultiplier !== desired) {
+    ui.effectiveSpeedMultiplier = desired;
+    actions.push({ kind: "SET_SPEED", speedMultiplier: desired });
+  }
+  return actions;
+}
+
+function snapCameraToAnnouncement(
+  ui: ClientUiState,
+  entry: AnnouncementEntry,
+  snapshot: SnapshotFrame,
+  actions: UiAction[],
+): boolean {
+  let jumped = false;
+  if (entry.x !== undefined && entry.y !== undefined) {
+    const maxCamX = Math.max(0, snapshot.meta.worldWidth - snapshot.viewCols);
+    const maxCamY = Math.max(0, snapshot.meta.worldHeight - snapshot.viewRows);
+    const targetZ =
+      entry.z !== undefined
+        ? Math.max(0, Math.min(snapshot.meta.worldDepth - 1, entry.z))
+        : ui.cameraZ;
+    const camX = Math.max(0, Math.min(maxCamX, entry.x - Math.floor(snapshot.viewCols / 2)));
+    const camY = Math.max(0, Math.min(maxCamY, entry.y - Math.floor(snapshot.viewRows / 2)));
+    ui.cameraX = camX;
+    ui.cameraY = camY;
+    ui.cameraZ = targetZ;
+    ui.cursorX = Math.max(0, Math.min(snapshot.viewCols - 1, entry.x - camX));
+    ui.cursorY = Math.max(0, Math.min(snapshot.viewRows - 1, entry.y - camY));
+    ui.highlightedTile = { x: entry.x, y: entry.y, z: targetZ };
+    actions.push({ kind: "MOVE_CAMERA", camX, camY, camZ: targetZ });
+    actions.push({ kind: "MOVE_CURSOR", worldX: entry.x, worldY: entry.y, worldZ: targetZ });
+    jumped = true;
+  }
+  if (entry.entityId !== undefined) {
+    ui.highlightedEntityId = entry.entityId;
+    jumped = true;
+  } else {
+    ui.highlightedEntityId = null;
+  }
+  if (jumped) {
+    ui.highlightUntilTick = snapshot.meta.tick + 120;
+    ui.statusMessage = `Jumped to: ${entry.text.slice(0, 32)}`;
+  }
+  return jumped;
 }
 
 export function formatCivNodeInspectionBanner(node: CivNodeUiEntry): string {
@@ -630,13 +805,17 @@ export function formatKeybindHintBar(ui: ClientUiState): string {
     case "MAIN_MENU":
       return "Up/Down:Select Enter:Confirm F11:Fullscreen";
     case "NEW_GAME":
-      return "Up/Down:Row Left/Right:Toggle r:RandomSeed Enter:Embark Esc:Back";
+      return "Up/Down:Row Left/Right:Toggle m:WorldMap Enter:Embark Esc:Back";
+    case "EMBARK_PICKER":
+      return "Up/Down:SelectSite Enter:EmbarkHere Esc:Back";
     case "LOAD_GAME":
       return "Up/Down:Select Enter:Load Esc:Back";
     case "PAUSE_MENU":
       return "Up/Down:Select Enter:Confirm F11:Fullscreen Esc:Resume";
     case "NORMAL":
-      return "Arrows:Pan Shift+Arrows:FastPan </>:Z Space:Pause S:Save F11:Full Esc:Menu";
+      return ui.tickerFocused
+        ? "Up/Dn:Ticker Enter:Jump Esc:Unfocus"
+        : "Arrows:Pan </>:Z Space:Pause .:Step -/+:Spd t:Ticker S:Save Esc:Menu";
     case "DESIGNATE":
       return "d:Mine h:Chan u:Up j:Dn i:UD r:Ramp s:Sm t:Chop p:Gath x:Can Enter:Box Esc:Back";
     case "BUILD":
@@ -662,7 +841,7 @@ export function formatKeybindHintBar(ui: ClientUiState): string {
     case "QUICKFORT":
       return "Enter:ApplyBlueprint Esc:Cancel";
     case "ANNOUNCEMENTS":
-      return "j/k:Scroll /:Filter Esc:Back";
+      return "j/k:Scroll Enter:Jump /:Filter Esc:Back";
     case "JOBS":
       return ui.jobsCreatingOrder
         ? "j/k:Sel /:Filter +/-:Batch Enter:Create Esc:Back"
@@ -868,9 +1047,9 @@ export function handleKeyInput(
     return { commands, actions };
   }
 
-  // New Fortress worldgen setup screen (5 rows: Seed, Depth, Aquifer, Dwarves, Embark).
+  // New Fortress worldgen setup screen (6 rows: Seed, Depth, Aquifer, Dwarves, Embark Now, Choose Embark Site).
   if (ui.mode === "NEW_GAME") {
-    const rowCount = 5;
+    const rowCount = 6;
     if (key === "Escape") {
       ui.menuCursor = 1;
       popMode(ui);
@@ -950,6 +1129,58 @@ export function handleKeyInput(
       ui.modalStack.length = 0;
       ui.mode = "NORMAL";
       ui.statusMessage = `Embarking (seed ${seed})...`;
+      return { commands, actions };
+    }
+    if ((ui.menuCursor === 5 && (key === "Enter" || key === " ")) || key === "m") {
+      const seed = parseSeedString(ui.newGame.seedText);
+      ui.embarkSiteCursor = 0;
+      pushMode(ui, "EMBARK_PICKER");
+      actions.push({ kind: "REQUEST_EMBARK_PREVIEW", seed });
+      ui.statusMessage = `Loading regional map for seed ${seed}...`;
+      return { commands, actions };
+    }
+    return { commands, actions };
+  }
+
+  // Interactive World-Map Embark Site Picker screen.
+  if (ui.mode === "EMBARK_PICKER") {
+    if (key === "Escape") {
+      popMode(ui);
+      return { commands, actions };
+    }
+    if (key === "ArrowDown" || key === "j") {
+      ui.embarkSiteCursor = Math.min(
+        Math.max(0, ui.embarkSites.length - 1),
+        ui.embarkSiteCursor + 1,
+      );
+      return { commands, actions };
+    }
+    if (key === "ArrowUp" || key === "k") {
+      ui.embarkSiteCursor = Math.max(0, ui.embarkSiteCursor - 1);
+      return { commands, actions };
+    }
+    if (key === "Enter" || key === " ") {
+      const site = ui.embarkSites[ui.embarkSiteCursor];
+      const seed = parseSeedString(ui.newGame.seedText);
+      ui.selectedEmbarkNodeId = site?.nodeId ?? null;
+      const aquifer = site !== undefined ? site.aquiferPresence : ui.newGame.aquifer;
+      actions.push({
+        kind: "START_NEW_GAME",
+        seed,
+        width: 64,
+        height: 64,
+        depth: ui.newGame.depth,
+        aquifer,
+        dwarfCount: ui.newGame.dwarfCount,
+        ...(site !== undefined ? { embarkNodeId: site.nodeId } : {}),
+      });
+      ui.hasActiveWorld = true;
+      ui.modalStack.length = 0;
+      ui.mode = "NORMAL";
+      ui.statusMessage =
+        site !== undefined
+          ? `Embarking at ${site.name} (${site.biome})...`
+          : `Embarking (seed ${seed})...`;
       return { commands, actions };
     }
     return { commands, actions };
@@ -1452,6 +1683,10 @@ export function handleKeyInput(
 
   // Escape pops modal stack, closes sub-pickers, or opens Pause Menu from NORMAL mode.
   if (key === "Escape") {
+    if (ui.mode === "NORMAL" && ui.tickerFocused) {
+      ui.tickerFocused = false;
+      return { commands, actions };
+    }
     if (ui.mode === "QUERY" && ui.activeList !== null) {
       ui.activeList = null;
       ui.queryBuildingId = null;
@@ -1584,7 +1819,37 @@ export function handleKeyInput(
             enabled: !wo.enabled,
           });
         }
+      } else if (ui.mode === "ANNOUNCEMENTS" && sel !== undefined) {
+        const entry = snapshot.meta.announcements.find((e) => String(e.id) === sel.id);
+        if (entry !== undefined && snapCameraToAnnouncement(ui, entry, snapshot, actions)) {
+          popMode(ui);
+        }
       }
+      return { commands, actions };
+    }
+  }
+
+  // Focused sidebar ticker navigation in NORMAL mode (intercepted before map movement).
+  if (ui.mode === "NORMAL" && ui.tickerFocused) {
+    const recent = snapshot.meta.announcements.slice(-3);
+    if (key === "ArrowDown" || key === "j") {
+      ui.tickerCursor = Math.min(Math.max(0, recent.length - 1), ui.tickerCursor + 1);
+      return { commands, actions };
+    }
+    if (key === "ArrowUp" || key === "k") {
+      ui.tickerCursor = Math.max(0, ui.tickerCursor - 1);
+      return { commands, actions };
+    }
+    if (key === "Enter") {
+      const target = recent[recent.length - 1 - ui.tickerCursor];
+      if (target !== undefined) {
+        snapCameraToAnnouncement(ui, target, snapshot, actions);
+      }
+      ui.tickerFocused = false;
+      return { commands, actions };
+    }
+    if (key === "t") {
+      ui.tickerFocused = false;
       return { commands, actions };
     }
   }
@@ -1664,7 +1929,49 @@ export function handleKeyInput(
   // NORMAL mode 0.47 muscle-memory verbs.
   if (ui.mode === "NORMAL") {
     if (key === " ") {
+      ui.autoPausedReason = null;
       actions.push({ kind: "TOGGLE_PAUSE" });
+    } else if (key === ".") {
+      actions.push({ kind: "STEP_TICK" });
+      ui.statusMessage = "Stepped 1 tick";
+    } else if (key === "+" || key === "=") {
+      const idx = SIM_SPEED_MULTIPLIERS.indexOf(ui.speedMultiplier);
+      const next = SIM_SPEED_MULTIPLIERS[Math.min(SIM_SPEED_MULTIPLIERS.length - 1, idx + 1)] ?? 1;
+      ui.speedMultiplier = next;
+      ui.effectiveSpeedMultiplier = next;
+      actions.push({ kind: "SET_SPEED", speedMultiplier: next });
+      ui.statusMessage = `Speed: ${next}x`;
+    } else if (key === "-" || key === "_") {
+      const idx = SIM_SPEED_MULTIPLIERS.indexOf(ui.speedMultiplier);
+      const next = SIM_SPEED_MULTIPLIERS[Math.max(0, idx - 1)] ?? 1;
+      ui.speedMultiplier = next;
+      ui.effectiveSpeedMultiplier = next;
+      actions.push({ kind: "SET_SPEED", speedMultiplier: next });
+      ui.statusMessage = `Speed: ${next}x`;
+    } else if (key === "1" || key === "2" || key === "3" || key === "4" || key === "5") {
+      const next = SIM_SPEED_MULTIPLIERS[Number.parseInt(key, 10) - 1] ?? 1;
+      ui.speedMultiplier = next;
+      ui.effectiveSpeedMultiplier = next;
+      actions.push({ kind: "SET_SPEED", speedMultiplier: next });
+      ui.statusMessage = `Speed: ${next}x`;
+    } else if (key === "t") {
+      ui.tickerFocused = !ui.tickerFocused;
+      ui.tickerCursor = 0;
+    } else if (key === "Enter") {
+      const anns = snapshot.meta.announcements;
+      if (anns.length > 0) {
+        let target = anns[anns.length - 1];
+        for (let i = anns.length - 1; i >= 0; i--) {
+          const cand = anns[i];
+          if (cand !== undefined && (cand.x !== undefined || cand.entityId !== undefined)) {
+            target = cand;
+            break;
+          }
+        }
+        if (target !== undefined) {
+          snapCameraToAnnouncement(ui, target, snapshot, actions);
+        }
+      }
     } else if (key === "d") {
       ui.activeList = makeDesignateList();
       pushMode(ui, "DESIGNATE");
@@ -1717,7 +2024,7 @@ export function handleKeyInput(
           label:
             u.faction === 0
               ? `${u.name} (${u.profession}) [${formatJobKindLabel(u.activeJobKind)}] HP:${u.hp}/${u.maxHp}`
-              : `#${u.id} ${u.faction === 1 ? "Raider" : "Livestock"} (${u.name}) HP:${u.hp}/${u.maxHp}`,
+              : `#${u.id} ${u.faction === 1 ? "Raider" : u.faction === 3 ? "Wildlife" : "Livestock"} (${u.name}) HP:${u.hp}/${u.maxHp}`,
         })),
         cursor: 0,
         filtering: false,

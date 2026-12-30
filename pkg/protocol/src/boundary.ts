@@ -13,6 +13,10 @@ import type {
   CivTreatyKind,
   CivVipEntry,
   DomesticDemandState,
+  EmbarkBiome,
+  EmbarkSiteNeighbor,
+  EmbarkSitePreview,
+  EmbarkWaterFeature,
   EquipmentVector,
   ExpeditionMission,
   ExpeditionPacket,
@@ -26,6 +30,9 @@ import type {
   WorldHistoryCategory,
   WorldHistoryEntry,
 } from "@adit/civ-core";
+
+export type { EmbarkBiome, EmbarkSiteNeighbor, EmbarkSitePreview, EmbarkWaterFeature };
+
 import { asNodeId, type NodeId } from "@adit/raws";
 import type { SimCommand, SimEvent } from "@adit/sim-core";
 import type { Command, ReadonlyWorldView } from "./index";

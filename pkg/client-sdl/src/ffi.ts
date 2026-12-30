@@ -241,3 +241,168 @@ export function toTypedArrayPointer(
 export function readPointerSlot(slot: BigUint64Array): Pointer {
   return Number(slot[0] ?? 0n) as unknown as Pointer;
 }
+
+export const SDL_INIT_AUDIO = 0x00000010;
+export const SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK = 0xffffffff;
+
+export interface Sdl3AudioSymbols {
+  readonly SDL_Init: (flags: number) => boolean;
+  readonly SDL_OpenAudioDeviceStream: (
+    devid: number,
+    spec: Pointer | null,
+    callback: Pointer | null,
+    userdata: Pointer | null,
+  ) => Pointer | null;
+  readonly SDL_PutAudioStreamData: (stream: Pointer, buf: Pointer, len: number) => boolean;
+  readonly SDL_ResumeAudioStreamDevice: (stream: Pointer) => boolean;
+  readonly SDL_LoadWAV: (
+    path: Pointer,
+    spec: Pointer,
+    audioBuf: Pointer,
+    audioLen: Pointer,
+  ) => boolean;
+  readonly SDL_DestroyAudioStream: (stream: Pointer) => void;
+  readonly SDL_free: (mem: Pointer) => void;
+}
+
+export const SDL3_AUDIO_SYMBOLS: readonly string[] = Object.freeze([
+  "SDL_OpenAudioDeviceStream",
+  "SDL_PutAudioStreamData",
+  "SDL_ResumeAudioStreamDevice",
+  "SDL_LoadWAV",
+  "SDL_DestroyAudioStream",
+  "SDL_free",
+]);
+
+const SDL3_AUDIO_FFI_SPEC = {
+  SDL_Init: { args: [FFIType.u32], returns: FFIType.bool },
+  SDL_OpenAudioDeviceStream: {
+    args: [FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr],
+    returns: FFIType.ptr,
+  },
+  SDL_PutAudioStreamData: {
+    args: [FFIType.ptr, FFIType.ptr, FFIType.i32],
+    returns: FFIType.bool,
+  },
+  SDL_ResumeAudioStreamDevice: {
+    args: [FFIType.ptr],
+    returns: FFIType.bool,
+  },
+  SDL_LoadWAV: {
+    args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr],
+    returns: FFIType.bool,
+  },
+  SDL_DestroyAudioStream: {
+    args: [FFIType.ptr],
+    returns: FFIType.void,
+  },
+  SDL_free: {
+    args: [FFIType.ptr],
+    returns: FFIType.void,
+  },
+} as const;
+
+let cachedAudioLibrary: Sdl3AudioSymbols | null | undefined;
+
+export function tryLoadSdl3Audio(): Sdl3AudioSymbols | null {
+  if (cachedAudioLibrary !== undefined) return cachedAudioLibrary;
+  for (const candidate of getSdl3LibraryCandidates()) {
+    try {
+      const lib = dlopen(candidate, SDL3_AUDIO_FFI_SPEC);
+      cachedAudioLibrary = lib.symbols as unknown as Sdl3AudioSymbols;
+      return cachedAudioLibrary;
+    } catch {
+      // Try next library candidate.
+    }
+  }
+  cachedAudioLibrary = null;
+  return null;
+}
+
+export interface Sdl3AudioPlayer {
+  readonly available: boolean;
+  playWav(filePath: string): boolean;
+  destroy(): void;
+}
+
+export function createSdl3AudioPlayer(overrideSymbols?: Sdl3AudioSymbols | null): Sdl3AudioPlayer {
+  const symbols = overrideSymbols !== undefined ? overrideSymbols : tryLoadSdl3Audio();
+  let initialized = false;
+  let stream: Pointer | null = null;
+  let activeFormat = 0;
+  let activeChannels = 0;
+  let activeFreq = 0;
+
+  return {
+    get available(): boolean {
+      return symbols !== null;
+    },
+    playWav(filePath: string): boolean {
+      if (symbols === null || filePath.length === 0) return false;
+      if (overrideSymbols === undefined && !existsSync(filePath)) return false;
+      if (!initialized) {
+        if (!symbols.SDL_Init(SDL_INIT_AUDIO)) {
+          return false;
+        }
+        initialized = true;
+      }
+
+      const pathCstr = toCStringPointer(filePath);
+      const spec = new Uint32Array(3); // SDL_AudioSpec: { format, channels, freq }
+      const bufSlot = new BigUint64Array(1);
+      const lenSlot = new Uint32Array(1);
+
+      const loaded = symbols.SDL_LoadWAV(
+        pathCstr.ptr,
+        toTypedArrayPointer(spec),
+        toTypedArrayPointer(bufSlot),
+        toTypedArrayPointer(lenSlot),
+      );
+      if (!loaded) return false;
+
+      const wavPtr = readPointerSlot(bufSlot);
+      const wavLen = lenSlot[0] ?? 0;
+      try {
+        if (wavLen <= 0) return false;
+        const fmt = spec[0] ?? 0;
+        const ch = spec[1] ?? 0;
+        const freq = spec[2] ?? 0;
+        if (
+          stream === null ||
+          fmt !== activeFormat ||
+          ch !== activeChannels ||
+          freq !== activeFreq
+        ) {
+          if (stream !== null) {
+            symbols.SDL_DestroyAudioStream(stream);
+            stream = null;
+          }
+          const opened = symbols.SDL_OpenAudioDeviceStream(
+            SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
+            toTypedArrayPointer(spec),
+            null,
+            null,
+          );
+          if (opened === null) return false;
+          stream = opened;
+          activeFormat = fmt;
+          activeChannels = ch;
+          activeFreq = freq;
+        }
+        if (!symbols.SDL_PutAudioStreamData(stream, wavPtr, wavLen)) return false;
+        return symbols.SDL_ResumeAudioStreamDevice(stream);
+      } finally {
+        symbols.SDL_free(wavPtr);
+      }
+    },
+    destroy(): void {
+      if (symbols !== null && stream !== null) {
+        symbols.SDL_DestroyAudioStream(stream);
+        stream = null;
+      }
+      activeFormat = 0;
+      activeChannels = 0;
+      activeFreq = 0;
+    },
+  };
+}

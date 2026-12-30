@@ -2,10 +2,13 @@ import {
   applyCivCommand,
   type CivCommand,
   type CivEvent,
+  CivFactionId,
+  CivNodeKind,
   type CivWorldState,
   deserializeCivWorld,
   generateCivWorld,
   hashCivWorld,
+  listEmbarkSitePreviews,
   serializeCivWorld,
   stepCivDay,
 } from "@adit/civ-core";
@@ -16,9 +19,21 @@ import {
   type LegendsQueryFilter,
   translateCivEventsToSimCommands,
 } from "@adit/protocol";
+import type { NodeId } from "@adit/raws";
 
 export type MacroWorldInboundMsg =
-  | { readonly type: "INIT"; readonly seed: number; readonly nodeCount?: number }
+  | {
+      readonly type: "INIT";
+      readonly seed: number;
+      readonly nodeCount?: number;
+      readonly embarkNodeId?: NodeId;
+    }
+  | {
+      readonly type: "PREVIEW_EMBARK_WORLD";
+      readonly requestId: number;
+      readonly seed: number;
+      readonly nodeCount?: number;
+    }
   | {
       readonly type: "ADVANCE_DAY";
       readonly dayIndex?: number;
@@ -51,11 +66,50 @@ function makeSnapshot() {
 self.onmessage = (event: MessageEvent<MacroWorldInboundMsg>) => {
   const msg = event.data;
 
+  if (msg.type === "PREVIEW_EMBARK_WORLD") {
+    const preview = generateCivWorld({
+      seed: msg.seed,
+      ...(msg.nodeCount !== undefined ? { nodeCount: msg.nodeCount } : {}),
+    });
+    self.postMessage({
+      type: "EMBARK_PREVIEW_READY",
+      requestId: msg.requestId,
+      seed: msg.seed,
+      fortressNodeId: preview.fortressNodeId,
+      sites: listEmbarkSitePreviews(preview),
+    });
+    return;
+  }
+
   if (msg.type === "INIT") {
     civ = generateCivWorld({
       seed: msg.seed,
       ...(msg.nodeCount !== undefined ? { nodeCount: msg.nodeCount } : {}),
     });
+    if (
+      msg.embarkNodeId !== undefined &&
+      msg.embarkNodeId > 0 &&
+      msg.embarkNodeId < civ.nodes.nextId &&
+      civ.nodes.alive[msg.embarkNodeId] === 1 &&
+      msg.embarkNodeId !== civ.fortressNodeId
+    ) {
+      const target = msg.embarkNodeId;
+      civ.fortressNodeId = target;
+      civ.nodes.kind[target] = CivNodeKind.FORTRESS;
+      civ.nodes.factionId[target] = CivFactionId.DWARF;
+      civ.nodes.beaconLevel[target] = 1;
+      civ.playerKnowledgeByNode.set(target, {
+        nodeId: target,
+        knownName: civ.nodes.names[target] ?? `Site #${target}`,
+        knownFactionId: CivFactionId.DWARF,
+        knownKind: CivNodeKind.FORTRESS,
+        knownPop: civ.nodes.pop[target] ?? 7,
+        knownUnrest: civ.nodes.unrest[target] ?? 0,
+        knownStatus: "PEACEFUL",
+        lastReportDay: civ.day,
+        lastHeadline: "Fortress embarked",
+      });
+    }
     self.postMessage({
       type: "READY",
       day: civ.day,

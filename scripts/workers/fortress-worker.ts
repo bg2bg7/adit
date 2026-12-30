@@ -31,7 +31,13 @@ import {
   appendSimEventAnnouncements,
   computeCenteredCameraForWorld,
   createAnnouncementRing,
+  createTimePolicyState,
+  DEFAULT_COMBAT_SLOWDOWN_TICKS,
+  evaluateTimePolicyForEvents,
   resetAnnouncementRing,
+  SPEED_MULTIPLIERS,
+  type SpeedMultiplier,
+  type TimePolicyConfig,
 } from "./fortress-helpers";
 
 export interface FortressWorkerInitMsg {
@@ -54,6 +60,12 @@ export type FortressWorkerInboundMsg =
   | FortressWorkerInitMsg
   | { readonly type: "STEP_ONCE"; readonly count?: number }
   | { readonly type: "SET_PAUSED"; readonly paused: boolean }
+  | { readonly type: "SET_SPEED"; readonly speedMultiplier: SpeedMultiplier }
+  | {
+      readonly type: "SET_TIME_POLICY";
+      readonly autoPauseOnHostileBreach?: boolean;
+      readonly combatSlowdownEnabled?: boolean;
+    }
   | {
       readonly type: "SET_CAMERA";
       readonly camX?: number;
@@ -91,12 +103,23 @@ let zWatches: readonly ZWatchConfig[] = [];
 let latestCivSnapshot: CivUiSnapshot | undefined;
 let timer: ReturnType<typeof setInterval> | null = null;
 const announcementRing = createAnnouncementRing();
+const timePolicyState = createTimePolicyState(1);
+let timePolicyConfig: TimePolicyConfig = {
+  autoPauseOnHostileBreach: true,
+  combatSlowdownEnabled: true,
+  combatSlowdownDurationTicks: DEFAULT_COMBAT_SLOWDOWN_TICKS,
+};
+let tickAccumulator = 0;
 const pendingIpcCommands: Command[] = [];
 const pendingBoundarySimCommands: SimCommand[] = [];
 const pendingDailyCivCommands: CivCommand[] = [];
 
 function publish(): void {
   if (world === null || snapshotBuf === null) return;
+  const effectiveSpeed =
+    timePolicyState.combatSlowdownRemainingTicks > 0
+      ? Math.min(timePolicyState.userSpeed, 0.25)
+      : timePolicyState.userSpeed;
   publishSnapshot(snapshotBuf, createReadonlyWorldView(world), {
     camX,
     camY,
@@ -104,6 +127,11 @@ function publish(): void {
     paused,
     zWatches,
     announcements: announcementRing.entries,
+    speedMultiplier: effectiveSpeed,
+    combatSlowdownActive: timePolicyState.combatSlowdownRemainingTicks > 0,
+    ...(timePolicyState.autoPausedReason !== null
+      ? { autoPausedReason: timePolicyState.autoPausedReason }
+      : {}),
     ...(cursorTile !== undefined ? { cursorTile } : {}),
     ...(latestCivSnapshot !== undefined ? { civ: latestCivSnapshot } : {}),
   });
@@ -130,6 +158,11 @@ function advanceOneTick(): void {
 
   appendSimEventAnnouncements(announcementRing, world, allEvents);
   appendNeedWarningAnnouncements(announcementRing, world);
+  const policyRes = evaluateTimePolicyForEvents(timePolicyState, allEvents, timePolicyConfig);
+  if (policyRes.shouldPause) {
+    paused = true;
+    tickAccumulator = 0;
+  }
 
   const isDayBoundary = world.tick > 0 && world.tick % TICKS_PER_DAY === 0;
   const translatedCiv = translateSimEventsToCivCommands(allEvents, view, isDayBoundary);
@@ -158,6 +191,9 @@ self.onmessage = (event: MessageEvent<FortressWorkerInboundMsg>) => {
       timer = null;
     }
     paused = false;
+    timePolicyState.combatSlowdownRemainingTicks = 0;
+    timePolicyState.autoPausedReason = null;
+    tickAccumulator = 0;
     pendingIpcCommands.length = 0;
     pendingBoundarySimCommands.length = 0;
     pendingDailyCivCommands.length = 0;
@@ -187,7 +223,17 @@ self.onmessage = (event: MessageEvent<FortressWorkerInboundMsg>) => {
     if (intervalMs > 0) {
       timer = setInterval(() => {
         if (!paused) {
-          advanceOneTick();
+          const eff =
+            timePolicyState.combatSlowdownRemainingTicks > 0
+              ? Math.min(timePolicyState.userSpeed, 0.25)
+              : timePolicyState.userSpeed;
+          tickAccumulator += eff;
+          const steps = Math.floor(tickAccumulator);
+          tickAccumulator -= steps;
+          for (let i = 0; i < steps; i++) {
+            advanceOneTick();
+            if (paused) break;
+          }
         }
         publish();
       }, intervalMs);
@@ -216,7 +262,28 @@ self.onmessage = (event: MessageEvent<FortressWorkerInboundMsg>) => {
 
   if (msg.type === "SET_PAUSED") {
     paused = msg.paused;
+    if (!paused) {
+      timePolicyState.autoPausedReason = null;
+    }
     publish();
+    return;
+  }
+
+  if (msg.type === "SET_SPEED") {
+    const valid = SPEED_MULTIPLIERS.includes(msg.speedMultiplier) ? msg.speedMultiplier : 1;
+    timePolicyState.userSpeed = valid;
+    tickAccumulator = 0;
+    publish();
+    return;
+  }
+
+  if (msg.type === "SET_TIME_POLICY") {
+    timePolicyConfig = {
+      autoPauseOnHostileBreach:
+        msg.autoPauseOnHostileBreach ?? timePolicyConfig.autoPauseOnHostileBreach,
+      combatSlowdownEnabled: msg.combatSlowdownEnabled ?? timePolicyConfig.combatSlowdownEnabled,
+      combatSlowdownDurationTicks: timePolicyConfig.combatSlowdownDurationTicks,
+    };
     return;
   }
 

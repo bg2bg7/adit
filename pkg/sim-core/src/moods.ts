@@ -39,6 +39,13 @@ export const ThoughtKind = {
   CRAFTED_ARTIFACT: 16,
   ADMIRED_TREASURY: 17,
   LOST_LEASE: 18,
+  GRIEF_FAMILY: 19,
+  GRIEF_FRIEND: 20,
+  GRIEF_PARTNER: 21,
+  RESCUED_BY_ALLY: 22,
+  RESCUED_ALLY: 23,
+  SEASONAL_FESTIVAL: 24,
+  BONDED_FRIEND: 25,
 } as const;
 export type ThoughtKind = (typeof ThoughtKind)[keyof typeof ThoughtKind];
 

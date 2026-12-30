@@ -114,7 +114,7 @@ export const LABOR_INDEX_BY_TAG: Readonly<Record<LaborTag, number>> = Object.fre
 });
 
 export type WorkshopKind =
-  "WORKSHOP" | "FARM_PLOT" | "FURNITURE" | "TRIGGER" | "BARRIER" | "TRAP" | "PUMP";
+  "WORKSHOP" | "FARM_PLOT" | "FURNITURE" | "TRIGGER" | "BARRIER" | "TRAP" | "PUMP" | "LOGISTICS";
 
 const VALID_MATERIAL_CLASSES: ReadonlySet<string> = new Set<MaterialClass>([
   "FLUX",
@@ -146,6 +146,7 @@ const VALID_WORKSHOP_KINDS: ReadonlySet<string> = new Set<WorkshopKind>([
   "BARRIER",
   "TRAP",
   "PUMP",
+  "LOGISTICS",
 ]);
 
 function isLaborTag(value: string): value is LaborTag {
@@ -175,6 +176,8 @@ export interface ItemTypeDef {
   readonly tags: readonly string[];
   readonly isMiningTool: boolean;
   readonly isWoodcuttingTool: boolean;
+  readonly isCart: boolean;
+  readonly cartCapacity: number;
 }
 
 export interface CreatureTypeDef {
@@ -348,7 +351,7 @@ export function compileRawRegistry(sources: RawTomlSources): RawRegistry {
     const table = itemTables[i];
     if (table === undefined) continue;
     const ctx = `items.toml [[item]] #${i + 1}`;
-    assertExactKeys(table, ["id", "name", "stackable", "maxStack", "tags"], ctx);
+    assertKeys(table, ["id", "name", "stackable", "maxStack", "tags"], ["cartCapacity"], ctx);
     const code = requireString(table, "id", ctx);
     if (code in itemTypeIdByCode) {
       throw new Error(`Duplicate item id "${code}" in ${ctx}`);
@@ -360,6 +363,12 @@ export function compileRawRegistry(sources: RawTomlSources): RawRegistry {
       throw new Error(`Non-stackable item "${code}" in ${ctx} must have maxStack = 1`);
     }
     const tags = requireStringArray(table, "tags", ctx);
+    const cartCapacity =
+      "cartCapacity" in table ? requireNonNegativeInt(table, "cartCapacity", ctx) : 0;
+    const isCart = tags.includes("CART");
+    if (isCart && cartCapacity <= 0) {
+      throw new Error(`Cart item "${code}" in ${ctx} must have positive cartCapacity`);
+    }
     const id = asItemTypeId(i + 1);
     const def: ItemTypeDef = Object.freeze({
       id,
@@ -370,6 +379,8 @@ export function compileRawRegistry(sources: RawTomlSources): RawRegistry {
       tags,
       isMiningTool: tags.includes("MINING_TOOL"),
       isWoodcuttingTool: tags.includes("WOODCUTTING_TOOL"),
+      isCart,
+      cartCapacity,
     });
     itemTypesById.push(def);
     itemTypeIdByCode[code] = id;
@@ -858,6 +869,8 @@ export function computeRawsHash(raws: RawRegistry): string {
     mixStringList(it.tags);
     mixBool(it.isMiningTool);
     mixBool(it.isWoodcuttingTool);
+    mixBool(it.isCart);
+    mixU32(it.cartCapacity);
   }
 
   mixU32(raws.creatureTypesById.length);

@@ -11,7 +11,9 @@ import {
   asWorkshopTypeId,
   asZoneId,
   type BuildingId,
+  type CalendarSeason,
   type CreatureTypeId,
+  getCalendarDate,
   getCreatureTypeDef,
   getItemTypeDef,
   getMaterialDef,
@@ -75,8 +77,10 @@ import {
   activateEconomy,
   checkEconomyAutoActivation,
   computeBedroomBaseRent,
+  countVaultCoins,
   createEconomyState,
   type EconomyState,
+  getMarketItemBasePrice,
   getMarketItemPriceBreakdown,
   ItemStockFlag,
   payJobWage,
@@ -84,6 +88,7 @@ import {
   stepWeeklyEconomyClearing,
   TAVERN_ROUND_PRICE,
   TICKS_PER_DAY,
+  TICKS_PER_SEASON,
   type UnitNobleRole,
 } from "./economy";
 import {
@@ -182,6 +187,17 @@ import {
   growColumnsFromSpecs,
 } from "./soa/schema";
 import {
+  addFriendBond,
+  createSocialStore,
+  ensureSocialCapacity,
+  getUnitSocialBonds,
+  MAX_SOCIAL_FAMILY,
+  MAX_SOCIAL_FRIENDS,
+  MAX_SOCIAL_RIVALS,
+  removeUnitFromSocialGraph,
+  type SocialStore,
+} from "./social";
+import {
   BuildingStatus,
   type BuildingStore,
   countQueuedTasksForWorkOrder,
@@ -216,11 +232,13 @@ import {
   createStockpileStore,
   deleteStockpile,
   getStockpileAtTile,
+  getStockpileDesiredCount,
   isStockpileAlive,
   itemMatchesStockpile,
   removeBoxFromStockpile,
   type StockpilePresetCode,
   type StockpileStore,
+  setStockpileDesiredCount,
 } from "./stores/stockpiles";
 import {
   addWorkOrder,
@@ -282,12 +300,21 @@ import {
 } from "./tables/relations";
 import {
   createReservationTable,
+  getAllReservingJobsForItem,
+  getAvailableItemCount,
+  getItemReservedCount,
+  getPartialReservationCount,
   getReservingJob,
+  hasAnyItemReservation,
+  isItemFullyReserved,
   isResourceReserved,
+  parseResourceKey,
   type ReservationTable,
   ResourceKind,
   releaseAllForJob,
+  releaseItemPartial,
   releaseResource,
+  reserveItemPartial,
   reserveResource,
 } from "./tables/reservation";
 import {
@@ -313,8 +340,18 @@ import {
   yieldBreachGuardForMason,
 } from "./tactics";
 
-export const SIM_SCHEMA_VERSION = 7;
+export const SIM_SCHEMA_VERSION = 9;
+export type WeatherKind = "CLEAR" | "RAIN" | "SNOW";
 export const HAUL_BATCH_SIZE = 10;
+export const CART_HAUL_DISTANCE_THRESHOLD = 15;
+export const NORMAL_BLOCK_HAUL_SLICE = 6;
+export const NORMAL_BOULDER_HAUL_SLICE = 1;
+export const WHEELBARROW_BLOCK_HAUL_SLICE = 15;
+export const HANDCART_BLOCK_HAUL_SLICE = 25;
+export const CART_BOULDER_HAUL_SLICE = 3;
+export const STAGING_TILE_MIN_BLUEPRINT_TILES = 10;
+export const WINCH_HOIST_CRATE_CAPACITY = 20;
+export const WINCH_HOIST_RAISE_TICKS = 30;
 export const WORK_ORDER_EVAL_INTERVAL = 20;
 export const THIRST_THRESHOLD = 400;
 export const HUNGER_THRESHOLD = 500;
@@ -333,6 +370,7 @@ export const UnitFaction = {
   CITIZEN: 0,
   HOSTILE: 1,
   LIVESTOCK: 2,
+  WILDLIFE: 3,
 } as const;
 export type UnitFaction = (typeof UnitFaction)[keyof typeof UnitFaction];
 
@@ -535,7 +573,10 @@ export interface WorldState {
   readonly economy: EconomyState;
   readonly thoughts: ThoughtStore;
   readonly moods: MoodAndArtifactStore;
+  readonly social: SocialStore;
   fortressRenown: number;
+  festivalTicksRemaining: number;
+  weather: WeatherKind;
   readonly activeFluidChunks: Set<number>;
   readonly activeTempTiles: Set<TileIndex>;
   readonly activeAquiferTiles: Set<TileIndex>;
@@ -547,6 +588,8 @@ export interface WorldState {
   readonly constructions: Map<TileIndex, ConstructionPlan>;
   /** Sparse standing surface trees and wild shrubs (plain-data; never overlaps TileFlag/tileMeta). */
   readonly surfacePlants: Map<TileIndex, SurfacePlantEntry>;
+  /** Auto-generated temporary construction staging tiles for >10-tile blueprints. */
+  readonly stagingTiles: Map<TileIndex, ConstructionStagingTile>;
   /** Transient reusable A* scratch buffer (not serialized or hashed). */
   readonly pathScratch: PathScratch;
   /** Non-hashed, non-serialized observational counters reset at the start of every stepWorld(). */
@@ -555,6 +598,13 @@ export interface WorldState {
   readonly pickItemTypeId: ItemTypeId;
   readonly axeItemTypeId: ItemTypeId;
   readonly logItemTypeId: ItemTypeId;
+  readonly blockItemTypeId: ItemTypeId;
+  readonly boulderItemTypeId: ItemTypeId;
+  readonly wheelbarrowItemTypeId: ItemTypeId;
+  readonly handcartItemTypeId: ItemTypeId;
+  readonly chuteInletWorkshopTypeId: WorkshopTypeId;
+  readonly chuteHopperWorkshopTypeId: WorkshopTypeId;
+  readonly winchHoistWorkshopTypeId: WorkshopTypeId;
   readonly oakWoodMaterialId: MaterialId;
   readonly plumpHelmetMaterialId: MaterialId;
   readonly embarkWagonWorkshopTypeId: WorkshopTypeId;
@@ -592,6 +642,13 @@ export interface WorldState {
   readonly goldMaterialId: MaterialId;
 }
 
+export interface ConstructionStagingTile {
+  readonly tileIndex: TileIndex;
+  readonly blueprintTiles: TileIndex[];
+  readonly desiredCount: number;
+  readonly itemTypeId: ItemTypeId;
+}
+
 export type ReadonlyWorldState = {
   readonly schemaVersion: number;
   readonly tick: number;
@@ -614,7 +671,10 @@ export type ReadonlyWorldState = {
   readonly economy: EconomyState;
   readonly thoughts: ThoughtStore;
   readonly moods: MoodAndArtifactStore;
+  readonly social: SocialStore;
   readonly fortressRenown: number;
+  readonly festivalTicksRemaining: number;
+  readonly weather: WeatherKind;
   readonly activeFluidChunks: ReadonlySet<number>;
   readonly activeTempTiles: ReadonlySet<TileIndex>;
   readonly activeAquiferTiles: ReadonlySet<TileIndex>;
@@ -623,6 +683,7 @@ export type ReadonlyWorldState = {
   readonly designatedTiles: ReadonlySet<TileIndex>;
   readonly constructions: ReadonlyMap<TileIndex, ConstructionPlan>;
   readonly surfacePlants: ReadonlyMap<TileIndex, SurfacePlantEntry>;
+  readonly stagingTiles: ReadonlyMap<TileIndex, ConstructionStagingTile>;
 };
 
 export type DebugEntityKind =
@@ -681,7 +742,9 @@ export type DebugEntityKind =
   | "BOLT"
   | "WARHORN"
   | "POLEARM"
-  | "AXE";
+  | "AXE"
+  | "WHEELBARROW"
+  | "HANDCART";
 
 export type SimCommand =
   | {
@@ -778,6 +841,11 @@ export type SimCommand =
   | {
       readonly kind: "DeleteStockpile";
       readonly stockpileId: StockpileId;
+    }
+  | {
+      readonly kind: "SetStockpileDesiredCount";
+      readonly stockpileId: StockpileId;
+      readonly desiredCount: number;
     }
   | {
       readonly kind: "CreateZone";
@@ -1357,6 +1425,45 @@ export type SimEvent =
       readonly breachId: number;
       readonly tile: TileIndex;
       readonly layer: StratumLayer;
+    }
+  | {
+      readonly kind: "SeasonalFestival";
+      readonly tick: number;
+      readonly season: CalendarSeason;
+      readonly year: number;
+      readonly participants: number;
+    }
+  | {
+      readonly kind: "SpringSnowmelt";
+      readonly tick: number;
+      readonly year: number;
+      readonly boostedTiles: number;
+    }
+  | {
+      readonly kind: "AutumnTradeSettlement";
+      readonly tick: number;
+      readonly year: number;
+      readonly exportedItems: number;
+      readonly treasuryDelta: number;
+      readonly treasury: number;
+    }
+  | {
+      readonly kind: "QuarterlyAudit";
+      readonly tick: number;
+      readonly year: number;
+      readonly season: CalendarSeason;
+      readonly treasury: number;
+      readonly rentCollected: number;
+      readonly salesTaxCollected: number;
+      readonly vaultCoins: number;
+      readonly occupiedBedrooms: number;
+      readonly vacantBedrooms: number;
+    }
+  | {
+      readonly kind: "WeatherChanged";
+      readonly tick: number;
+      readonly weather: WeatherKind;
+      readonly season: CalendarSeason;
     };
 
 export function createWorld(options: {
@@ -1438,7 +1545,10 @@ export function createWorld(options: {
     economy: createEconomyState(),
     thoughts: createThoughtStore(initialUnitCap),
     moods: createMoodAndArtifactStore(),
+    social: createSocialStore(initialUnitCap),
     fortressRenown: 0,
+    festivalTicksRemaining: 0,
+    weather: "CLEAR",
     activeFluidChunks: new Set<number>(),
     activeTempTiles: new Set<TileIndex>(),
     activeAquiferTiles: new Set<TileIndex>(),
@@ -1447,11 +1557,19 @@ export function createWorld(options: {
     designatedTiles: new Set<TileIndex>(),
     constructions: new Map<TileIndex, ConstructionPlan>(),
     surfacePlants: new Map<TileIndex, SurfacePlantEntry>(),
+    stagingTiles: new Map<TileIndex, ConstructionStagingTile>(),
     pathScratch: createPathScratch(grid.tileCount),
     tickDiagnostics: { hellAiTicks: 0, hellFluidTicks: 0, hellTempTicks: 0 },
     pickItemTypeId: requireItemTypeId(raws, "PICK"),
     axeItemTypeId: requireItemTypeId(raws, "AXE"),
     logItemTypeId: requireItemTypeId(raws, "LOG"),
+    blockItemTypeId: requireItemTypeId(raws, "BLOCK"),
+    boulderItemTypeId: requireItemTypeId(raws, "BOULDER"),
+    wheelbarrowItemTypeId: requireItemTypeId(raws, "WHEELBARROW"),
+    handcartItemTypeId: requireItemTypeId(raws, "HANDCART"),
+    chuteInletWorkshopTypeId: requireWorkshopTypeId(raws, "CHUTE_INLET"),
+    chuteHopperWorkshopTypeId: requireWorkshopTypeId(raws, "CHUTE_HOPPER"),
+    winchHoistWorkshopTypeId: requireWorkshopTypeId(raws, "WINCH_HOIST"),
     oakWoodMaterialId: requireMaterialId(raws, "OAK_WOOD"),
     plumpHelmetMaterialId: requireMaterialId(raws, "PLUMP_HELMET"),
     embarkWagonWorkshopTypeId: requireWorkshopTypeId(raws, "EMBARK_WAGON"),
@@ -1497,6 +1615,7 @@ function ensureUnitCapacity(world: WorldState, minCap: number): void {
   world.units.columns = growColumnsFromSpecs(UNIT_COLUMN_SPECS, world.units.columns, nextCap);
   world.units.capacity = nextCap;
   ensureThoughtCapacity(world.thoughts, nextCap);
+  ensureSocialCapacity(world.social, nextCap);
 }
 
 function ensureItemCapacity(world: WorldState, minCap: number): void {
@@ -1522,14 +1641,15 @@ function makeRegionChangeListener(world: WorldState) {
     for (const itemId of items) {
       if (getU8(world.items.columns.alive, itemId) === 0) continue;
       const itemTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, itemId));
-      const reserved = isResourceReserved(world.reservations, ResourceKind.ITEM, itemId);
+      const count = getU32(world.items.columns.count, itemId);
+      const fullyReserved = isItemFullyReserved(world.reservations, itemId, count);
       moveIndexEntryOnRegionChange(
         world.placement,
         itemId,
         itemTypeId,
         oldRegion,
         newRegion,
-        reserved,
+        fullyReserved,
       );
     }
   };
@@ -1583,10 +1703,17 @@ export function spawnUnit(
   ensureUnitCapacity(world, id + 1);
   const isHostile = def.tags.includes("HOSTILE");
   const isLivestock = def.tags.includes("LIVESTOCK");
+  const isWildlife = def.tags.includes("WILDLIFE");
   const faction =
     options?.faction ??
-    (isHostile ? UnitFaction.HOSTILE : isLivestock ? UnitFaction.LIVESTOCK : UnitFaction.CITIZEN);
-  const maxHp = options?.hp ?? (isHostile ? 40 : isLivestock ? 30 : 100);
+    (isHostile
+      ? UnitFaction.HOSTILE
+      : isLivestock
+        ? UnitFaction.LIVESTOCK
+        : isWildlife
+          ? UnitFaction.WILDLIFE
+          : UnitFaction.CITIZEN);
+  const maxHp = options?.hp ?? (isHostile ? 40 : isLivestock || isWildlife ? 30 : 100);
   const c = world.units.columns;
   c.alive[id] = 1;
   c.creatureTypeId[id] = creatureTypeId;
@@ -1698,6 +1825,7 @@ export function spawnOrMergeItemOnTile(
       const curCount = getU32(world.items.columns.count, existingId);
       if (curCount + count <= typeDef.maxStack) {
         world.items.columns.count[existingId] = curCount + count;
+        syncItemFreeIndex(world, existingId);
         return existingId;
       }
     }
@@ -1766,8 +1894,9 @@ export function mergeOrPlaceItemOnTile(
   let count = getU32(world.items.columns.count, itemId);
   const typeDef = getItemTypeDef(world.raws, itemTypeId);
   const newRegion = getTileRegion(world.regions, targetIdx);
+  const itemHasRes = isReserved || hasAnyItemReservation(world.reservations, itemId);
 
-  if (!isReserved && typeDef.stackable && artifactId === 0) {
+  if (!itemHasRes && typeDef.stackable && artifactId === 0) {
     for (const otherId of getItemsOnTile(world.placement, targetIdx)) {
       if (otherId === itemId) continue;
       if (getU8(world.items.columns.alive, otherId) === 0) continue;
@@ -1784,16 +1913,224 @@ export function mergeOrPlaceItemOnTile(
         removeItemPlacement(world.placement, itemId, itemTypeId, oldRegion);
         world.items.columns.alive[itemId] = 0;
         world.items.columns.count[itemId] = 0;
+        syncItemFreeIndex(world, otherId);
         return otherId;
       }
       world.items.columns.count[otherId] = typeDef.maxStack;
       count -= space;
       world.items.columns.count[itemId] = count;
+      syncItemFreeIndex(world, otherId);
     }
   }
 
-  placeItemOnTile(world.placement, itemId, itemTypeId, targetIdx, oldRegion, newRegion, isReserved);
+  const fullyReserved = isReserved || isItemFullyReserved(world.reservations, itemId, count);
+  placeItemOnTile(
+    world.placement,
+    itemId,
+    itemTypeId,
+    targetIdx,
+    oldRegion,
+    newRegion,
+    fullyReserved,
+  );
   return itemId;
+}
+
+function syncItemFreeIndex(world: WorldState, itemId: ItemId): void {
+  if (itemId <= NO_ITEM || itemId >= world.items.nextId) return;
+  if (getU8(world.items.columns.alive, itemId) === 0) return;
+  if (getItemLocationKind(world.placement, itemId) !== LocationKind.ON_TILE) return;
+  const itemTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, itemId));
+  const count = getU32(world.items.columns.count, itemId);
+  const tileIdx = asTileIndex(getI32(world.placement.locationTarget, itemId));
+  const regionId = getTileRegion(world.regions, tileIdx);
+  if (regionId === NO_REGION || isItemFullyReserved(world.reservations, itemId, count)) {
+    removeFreeItemFromIndex(world.placement, itemId, itemTypeId, regionId);
+  } else {
+    addFreeItemToIndex(world.placement, itemId, itemTypeId, regionId);
+  }
+}
+
+function reserveItemForJob(
+  world: WorldState,
+  jobId: JobId,
+  itemId: ItemId,
+  qty: number,
+  regionId: RegionId,
+): boolean {
+  if (itemId <= NO_ITEM || itemId >= world.items.nextId) return false;
+  if (getU8(world.items.columns.alive, itemId) === 0) return false;
+  const itemTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, itemId));
+  const typeDef = getItemTypeDef(world.raws, itemTypeId);
+  const curCount = getU32(world.items.columns.count, itemId);
+  if (typeDef.stackable) {
+    if (!reserveItemPartial(world.reservations, jobId, itemId, qty, curCount)) {
+      return false;
+    }
+    if (isItemFullyReserved(world.reservations, itemId, curCount)) {
+      removeFreeItemFromIndex(world.placement, itemId, itemTypeId, regionId);
+    }
+    return true;
+  }
+  if (!reserveResource(world.reservations, jobId, ResourceKind.ITEM, itemId)) {
+    return false;
+  }
+  removeFreeItemFromIndex(world.placement, itemId, itemTypeId, regionId);
+  return true;
+}
+
+function getHaulSliceLimit(
+  world: WorldState,
+  itemTypeId: ItemTypeId,
+  cartItemTypeId: ItemTypeId = NO_ITEM_TYPE,
+): number {
+  const typeDef = getItemTypeDef(world.raws, itemTypeId);
+  if (cartItemTypeId !== NO_ITEM_TYPE) {
+    const cartDef = getItemTypeDef(world.raws, cartItemTypeId);
+    const cap = Math.max(1, cartDef.cartCapacity);
+    if (itemTypeId === world.boulderItemTypeId) return CART_BOULDER_HAUL_SLICE;
+    if (itemTypeId === world.logItemTypeId) {
+      return cartItemTypeId === world.handcartItemTypeId ? 5 : 3;
+    }
+    if (!typeDef.stackable) return CART_BOULDER_HAUL_SLICE;
+    return cap;
+  }
+  if (!typeDef.stackable) return 1;
+  if (itemTypeId === world.boulderItemTypeId) return NORMAL_BOULDER_HAUL_SLICE;
+  if (itemTypeId === world.logItemTypeId) return 1;
+  if (itemTypeId === world.blockItemTypeId) return NORMAL_BLOCK_HAUL_SLICE;
+  return HAUL_BATCH_SIZE;
+}
+
+function pickUpReservedItem(
+  world: WorldState,
+  jobId: JobId,
+  unitId: UnitId,
+  sourceItemId: ItemId,
+  regionId: RegionId,
+): ItemId {
+  if (sourceItemId === NO_ITEM || getU8(world.items.columns.alive, sourceItemId) === 0) {
+    return sourceItemId;
+  }
+  if (getItemLocationKind(world.placement, sourceItemId) !== LocationKind.ON_TILE) {
+    return sourceItemId;
+  }
+  const itemTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, sourceItemId));
+  const partialQty = getPartialReservationCount(world.reservations, jobId, sourceItemId);
+  if (partialQty > 0) {
+    const curCount = getU32(world.items.columns.count, sourceItemId);
+    releaseItemPartial(world.reservations, jobId, sourceItemId, partialQty);
+    if (partialQty < curCount) {
+      world.items.columns.count[sourceItemId] = curCount - partialQty;
+      syncItemFreeIndex(world, sourceItemId);
+      const splitId = asItemId(world.items.nextId++);
+      ensureItemCapacity(world, splitId + 1);
+      const c = world.items.columns;
+      c.alive[splitId] = 1;
+      c.itemTypeId[splitId] = itemTypeId;
+      c.materialId[splitId] = getU16(c.materialId, sourceItemId);
+      c.count[splitId] = partialQty;
+      c.quality[splitId] = getU8(c.quality, sourceItemId);
+      c.stockFlags[splitId] = getU8(c.stockFlags, sourceItemId);
+      c.artifactId[splitId] = getU16(c.artifactId, sourceItemId);
+      placeItemHeldByUnit(world.placement, splitId, itemTypeId, unitId, NO_REGION);
+      reserveResource(world.reservations, jobId, ResourceKind.ITEM, splitId);
+      return splitId;
+    }
+    reserveResource(world.reservations, jobId, ResourceKind.ITEM, sourceItemId);
+    placeItemHeldByUnit(world.placement, sourceItemId, itemTypeId, unitId, regionId);
+    return sourceItemId;
+  }
+  placeItemHeldByUnit(world.placement, sourceItemId, itemTypeId, unitId, regionId);
+  return sourceItemId;
+}
+
+function buildingAllowsOpenSpace(code: string): boolean {
+  return code === "DRAWBRIDGE" || code === "CHUTE_INLET" || code === "WINCH_HOIST";
+}
+
+function createAutoStagingTileForBlueprint(
+  world: WorldState,
+  blueprintTiles: readonly TileIndex[],
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  minZ: number,
+): TileIndex | null {
+  const bpSet = new Set<TileIndex>(blueprintTiles);
+  let entryTile: TileIndex | null = null;
+
+  const isValidStagingCandidate = (x: number, y: number, z: number): TileIndex | null => {
+    if (!inBounds(world.grid, x, y, z)) return null;
+    if (!isTileWalkable(world.grid, x, y, z)) return null;
+    const idx = coordsToIndex(world.grid, x, y, z);
+    if (bpSet.has(idx)) return null;
+    if (world.constructions.has(idx)) return null;
+    if (world.stagingTiles.has(idx)) return null;
+    const bId = getBuildingAtTile(world.buildings, idx);
+    if (bId !== NO_BUILDING && isBuildingAlive(world.buildings, bId)) return null;
+    return idx;
+  };
+
+  for (let y = minY - 1; y <= maxY + 1 && entryTile === null; y++) {
+    for (let x = minX - 1; x <= maxX + 1 && entryTile === null; x++) {
+      if (x >= minX && x <= maxX && y >= minY && y <= maxY) continue;
+      entryTile = isValidStagingCandidate(x, y, minZ);
+    }
+  }
+
+  if (entryTile === null) {
+    const dirs: readonly (readonly [number, number])[] = [
+      [-1, 0],
+      [1, 0],
+      [0, -1],
+      [0, 1],
+    ];
+    for (const bpTile of blueprintTiles) {
+      const bx = indexToX(world.grid, bpTile);
+      const by = indexToY(world.grid, bpTile);
+      const bz = indexToZ(world.grid, bpTile);
+      for (const [dx, dy] of dirs) {
+        const cand = isValidStagingCandidate(bx + dx, by + dy, bz);
+        if (cand !== null) {
+          entryTile = cand;
+          break;
+        }
+      }
+      if (entryTile !== null) break;
+    }
+  }
+
+  if (entryTile === null) return null;
+  const sortedBp = [...blueprintTiles].sort((a, b) => a - b);
+  world.stagingTiles.set(entryTile, {
+    tileIndex: entryTile,
+    blueprintTiles: sortedBp,
+    desiredCount: Math.max(12, Math.min(60, sortedBp.length)),
+    itemTypeId: world.blockItemTypeId,
+  });
+  return entryTile;
+}
+
+function pruneStagingTilesForCompletedBlueprintTile(
+  world: WorldState,
+  completedTile: TileIndex,
+): void {
+  if (world.stagingTiles.size === 0) return;
+  for (const [stTile, entry] of world.stagingTiles) {
+    let writeIdx = 0;
+    for (let i = 0; i < entry.blueprintTiles.length; i++) {
+      const t = entry.blueprintTiles[i];
+      if (t !== undefined && t !== completedTile && world.constructions.has(t)) {
+        entry.blueprintTiles[writeIdx++] = t;
+      }
+    }
+    entry.blueprintTiles.length = writeIdx;
+    if (writeIdx === 0) {
+      world.stagingTiles.delete(stTile);
+    }
+  }
 }
 
 export function consumeItem(world: WorldState, itemId: ItemId, amount: number): void {
@@ -1827,8 +2164,9 @@ function dropLooseItemsFromOpenSpace(world: WorldState, x: number, y: number, z:
 
   for (const itemId of items) {
     if (getU8(world.items.columns.alive, itemId) === 0) continue;
-    const reserved = isResourceReserved(world.reservations, ResourceKind.ITEM, itemId);
-    mergeOrPlaceItemOnTile(world, itemId, targetIdx, oldRegion, reserved);
+    const count = getU32(world.items.columns.count, itemId);
+    const fullyReserved = isItemFullyReserved(world.reservations, itemId, count);
+    mergeOrPlaceItemOnTile(world, itemId, targetIdx, oldRegion, fullyReserved);
   }
 }
 
@@ -1967,15 +2305,7 @@ function releaseJobAndReindexItems(world: WorldState, jobId: JobId): void {
   const released = releaseAllForJob(world.reservations, jobId);
   for (const ref of released) {
     if (ref.kind === ResourceKind.ITEM) {
-      const itemId = asItemId(ref.id);
-      if (itemId < world.items.nextId && getU8(world.items.columns.alive, itemId) === 1) {
-        if (getItemLocationKind(world.placement, itemId) === LocationKind.ON_TILE) {
-          const itemTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, itemId));
-          const tileIdx = asTileIndex(getI32(world.placement.locationTarget, itemId));
-          const regionId = getTileRegion(world.regions, tileIdx);
-          addFreeItemToIndex(world.placement, itemId, itemTypeId, regionId);
-        }
-      }
+      syncItemFreeIndex(world, asItemId(ref.id));
     }
   }
 }
@@ -1985,8 +2315,9 @@ function dropUnitHeldItems(world: WorldState, unitId: UnitId): void {
   const held = [...(world.placement.itemsHeldByUnit.get(unitId) ?? [])];
   for (const itemId of held) {
     if (getU8(world.items.columns.alive, itemId) === 0) continue;
-    const reserved = isResourceReserved(world.reservations, ResourceKind.ITEM, itemId);
-    mergeOrPlaceItemOnTile(world, itemId, unitTile, NO_REGION, reserved);
+    const count = getU32(world.items.columns.count, itemId);
+    const fullyReserved = isItemFullyReserved(world.reservations, itemId, count);
+    mergeOrPlaceItemOnTile(world, itemId, unitTile, NO_REGION, fullyReserved);
   }
 }
 
@@ -2001,8 +2332,9 @@ function cancelJob(
   const unitId = asUnitId(getU32(jc.unitId, jobId));
   const targetTile = asTileIndex(getU32(jc.targetTile, jobId));
   const carriedItem = asItemId(getU32(jc.itemId, jobId));
+  const carriedTool = asItemId(getU32(jc.toolItemId, jobId));
 
-  // If unit was carrying job item(s), drop them on the unit's tile before releasing reservation.
+  // If unit was carrying job item(s) or a cart tool, drop them on the unit's tile before releasing reservation.
   const dropCarriedJobItem = (itemId: ItemId): void => {
     if (
       unitId !== NO_UNIT &&
@@ -2024,6 +2356,7 @@ function cancelJob(
     }
   };
   dropCarriedJobItem(carriedItem);
+  dropCarriedJobItem(carriedTool);
   const extras = world.jobs.extraInputs.get(jobId);
   if (extras !== undefined) {
     for (const extraId of extras) {
@@ -2078,6 +2411,31 @@ function killUnit(world: WorldState, unitId: UnitId, events: SimEvent[]): void {
   const resJob = getReservingJob(world.reservations, ResourceKind.UNIT, unitId);
   if (resJob !== NO_JOB) {
     cancelJob(world, resJob, "INVALID_TARGET", events);
+  }
+  const factionBeforeDeath = getU8(uc.faction, unitId) as UnitFaction;
+  if (factionBeforeDeath === UnitFaction.CITIZEN) {
+    // Capture social graph + active RelationTable partners & squadmates BEFORE cleanup.
+    const bonds = getUnitSocialBonds(world, unitId);
+    const grieved = new Set<UnitId>();
+    for (const fId of bonds.family) {
+      if (grieved.has(fId)) continue;
+      grieved.add(fId);
+      recordThought(world, fId, ThoughtKind.GRIEF_FAMILY, -28, 3600);
+      uc.stress[fId] = Math.min(1000, getU16(uc.stress, fId) + 120);
+    }
+    for (const frId of bonds.friends) {
+      if (grieved.has(frId)) continue;
+      grieved.add(frId);
+      recordThought(world, frId, ThoughtKind.GRIEF_FRIEND, -18, 2400);
+      uc.stress[frId] = Math.min(1000, getU16(uc.stress, frId) + 70);
+    }
+    for (const pId of bonds.partners) {
+      if (grieved.has(pId)) continue;
+      grieved.add(pId);
+      recordThought(world, pId, ThoughtKind.GRIEF_PARTNER, -20, 2400);
+      uc.stress[pId] = Math.min(1000, getU16(uc.stress, pId) + 80);
+    }
+    removeUnitFromSocialGraph(world, unitId);
   }
   const sqId = getU16(uc.squadId, unitId) as SquadId;
   if (sqId !== NO_SQUAD) {
@@ -2620,12 +2978,12 @@ export function syncBarrierTileFlagsAndRegions(
     const items = [...getItemsOnTile(world.placement, idx)];
     for (const itemId of items) {
       if (getU8(world.items.columns.alive, itemId) === 0) continue;
-      const reserved = isResourceReserved(world.reservations, ResourceKind.ITEM, itemId);
+      const count = getU32(world.items.columns.count, itemId);
+      const fullyReserved = isItemFullyReserved(world.reservations, itemId, count);
       if (safeTile !== null && safeTile !== idx && isTileWalkableAt(world.grid, safeTile)) {
-        mergeOrPlaceItemOnTile(world, itemId, safeTile, NO_REGION, reserved);
+        mergeOrPlaceItemOnTile(world, itemId, safeTile, NO_REGION, fullyReserved);
       } else {
-        if (reserved) {
-          const rj = getReservingJob(world.reservations, ResourceKind.ITEM, itemId);
+        for (const rj of getAllReservingJobsForItem(world.reservations, itemId)) {
           if (rj !== NO_JOB) cancelJob(world, rj, "INVALID_TARGET", events);
         }
         consumeItem(world, itemId, 999999);
@@ -2720,13 +3078,21 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
       const minZ = Math.max(0, Math.min(cmd.z0, cmd.z1));
       const maxZ = Math.min(world.grid.depth - 1, Math.max(cmd.z0, cmd.z1));
       const prioritySeal = cmd.prioritySeal === true;
+      const designatedInBox: TileIndex[] = [];
 
       for (let z = minZ; z <= maxZ; z++) {
         for (let y = minY; y <= maxY; y++) {
           for (let x = minX; x <= maxX; x++) {
             applyConstructionDesignation(world, x, y, z, cmd.constructKind, prioritySeal, events);
+            const tileIdx = coordsToIndex(world.grid, x, y, z);
+            if (world.constructions.has(tileIdx)) {
+              designatedInBox.push(tileIdx);
+            }
           }
         }
+      }
+      if (designatedInBox.length > STAGING_TILE_MIN_BLUEPRINT_TILES) {
+        createAutoStagingTileForBlueprint(world, designatedInBox, minX, maxX, minY, maxY, minZ);
       }
       break;
     }
@@ -2735,6 +3101,7 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
       if (!inBounds(world.grid, cmd.x, cmd.y, cmd.z)) break;
       const tileIdx = coordsToIndex(world.grid, cmd.x, cmd.y, cmd.z);
       world.constructions.delete(tileIdx);
+      pruneStagingTilesForCompletedBlueprintTile(world, tileIdx);
       setTilePrioritySealAt(world.grid, tileIdx, false);
       const jobId = getReservingJob(world.reservations, ResourceKind.TILE, tileIdx);
       if (jobId !== NO_JOB && getU8(world.jobs.columns.kind, jobId) === JobKind.CONSTRUCT_TERRAIN) {
@@ -2852,6 +3219,8 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
           WARHORN: "LIMESTONE",
           POLEARM: "STEEL",
           AXE: "IRON",
+          WHEELBARROW: "OAK_WOOD",
+          HANDCART: "OAK_WOOD",
         };
         const mat = requireMaterialId(world.raws, cmd.materialCode ?? defaultMat[cmd.entityKind]);
         const itemType = requireItemTypeId(world.raws, cmd.entityKind);
@@ -2933,6 +3302,11 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
 
     case "DeleteStockpile": {
       deleteStockpile(world.stockpiles, cmd.stockpileId);
+      break;
+    }
+
+    case "SetStockpileDesiredCount": {
+      setStockpileDesiredCount(world.stockpiles, cmd.stockpileId, cmd.desiredCount);
       break;
     }
 
@@ -3031,7 +3405,7 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
       const width = resizable ? Math.max(1, cmd.width ?? wsDef.width) : wsDef.width;
       const height = resizable ? Math.max(1, cmd.height ?? wsDef.height) : wsDef.height;
       const reqSmooth = cmd.requiresSmoothedFloor ?? wsDef.requiresSmoothedFloor;
-      const allowOpenSpace = wsDef.code === "DRAWBRIDGE";
+      const allowOpenSpace = buildingAllowsOpenSpace(wsDef.code);
       createBuildingRecord(
         world.buildings,
         world.grid,
@@ -3447,9 +3821,10 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
         const next = cmd.mode === "SET" ? mask : cmd.mode === "ADD" ? cur | mask : cur & ~mask;
         world.items.columns.stockFlags[itemId] = next & 0x07;
         if ((next & RESTRICTED_SHOP_MASK) !== 0) {
-          const rj = getReservingJob(world.reservations, ResourceKind.ITEM, itemId);
-          if (rj !== NO_JOB && getU8(world.jobs.columns.kind, rj) === JobKind.SHOP_LUXURY) {
-            cancelJob(world, rj, "INVALID_TARGET", events);
+          for (const rj of getAllReservingJobsForItem(world.reservations, itemId)) {
+            if (getU8(world.jobs.columns.kind, rj) === JobKind.SHOP_LUXURY) {
+              cancelJob(world, rj, "INVALID_TARGET", events);
+            }
           }
         }
       };
@@ -3590,7 +3965,7 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
           if (getU8(world.items.columns.alive, itemId) === 0) continue;
           if (getU16(world.items.columns.artifactId, itemId) !== 0) continue;
           if (getItemLocationKind(world.placement, itemId) !== LocationKind.ON_TILE) continue;
-          if (isResourceReserved(world.reservations, ResourceKind.ITEM, itemId)) continue;
+          if (hasAnyItemReservation(world.reservations, itemId)) continue;
           if ((getU8(world.items.columns.stockFlags, itemId) & ItemStockFlag.FOR_EXPORT) === 0) {
             continue;
           }
@@ -3929,17 +4304,19 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
           const itemId = asItemId(rawId);
           if (getU8(world.items.columns.alive, itemId) === 0) continue;
           if (getItemLocationKind(world.placement, itemId) !== LocationKind.ON_TILE) continue;
-          if (isResourceReserved(world.reservations, ResourceKind.ITEM, itemId)) continue;
+          const cnt = getU32(world.items.columns.count, itemId);
+          const avail = getAvailableItemCount(world.reservations, itemId, cnt);
+          if (avail <= 0) continue;
           const itType = getU16(world.items.columns.itemTypeId, itemId);
           if (itType !== blockType && itType !== boulderType) continue;
-          const cnt = getU32(world.items.columns.count, itemId);
-          const take = Math.min(cnt, remaining);
+          const take = Math.min(avail, remaining);
           consumeList.push({ itemId, take });
           remaining -= take;
         }
         if (remaining > 0) break;
         for (const c of consumeList) {
           consumeItem(world, c.itemId, c.take);
+          syncItemFreeIndex(world, c.itemId);
         }
       }
       events.push({
@@ -4088,7 +4465,7 @@ function evaluateBuildingPlans(world: WorldState, events: SimEvent[]): void {
     const h = getU8(bc.height, bId);
     const reqSmooth = getU8(bc.requiresSmoothedFloor, bId) === 1;
 
-    const allowOpenSpace = wsDef.code === "DRAWBRIDGE";
+    const allowOpenSpace = buildingAllowsOpenSpace(wsDef.code);
     let tilesOk = true;
     for (let dy = 0; dy < h && tilesOk; dy++) {
       for (let dx = 0; dx < w && tilesOk; dx++) {
@@ -4573,13 +4950,49 @@ function findClosestFreeItemOfTypeInRegion(
   for (const itemId of bucket) {
     if (excludeIds?.has(itemId)) continue;
     if (getU8(world.items.columns.alive, itemId) === 0) continue;
-    if (getU32(world.items.columns.count, itemId) < minCount) continue;
+    const avail = getAvailableItemCount(
+      world.reservations,
+      itemId,
+      getU32(world.items.columns.count, itemId),
+    );
+    if (avail < minCount) continue;
     if (!itemMatchesMaterialFilter(world, itemId, materialFilter)) continue;
     const itemTile = asTileIndex(getItemLocationTarget(world.placement, itemId));
     const d = manhattan3D(world.grid, fromTile, itemTile);
     if (d < bestDist || (d === bestDist && itemId < bestId)) {
       bestDist = d;
       bestId = itemId;
+    }
+  }
+  return bestId;
+}
+
+function findClosestFreeCartInRegion(
+  world: WorldState,
+  regionId: RegionId,
+  fromTile: TileIndex,
+): ItemId {
+  let bestId: ItemId = NO_ITEM;
+  let bestDist = 0x7fffffff;
+  let bestCap = 0;
+  const cartTypes = [world.handcartItemTypeId, world.wheelbarrowItemTypeId] as const;
+  for (const cartTypeId of cartTypes) {
+    const bucket = world.placement.freeItemsByTypeAndRegion.get(cartTypeId)?.get(regionId);
+    if (bucket === undefined || bucket.size === 0) continue;
+    const cap = getItemTypeDef(world.raws, cartTypeId).cartCapacity;
+    for (const itemId of bucket) {
+      if (getU8(world.items.columns.alive, itemId) === 0) continue;
+      if (hasAnyItemReservation(world.reservations, itemId)) continue;
+      const itemTile = asTileIndex(getItemLocationTarget(world.placement, itemId));
+      const d = manhattan3D(world.grid, fromTile, itemTile);
+      if (
+        d < bestDist ||
+        (d === bestDist && (cap > bestCap || (cap === bestCap && itemId < bestId)))
+      ) {
+        bestDist = d;
+        bestCap = cap;
+        bestId = itemId;
+      }
     }
   }
   return bestId;
@@ -4696,12 +5109,381 @@ function findMarketDestination(
   return bestTile;
 }
 
+interface HaulDestination {
+  readonly destTile: TileIndex;
+  readonly buildingId: BuildingId;
+  readonly isUnreservedDest: boolean;
+  readonly maxDeliver?: number;
+}
+
+function findLinkedChuteHopper(
+  world: WorldState,
+  inletId: BuildingId,
+): { readonly hopperId: BuildingId; readonly hopperTile: TileIndex } | null {
+  if (!isBuildingAlive(world.buildings, inletId)) return null;
+  const bc = world.buildings.columns;
+  const ox = getU16(bc.originX, inletId);
+  const oy = getU16(bc.originY, inletId);
+  const oz = getU16(bc.originZ, inletId);
+  if (getTileShape(world.grid, ox, oy, oz) !== TileShape.OPEN_SPACE) {
+    return null;
+  }
+  for (let z = oz - 1; z >= 0; z--) {
+    const tIdx = coordsToIndex(world.grid, ox, oy, z);
+    const bId = getBuildingAtTile(world.buildings, tIdx);
+    if (
+      bId !== NO_BUILDING &&
+      isBuildingAlive(world.buildings, bId) &&
+      getU8(bc.status, bId) === BuildingStatus.COMPLETE &&
+      asWorkshopTypeId(getU16(bc.workshopTypeId, bId)) === world.chuteHopperWorkshopTypeId
+    ) {
+      return { hopperId: bId, hopperTile: tIdx };
+    }
+    if (getTileShape(world.grid, ox, oy, z) !== TileShape.OPEN_SPACE) {
+      return null;
+    }
+  }
+  return null;
+}
+
+function transferItemDownChute(
+  world: WorldState,
+  itemId: ItemId,
+  inletId: BuildingId,
+  fallbackTile: TileIndex,
+): void {
+  const linked = findLinkedChuteHopper(world, inletId);
+  const targetTile = linked !== null ? linked.hopperTile : fallbackTile;
+  mergeOrPlaceItemOnTile(world, itemId, targetTile, NO_REGION, false);
+}
+
+function resolveWinchHoistShaft(
+  world: WorldState,
+  hoistId: BuildingId,
+): {
+  readonly bottomTile: TileIndex;
+  readonly topZ: number;
+  readonly unloadTile: TileIndex;
+} | null {
+  if (!isBuildingAlive(world.buildings, hoistId)) return null;
+  const bc = world.buildings.columns;
+  const ox = getU16(bc.originX, hoistId);
+  const oy = getU16(bc.originY, hoistId);
+  const oz = getU16(bc.originZ, hoistId);
+  const dirs: readonly (readonly [number, number])[] = [
+    [-1, 0],
+    [1, 0],
+    [0, -1],
+    [0, 1],
+  ];
+
+  const findAdjWalkable = (x: number, y: number, z: number): TileIndex | null => {
+    for (const [dx, dy] of dirs) {
+      if (
+        inBounds(world.grid, x + dx, y + dy, z) &&
+        isTileWalkable(world.grid, x + dx, y + dy, z)
+      ) {
+        return coordsToIndex(world.grid, x + dx, y + dy, z);
+      }
+    }
+    return null;
+  };
+
+  // Mode 1: Hoist built at bottom of shaft (scan upward for unload landing).
+  const bottomAnchor = getBuildingWorkAnchorTile(world.buildings, world.grid, hoistId);
+  if (bottomAnchor !== null) {
+    let blockedUp = false;
+    let bestTopZ = -1;
+    let bestUnload: TileIndex | null = null;
+    for (let z = oz + 1; z < world.grid.depth; z++) {
+      const shape = getTileShape(world.grid, ox, oy, z);
+      if (shape === TileShape.SOLID_WALL) {
+        blockedUp = true;
+        break;
+      }
+      if (isTileWalkable(world.grid, ox, oy, z)) {
+        bestTopZ = z;
+        bestUnload = coordsToIndex(world.grid, ox, oy, z);
+        break;
+      }
+      if (shape === TileShape.OPEN_SPACE) {
+        const adj = findAdjWalkable(ox, oy, z);
+        if (adj !== null) {
+          bestTopZ = z;
+          bestUnload = adj;
+        }
+        continue;
+      }
+      blockedUp = true;
+      break;
+    }
+    if (!blockedUp && bestUnload !== null && bestTopZ > oz) {
+      return { bottomTile: bottomAnchor, topZ: bestTopZ, unloadTile: bestUnload };
+    }
+  }
+
+  // Mode 2: Hoist crank built at top of shaft (scan downward through OPEN_SPACE for loading floor).
+  if (bottomAnchor !== null && oz > 0) {
+    for (let z = oz - 1; z >= 0; z--) {
+      const shape = getTileShape(world.grid, ox, oy, z);
+      if (shape === TileShape.SOLID_WALL) {
+        return null;
+      }
+      if (isTileWalkable(world.grid, ox, oy, z)) {
+        return {
+          bottomTile: coordsToIndex(world.grid, ox, oy, z),
+          topZ: oz,
+          unloadTile: bottomAnchor,
+        };
+      }
+      if (shape !== TileShape.OPEN_SPACE) {
+        return null;
+      }
+    }
+  }
+
+  return null;
+}
+
+function isHoistableItemType(world: WorldState, itemTypeId: ItemTypeId): boolean {
+  return (
+    itemTypeId === world.blockItemTypeId ||
+    itemTypeId === world.boulderItemTypeId ||
+    itemTypeId === world.logItemTypeId
+  );
+}
+
+function stepVerticalLogistics(world: WorldState): void {
+  const bNext = world.buildings.nextId;
+  if (bNext <= 1) return;
+  const bc = world.buildings.columns;
+  for (let rawId = 1; rawId < bNext; rawId++) {
+    const bId = asBuildingId(rawId);
+    if (getU8(bc.alive, bId) === 0) continue;
+    if (getU8(bc.status, bId) !== BuildingStatus.COMPLETE) continue;
+    const wsTypeId = asWorkshopTypeId(getU16(bc.workshopTypeId, bId));
+
+    if (wsTypeId === world.chuteInletWorkshopTypeId) {
+      const linked = findLinkedChuteHopper(world, bId);
+      if (linked === null) continue;
+      const inletTile = getBuildingCenterTile(world.buildings, world.grid, bId);
+      const itemsOnInlet = [...getItemsOnTile(world.placement, inletTile)];
+      for (const itemId of itemsOnInlet) {
+        if (getU8(world.items.columns.alive, itemId) === 0) continue;
+        if (hasAnyItemReservation(world.reservations, itemId)) continue;
+        const itType = asItemTypeId(getU16(world.items.columns.itemTypeId, itemId));
+        if (itType === world.coinItemTypeId) continue;
+        mergeOrPlaceItemOnTile(world, itemId, linked.hopperTile, NO_REGION, false);
+      }
+      continue;
+    }
+
+    if (wsTypeId === world.winchHoistWorkshopTypeId) {
+      const rem = getI32(bc.hoistTicksRemaining, bId);
+      if (rem > 0) {
+        const nextRem = rem - 1;
+        bc.hoistTicksRemaining[bId] = nextRem;
+        if (nextRem === 0) {
+          const shaft = resolveWinchHoistShaft(world, bId);
+          if (shaft !== null) {
+            const bottomRegion = getTileRegion(world.regions, shaft.bottomTile);
+            let remainingCap = WINCH_HOIST_CRATE_CAPACITY;
+            const bottomItems = [...getItemsOnTile(world.placement, shaft.bottomTile)];
+            for (const itemId of bottomItems) {
+              if (remainingCap <= 0) break;
+              if (getU8(world.items.columns.alive, itemId) === 0) continue;
+              if (hasAnyItemReservation(world.reservations, itemId)) continue;
+              const itType = asItemTypeId(getU16(world.items.columns.itemTypeId, itemId));
+              if (!isHoistableItemType(world, itType)) continue;
+              const curCount = getU32(world.items.columns.count, itemId);
+              const take = Math.min(curCount, remainingCap);
+              const crateId = splitItemStack(world, itemId, take);
+              mergeOrPlaceItemOnTile(world, crateId, shaft.unloadTile, bottomRegion, false);
+              remainingCap -= take;
+            }
+          }
+          bc.hoistTargetZ[bId] = 0;
+        }
+      } else {
+        const shaft = resolveWinchHoistShaft(world, bId);
+        if (shaft === null) continue;
+        const bottomItems = getItemsOnTile(world.placement, shaft.bottomTile);
+        let hasCargo = false;
+        for (const itemId of bottomItems) {
+          if (getU8(world.items.columns.alive, itemId) === 0) continue;
+          if (hasAnyItemReservation(world.reservations, itemId)) continue;
+          const itType = asItemTypeId(getU16(world.items.columns.itemTypeId, itemId));
+          if (isHoistableItemType(world, itType)) {
+            hasCargo = true;
+            break;
+          }
+        }
+        if (hasCargo) {
+          bc.hoistTicksRemaining[bId] = WINCH_HOIST_RAISE_TICKS;
+          bc.hoistTargetZ[bId] = shaft.topZ;
+        }
+      }
+    }
+  }
+}
+
+function stockpileAcceptsItem(
+  world: WorldState,
+  stockpileId: StockpileId,
+  itemId: ItemId,
+): boolean {
+  const itemTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, itemId));
+  const matId = asMaterialId(getU16(world.items.columns.materialId, itemId));
+  const matClass = getMaterialDef(world.raws, matId).materialClass;
+  return itemMatchesStockpile(world.stockpiles, stockpileId, itemTypeId, matClass);
+}
+
+function countStockpileTotalItems(world: WorldState, stockpileId: StockpileId): number {
+  const tiles = world.stockpiles.tilesByStockpile.get(stockpileId);
+  if (tiles === undefined) return 0;
+  let total = 0;
+  for (const tileIdx of tiles) {
+    for (const itemId of getItemsOnTile(world.placement, tileIdx)) {
+      if (getU8(world.items.columns.alive, itemId) === 0) continue;
+      if (!stockpileAcceptsItem(world, stockpileId, itemId)) continue;
+      total += getU32(world.items.columns.count, itemId);
+    }
+  }
+  return total;
+}
+
+function countStockpileAvailableItems(world: WorldState, stockpileId: StockpileId): number {
+  const tiles = world.stockpiles.tilesByStockpile.get(stockpileId);
+  if (tiles === undefined) return 0;
+  let total = 0;
+  for (const tileIdx of tiles) {
+    for (const itemId of getItemsOnTile(world.placement, tileIdx)) {
+      if (getU8(world.items.columns.alive, itemId) === 0) continue;
+      if (!stockpileAcceptsItem(world, stockpileId, itemId)) continue;
+      const count = getU32(world.items.columns.count, itemId);
+      total += getAvailableItemCount(world.reservations, itemId, count);
+    }
+  }
+  return total;
+}
+
+function countInFlightHaulToTile(world: WorldState, targetTile: TileIndex): number {
+  let total = 0;
+  const jc = world.jobs.columns;
+  for (let rawId = 1; rawId < world.jobs.nextId; rawId++) {
+    const jId = asJobId(rawId);
+    if (getU8(jc.status, jId) !== JobStatus.ACTIVE) continue;
+    if (getU8(jc.kind, jId) !== JobKind.HAUL) continue;
+    if (asTileIndex(getU32(jc.destTile, jId)) === targetTile) {
+      total += getU32(jc.itemCount, jId);
+    }
+  }
+  return total;
+}
+
+function countInFlightHaulToStockpile(world: WorldState, stockpileId: StockpileId): number {
+  const tiles = world.stockpiles.tilesByStockpile.get(stockpileId);
+  if (tiles === undefined) return 0;
+  let total = 0;
+  const jc = world.jobs.columns;
+  for (let rawId = 1; rawId < world.jobs.nextId; rawId++) {
+    const jId = asJobId(rawId);
+    if (getU8(jc.status, jId) !== JobStatus.ACTIVE) continue;
+    if (getU8(jc.kind, jId) !== JobKind.HAUL) continue;
+    const dest = asTileIndex(getU32(jc.destTile, jId));
+    if (tiles.has(dest)) {
+      total += getU32(jc.itemCount, jId);
+    }
+  }
+  return total;
+}
+
+function countTileItemTypeCount(
+  world: WorldState,
+  tileIdx: TileIndex,
+  itemTypeId: ItemTypeId,
+): number {
+  let total = 0;
+  for (const itemId of getItemsOnTile(world.placement, tileIdx)) {
+    if (getU8(world.items.columns.alive, itemId) === 0) continue;
+    if (asItemTypeId(getU16(world.items.columns.itemTypeId, itemId)) !== itemTypeId) continue;
+    total += getU32(world.items.columns.count, itemId);
+  }
+  return total + countInFlightHaulToTile(world, tileIdx);
+}
+
+function findBestTileInStockpile(
+  world: WorldState,
+  spId: StockpileId,
+  itemTypeId: ItemTypeId,
+  matId: MaterialId,
+  stockFlags: number,
+  regionId: RegionId,
+  fromTile: TileIndex,
+): TileIndex | null {
+  const tiles = world.stockpiles.tilesByStockpile.get(spId);
+  if (tiles === undefined) return null;
+  const typeDef = getItemTypeDef(world.raws, itemTypeId);
+  const maxStacks = getU8(world.stockpiles.columns.maxStacksPerTile, spId);
+  let bestMergeTile: TileIndex | null = null;
+  let bestMergeDist = 0x7fffffff;
+  let bestEmptyTile: TileIndex | null = null;
+  let bestEmptyDist = 0x7fffffff;
+
+  for (const tileIdx of tiles) {
+    if (getTileRegion(world.regions, tileIdx) !== regionId) continue;
+    if (isResourceReserved(world.reservations, ResourceKind.TILE, tileIdx)) continue;
+    const existing = getItemsOnTile(world.placement, tileIdx);
+    if (typeDef.stackable && existing.length > 0) {
+      let canMerge = false;
+      for (const oid of existing) {
+        if (getU8(world.items.columns.alive, oid) === 0) continue;
+        if (isResourceReserved(world.reservations, ResourceKind.ITEM, oid)) continue;
+        if (
+          asItemTypeId(getU16(world.items.columns.itemTypeId, oid)) === itemTypeId &&
+          asMaterialId(getU16(world.items.columns.materialId, oid)) === matId &&
+          getU8(world.items.columns.stockFlags, oid) === stockFlags &&
+          getU16(world.items.columns.artifactId, oid) === 0 &&
+          getU32(world.items.columns.count, oid) < typeDef.maxStack
+        ) {
+          canMerge = true;
+          break;
+        }
+      }
+      if (canMerge) {
+        const d = manhattan3D(world.grid, fromTile, tileIdx);
+        if (
+          d < bestMergeDist ||
+          (d === bestMergeDist && (bestMergeTile === null || tileIdx < bestMergeTile))
+        ) {
+          bestMergeDist = d;
+          bestMergeTile = tileIdx;
+        }
+        continue;
+      }
+    }
+    if (existing.length < maxStacks) {
+      const d = manhattan3D(world.grid, fromTile, tileIdx);
+      if (
+        d < bestEmptyDist ||
+        (d === bestEmptyDist && (bestEmptyTile === null || tileIdx < bestEmptyTile))
+      ) {
+        bestEmptyDist = d;
+        bestEmptyTile = tileIdx;
+      }
+    }
+  }
+  return bestMergeTile ?? bestEmptyTile;
+}
+
 function findStockpileDestinationForItem(
   world: WorldState,
   itemId: ItemId,
   regionId: RegionId,
   fromTile: TileIndex,
-): TileIndex | null {
+  hasDesiredCountStockpiles = true,
+  hasActiveVerticalLogistics = true,
+): HaulDestination | null {
   const itemTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, itemId));
   // Ledger currency invariant: minted COIN Vault Reserve stacks are NEVER hauled.
   if (itemTypeId === world.coinItemTypeId) {
@@ -4713,6 +5495,90 @@ function findStockpileDestinationForItem(
   const itemTile = asTileIndex(getItemLocationTarget(world.placement, itemId));
   const stockFlags = getU8(world.items.columns.stockFlags, itemId);
 
+  // Never pull construction blocks/boulders away from an active Staging Tile.
+  if (
+    world.stagingTiles.has(itemTile) &&
+    (itemTypeId === world.blockItemTypeId || itemTypeId === world.boulderItemTypeId)
+  ) {
+    return null;
+  }
+
+  // Never drain a DesiredCount stockpile at or below its target.
+  const curSp = getStockpileAtTile(world.stockpiles, itemTile);
+  const curSpMatches =
+    curSp !== NO_STOCKPILE && itemMatchesStockpile(world.stockpiles, curSp, itemTypeId, matClass);
+  const curSpDesired = curSpMatches ? getStockpileDesiredCount(world.stockpiles, curSp) : 0;
+  const curSpSurplus =
+    curSpDesired > 0
+      ? Math.max(0, countStockpileAvailableItems(world, curSp) - curSpDesired)
+      : null;
+  const curSpProtected = curSpSurplus !== null && curSpSurplus <= 0;
+  const makeHaulDest = (
+    destTile: TileIndex,
+    buildingId: BuildingId,
+    isUnreservedDest: boolean,
+    limit?: number,
+  ): HaulDestination => {
+    const capped =
+      curSpSurplus === null
+        ? limit
+        : limit !== undefined
+          ? Math.min(limit, curSpSurplus)
+          : curSpSurplus;
+    return capped !== undefined
+      ? { destTile, buildingId, isUnreservedDest, maxDeliver: capped }
+      : { destTile, buildingId, isUnreservedDest };
+  };
+
+  // Priority 1: Active Construction Staging Tiles in same region.
+  if (
+    !curSpProtected &&
+    world.stagingTiles.size > 0 &&
+    (itemTypeId === world.blockItemTypeId || itemTypeId === world.boulderItemTypeId)
+  ) {
+    let bestStTile: TileIndex | null = null;
+    let bestStDist = 0x7fffffff;
+    let bestStDeficit = 0;
+    for (const st of world.stagingTiles.values()) {
+      if (getTileRegion(world.regions, st.tileIndex) !== regionId) continue;
+      if (st.tileIndex === itemTile) continue;
+      const curStCount = countTileItemTypeCount(world, st.tileIndex, itemTypeId);
+      if (curStCount >= st.desiredCount) continue;
+      const d = manhattan3D(world.grid, fromTile, st.tileIndex);
+      if (
+        d < bestStDist ||
+        (d === bestStDist && (bestStTile === null || st.tileIndex < bestStTile))
+      ) {
+        bestStDist = d;
+        bestStTile = st.tileIndex;
+        bestStDeficit = st.desiredCount - curStCount;
+      }
+    }
+    if (bestStTile !== null) {
+      const itemZ = indexToZ(world.grid, itemTile);
+      const stZ = indexToZ(world.grid, bestStTile);
+      if (itemZ < stZ && isHoistableItemType(world, itemTypeId) && world.buildings.nextId > 1) {
+        const bc = world.buildings.columns;
+        for (let rawId = 1; rawId < world.buildings.nextId; rawId++) {
+          const bId = asBuildingId(rawId);
+          if (getU8(bc.alive, bId) === 0 || getU8(bc.status, bId) !== BuildingStatus.COMPLETE) {
+            continue;
+          }
+          if (asWorkshopTypeId(getU16(bc.workshopTypeId, bId)) !== world.winchHoistWorkshopTypeId) {
+            continue;
+          }
+          const shaft = resolveWinchHoistShaft(world, bId);
+          if (shaft === null) continue;
+          if (itemTile === shaft.bottomTile || itemTile === shaft.unloadTile) continue;
+          if (indexToZ(world.grid, shaft.bottomTile) !== itemZ || shaft.topZ < stZ) continue;
+          if (getTileRegion(world.regions, shaft.bottomTile) !== regionId) continue;
+          return makeHaulDest(shaft.bottomTile, bId, true, bestStDeficit);
+        }
+      }
+      return makeHaulDest(bestStTile, NO_BUILDING, true, bestStDeficit);
+    }
+  }
+
   // Do not pull medical supplies out of a stocked hospital chest.
   if (isHospitalSupplyItemType(world, itemTypeId) && isTileHospitalChest(world, itemTile)) {
     return null;
@@ -4720,17 +5586,112 @@ function findStockpileDestinationForItem(
 
   // Prefer stocking unstocked hospital chests before general stockpiles.
   const hospitalDest = findHospitalChestDestination(world, itemId, regionId, fromTile);
-  if (hospitalDest !== null) return hospitalDest;
+  if (hospitalDest !== null) {
+    return { destTile: hospitalDest, buildingId: NO_BUILDING, isUnreservedDest: false };
+  }
 
   // Keep unrestricted market goods stocked inside Market zones when available.
   if (isMarketGoodItem(world, itemId) && isTileInZoneRole(world, itemTile, ZoneRole.MARKET)) {
     return null;
   }
   const marketDest = findMarketDestination(world, itemId, regionId, fromTile);
-  if (marketDest !== null) return marketDest;
+  if (marketDest !== null) {
+    return { destTile: marketDest, buildingId: NO_BUILDING, isUnreservedDest: false };
+  }
 
-  // If item is already resting in a matching stockpile, no haul needed.
-  const curSp = getStockpileAtTile(world.stockpiles, itemTile);
+  // Priority 3: DesiredCount pull-target stockpiles.
+  if (hasDesiredCountStockpiles && !curSpProtected) {
+    let bestPullTile: TileIndex | null = null;
+    let bestPullDist = 0x7fffffff;
+    let bestPullDeficit = 0;
+    for (const spId of world.stockpiles.tilesByStockpile.keys()) {
+      if (spId === curSp) continue;
+      const desired = getStockpileDesiredCount(world.stockpiles, spId);
+      if (desired <= 0) continue;
+      if (!itemMatchesStockpile(world.stockpiles, spId, itemTypeId, matClass)) continue;
+      const curTotal =
+        countStockpileTotalItems(world, spId) + countInFlightHaulToStockpile(world, spId);
+      if (curTotal >= desired) continue;
+      const candTile = findBestTileInStockpile(
+        world,
+        spId,
+        itemTypeId,
+        matId,
+        stockFlags,
+        regionId,
+        fromTile,
+      );
+      if (candTile === null) continue;
+      const d = manhattan3D(world.grid, fromTile, candTile);
+      if (
+        d < bestPullDist ||
+        (d === bestPullDist && (bestPullTile === null || candTile < bestPullTile))
+      ) {
+        bestPullDist = d;
+        bestPullTile = candTile;
+        bestPullDeficit = desired - curTotal;
+      }
+    }
+    if (bestPullTile !== null) {
+      return makeHaulDest(bestPullTile, NO_BUILDING, false, bestPullDeficit);
+    }
+  }
+
+  // Priority 4: Vertical Logistics (CHUTE_INLET / WINCH_HOIST) when feeding upper staging/constructions or dropping down chutes.
+  if (hasActiveVerticalLogistics && !curSpProtected && world.buildings.nextId > 1) {
+    const bc = world.buildings.columns;
+    const itemZ = indexToZ(world.grid, itemTile);
+    for (let rawId = 1; rawId < world.buildings.nextId; rawId++) {
+      const bId = asBuildingId(rawId);
+      if (getU8(bc.alive, bId) === 0 || getU8(bc.status, bId) !== BuildingStatus.COMPLETE) continue;
+      const wsType = asWorkshopTypeId(getU16(bc.workshopTypeId, bId));
+      if (wsType === world.chuteInletWorkshopTypeId) {
+        if (curSp !== NO_STOCKPILE) continue;
+        const linked = findLinkedChuteHopper(world, bId);
+        if (linked === null) continue;
+        if (itemTile === linked.hopperTile) continue;
+        const inletZ = getU16(bc.originZ, bId);
+        if (itemZ !== inletZ) continue;
+        const anchor = getBuildingWorkAnchorTile(world.buildings, world.grid, bId);
+        if (anchor !== null && getTileRegion(world.regions, anchor) === regionId) {
+          return { destTile: anchor, buildingId: bId, isUnreservedDest: true };
+        }
+      } else if (
+        wsType === world.winchHoistWorkshopTypeId &&
+        isHoistableItemType(world, itemTypeId)
+      ) {
+        const shaft = resolveWinchHoistShaft(world, bId);
+        if (shaft === null) continue;
+        if (itemTile === shaft.bottomTile || itemTile === shaft.unloadTile) continue;
+        if (itemZ >= shaft.topZ) continue;
+        if (getTileRegion(world.regions, shaft.bottomTile) !== regionId) continue;
+        // Feed hoist when upper Z has active staging tiles or terrain constructions needing blocks.
+        let upperNeedsBlocks = false;
+        for (const st of world.stagingTiles.values()) {
+          if (
+            indexToZ(world.grid, st.tileIndex) >= shaft.topZ &&
+            countTileItemTypeCount(world, st.tileIndex, itemTypeId) < st.desiredCount
+          ) {
+            upperNeedsBlocks = true;
+            break;
+          }
+        }
+        if (!upperNeedsBlocks && world.constructions.size > 0) {
+          for (const bpTile of world.constructions.keys()) {
+            if (indexToZ(world.grid, bpTile) >= shaft.topZ) {
+              upperNeedsBlocks = true;
+              break;
+            }
+          }
+        }
+        if (upperNeedsBlocks) {
+          return makeHaulDest(shaft.bottomTile, bId, true);
+        }
+      }
+    }
+  }
+
+  // If item is already resting in a matching stockpile, no standard haul needed.
   if (
     curSp !== NO_STOCKPILE &&
     itemMatchesStockpile(world.stockpiles, curSp, itemTypeId, matClass)
@@ -4744,6 +5705,7 @@ function findStockpileDestinationForItem(
   let bestEmptyDist = 0x7fffffff;
 
   for (const [spId, tiles] of world.stockpiles.tilesByStockpile) {
+    if (getStockpileDesiredCount(world.stockpiles, spId) > 0) continue;
     if (!itemMatchesStockpile(world.stockpiles, spId, itemTypeId, matClass)) continue;
     const maxStacks = getU8(world.stockpiles.columns.maxStacksPerTile, spId);
     for (const tileIdx of tiles) {
@@ -4791,7 +5753,9 @@ function findStockpileDestinationForItem(
     }
   }
 
-  return bestMergeTile ?? bestEmptyTile;
+  const chosenTile = bestMergeTile ?? bestEmptyTile;
+  if (chosenTile === null) return null;
+  return { destTile: chosenTile, buildingId: NO_BUILDING, isUnreservedDest: false };
 }
 
 function findClosestZoneTileInRegion(
@@ -4850,8 +5814,7 @@ function tryAssignNeedJob(
       const path = findPath3D(world.grid, world.regions, unitTile, targetTile, world.pathScratch);
       if (path !== null) {
         const jobId = allocateJob(world);
-        if (reserveResource(world.reservations, jobId, ResourceKind.ITEM, drinkId)) {
-          removeFreeItemFromIndex(world.placement, drinkId, world.drinkItemTypeId, unitRegion);
+        if (reserveItemForJob(world, jobId, drinkId, 1, unitRegion)) {
           const jc = world.jobs.columns;
           jc.kind[jobId] = JobKind.DRINK;
           jc.step[jobId] = JobStep.MOVE_TO_WORK;
@@ -4889,11 +5852,10 @@ function tryAssignNeedJob(
       const path = findPath3D(world.grid, world.regions, unitTile, targetTile, world.pathScratch);
       if (path === null) continue;
       const jobId = allocateJob(world);
-      if (!reserveResource(world.reservations, jobId, ResourceKind.ITEM, foodId)) {
+      if (!reserveItemForJob(world, jobId, foodId, 1, unitRegion)) {
         world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
         continue;
       }
-      removeFreeItemFromIndex(world.placement, foodId, ft, unitRegion);
       const jc = world.jobs.columns;
       jc.kind[jobId] = JobKind.EAT;
       jc.step[jobId] = JobStep.MOVE_TO_WORK;
@@ -4958,7 +5920,8 @@ function tryAssignNeedJob(
     }
   }
 
-  if (worshipNeed >= WORSHIP_THRESHOLD || stress >= 500) {
+  const festivalActive = world.festivalTicksRemaining > 0;
+  if (worshipNeed >= WORSHIP_THRESHOLD || stress >= 500 || (festivalActive && stress > 0)) {
     const templeTile = findClosestZoneTileInRegion(world, ZoneRole.TEMPLE, unitRegion, unitTile);
     if (templeTile !== null) {
       const path = findPath3D(world.grid, world.regions, unitTile, templeTile, world.pathScratch);
@@ -4979,7 +5942,7 @@ function tryAssignNeedJob(
     }
   }
 
-  if (socialNeed >= SOCIAL_THRESHOLD) {
+  if (socialNeed >= SOCIAL_THRESHOLD || (festivalActive && (stress > 0 || socialNeed >= 100))) {
     const tavernTile = findClosestZoneTileInRegion(world, ZoneRole.TAVERN, unitRegion, unitTile);
     if (tavernTile !== null) {
       const drinkId = findClosestFreeItemOfTypeInRegion(
@@ -4992,15 +5955,13 @@ function tryAssignNeedJob(
         const drinkTile = asTileIndex(getItemLocationTarget(world.placement, drinkId));
         const path = findPath3D(world.grid, world.regions, unitTile, drinkTile, world.pathScratch);
         if (path !== null) {
-          const splitId = splitItemStack(world, drinkId, 1);
           const jobId = allocateJob(world);
-          if (reserveResource(world.reservations, jobId, ResourceKind.ITEM, splitId)) {
-            removeFreeItemFromIndex(world.placement, splitId, world.drinkItemTypeId, unitRegion);
+          if (reserveItemForJob(world, jobId, drinkId, 1, unitRegion)) {
             const jc = world.jobs.columns;
             jc.kind[jobId] = JobKind.SOCIALIZE_TAVERN;
             jc.step[jobId] = JobStep.FETCH_ITEM;
             jc.unitId[jobId] = unitId;
-            jc.itemId[jobId] = splitId;
+            jc.itemId[jobId] = drinkId;
             jc.itemCount[jobId] = 1;
             jc.targetTile[jobId] = tavernTile;
             jc.workTile[jobId] = tavernTile;
@@ -5305,14 +6266,11 @@ function tryAssignMedicalTreatment(
     }
     let step: JobStep = path.length === 0 ? JobStep.WORK : JobStep.MOVE_TO_WORK;
     if (itemId !== NO_ITEM) {
-      const splitId = splitItemStack(world, itemId, 1);
-      if (!reserveResource(world.reservations, jobId, ResourceKind.ITEM, splitId)) {
+      if (!reserveItemForJob(world, jobId, itemId, 1, unitRegion)) {
         releaseResource(world.reservations, jobId, ResourceKind.UNIT, patientId);
         world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
         continue;
       }
-      removeFreeItemFromIndex(world.placement, splitId, supplyTypeId, unitRegion);
-      itemId = splitId;
       step = JobStep.FETCH_ITEM;
     }
 
@@ -5555,7 +6513,8 @@ function tryAssignStrangeMood(
       if (used.has(itId)) continue;
       if (getU8(world.items.columns.alive, itId) === 0) continue;
       if (getU16(world.items.columns.artifactId, itId) !== 0) continue;
-      if (isResourceReserved(world.reservations, ResourceKind.ITEM, itId)) continue;
+      const itCount = getU32(world.items.columns.count, itId);
+      if (getAvailableItemCount(world.reservations, itId, itCount) <= 0) continue;
       if (getItemLocationKind(world.placement, itId) !== LocationKind.ON_TILE) continue;
       const itTile = asTileIndex(getItemLocationTarget(world.placement, itId));
       if (getTileRegion(world.regions, itTile) !== unitRegion) continue;
@@ -5585,15 +6544,12 @@ function tryAssignStrangeMood(
 
   const reservedIds: ItemId[] = [];
   for (const mId of matched) {
-    const splitId = splitItemStack(world, mId, 1);
-    const itType = asItemTypeId(getU16(world.items.columns.itemTypeId, splitId));
-    if (!reserveResource(world.reservations, jobId, ResourceKind.ITEM, splitId)) {
+    if (!reserveItemForJob(world, jobId, mId, 1, unitRegion)) {
       releaseJobAndReindexItems(world, jobId);
       world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
       return false;
     }
-    removeFreeItemFromIndex(world.placement, splitId, itType, unitRegion);
-    reservedIds.push(splitId);
+    reservedIds.push(mId);
   }
 
   const primaryId = reservedIds[0] ?? NO_ITEM;
@@ -5644,7 +6600,12 @@ function tryAssignShopLuxury(
       if (getTileRegion(world.regions, tileIdx) !== unitRegion) continue;
       for (const itemId of getItemsOnTile(world.placement, tileIdx)) {
         if (getU8(world.items.columns.alive, itemId) === 0) continue;
-        if (isResourceReserved(world.reservations, ResourceKind.ITEM, itemId)) continue;
+        const avail = getAvailableItemCount(
+          world.reservations,
+          itemId,
+          getU32(world.items.columns.count, itemId),
+        );
+        if (avail <= 0) continue;
         if (!isMarketGoodItem(world, itemId)) continue;
         const { totalPrice } = getMarketItemPriceBreakdown(world, itemId);
         if (wallet - totalPrice < 10) continue;
@@ -5662,20 +6623,17 @@ function tryAssignShopLuxury(
   const path = findPath3D(world.grid, world.regions, unitTile, bestTile, world.pathScratch);
   if (path === null) return false;
 
-  const splitId = splitItemStack(world, bestItem, 1);
-  const itType = asItemTypeId(getU16(world.items.columns.itemTypeId, splitId));
   const jobId = allocateJob(world);
-  if (!reserveResource(world.reservations, jobId, ResourceKind.ITEM, splitId)) {
+  if (!reserveItemForJob(world, jobId, bestItem, 1, unitRegion)) {
     world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
     return false;
   }
-  removeFreeItemFromIndex(world.placement, splitId, itType, unitRegion);
 
   const jc = world.jobs.columns;
   jc.kind[jobId] = JobKind.SHOP_LUXURY;
   jc.step[jobId] = path.length === 0 ? JobStep.WORK : JobStep.MOVE_TO_WORK;
   jc.unitId[jobId] = unitId;
-  jc.itemId[jobId] = splitId;
+  jc.itemId[jobId] = bestItem;
   jc.itemCount[jobId] = 1;
   jc.targetTile[jobId] = bestTile;
   jc.workTile[jobId] = bestTile;
@@ -5832,7 +6790,7 @@ function assignJobs(world: WorldState): void {
     const uTile = asTileIndex(getU32(uc.tileIndex, uId));
     if (!isTileRevealedAt(world.grid, uTile)) continue;
     const faction = getU8(uc.faction, uId);
-    if (faction === UnitFaction.LIVESTOCK) continue;
+    if (faction === UnitFaction.LIVESTOCK || faction === UnitFaction.WILDLIFE) continue;
     if (faction === UnitFaction.HOSTILE) {
       hostiles.push(uId);
     } else {
@@ -5967,16 +6925,43 @@ function assignJobs(world: WorldState): void {
     }
   }
 
+  let hasActiveVerticalLogistics = false;
+  for (let rawId = 1; rawId < world.buildings.nextId; rawId++) {
+    const bId = asBuildingId(rawId);
+    if (getU8(bc.alive, bId) === 1 && getU8(bc.status, bId) === BuildingStatus.COMPLETE) {
+      const wsId = asWorkshopTypeId(getU16(bc.workshopTypeId, bId));
+      if (wsId === world.chuteInletWorkshopTypeId || wsId === world.winchHoistWorkshopTypeId) {
+        hasActiveVerticalLogistics = true;
+        break;
+      }
+    }
+  }
+
+  let hasDesiredCountStockpiles = false;
+  for (const spId of world.stockpiles.tilesByStockpile.keys()) {
+    if (getStockpileDesiredCount(world.stockpiles, spId) > 0) {
+      hasDesiredCountStockpiles = true;
+      break;
+    }
+  }
+
   const hasStockpiles =
-    world.stockpiles.tilesByStockpile.size > 0 || hasHospitalChests || hasMarketZones;
+    world.stockpiles.tilesByStockpile.size > 0 ||
+    world.stagingTiles.size > 0 ||
+    hasHospitalChests ||
+    hasMarketZones ||
+    hasActiveVerticalLogistics;
   const haulCandidates: ItemId[] = [];
   if (hasStockpiles) {
     for (const byRegion of world.placement.freeItemsByTypeAndRegion.values()) {
       for (const bucket of byRegion.values()) {
         for (const itemId of bucket) {
           if (getU8(world.items.columns.alive, itemId) === 1) {
+            const itType = asItemTypeId(getU16(world.items.columns.itemTypeId, itemId));
             if (
-              asItemTypeId(getU16(world.items.columns.itemTypeId, itemId)) === world.coinItemTypeId
+              itType === world.coinItemTypeId ||
+              itType === world.wheelbarrowItemTypeId ||
+              itType === world.handcartItemTypeId
             ) {
               continue;
             }
@@ -6094,7 +7079,11 @@ function assignJobs(world: WorldState): void {
     }
     const haulScore =
       haulCandidates.length > 0 ? canUnitTakeLabor(world, unitId, LABOR_BIT_HAULING) : -1;
-    if (haulScore >= 0) candidates.push({ category: "HAUL", score: haulScore - 1 });
+    if (haulScore >= 0) {
+      const stagingHaulBoost =
+        world.stagingTiles.size > 0 && getU8(uc.skillMasonry, unitId) < 3 ? 4 : -1;
+      candidates.push({ category: "HAUL", score: haulScore + stagingHaulBoost });
+    }
 
     candidates.sort((a, b) => b.score - a.score);
 
@@ -6131,7 +7120,15 @@ function assignJobs(world: WorldState): void {
       } else if (cand.category === "REACTION") {
         assigned = tryAssignWorkshopReaction(world, unitId, unitTile, unitRegion, queuedWorkshops);
       } else if (cand.category === "HAUL") {
-        assigned = tryAssignHaul(world, unitId, unitTile, unitRegion, haulCandidates);
+        assigned = tryAssignHaul(
+          world,
+          unitId,
+          unitTile,
+          unitRegion,
+          haulCandidates,
+          hasDesiredCountStockpiles,
+          hasActiveVerticalLogistics,
+        );
       }
     }
 
@@ -6445,14 +7442,12 @@ function tryAssignConstruction(
     if (isResourceReserved(world.reservations, ResourceKind.BUILDING, bId)) continue;
     const wsTypeId = asWorkshopTypeId(getU16(world.buildings.columns.workshopTypeId, bId));
     const wsDef = getWorkshopTypeDef(world.raws, wsTypeId);
-    const anchor =
-      wsDef.code === "DRAWBRIDGE"
-        ? getBuildingWorkAnchorTile(world.buildings, world.grid, bId)
-        : getBuildingCenterTile(world.buildings, world.grid, bId);
+    const anchor = buildingAllowsOpenSpace(wsDef.code)
+      ? getBuildingWorkAnchorTile(world.buildings, world.grid, bId)
+      : getBuildingCenterTile(world.buildings, world.grid, bId);
     if (anchor === null || getTileRegion(world.regions, anchor) !== unitRegion) continue;
 
     let itemId: ItemId = NO_ITEM;
-    let itemTypeId: ItemTypeId = NO_ITEM_TYPE;
     let path: TileIndex[] | null = null;
     if (wsDef.buildItemCount > 0) {
       for (const candidateType of wsDef.buildItemTypeIds) {
@@ -6468,7 +7463,6 @@ function tryAssignConstruction(
           const p = findPath3D(world.grid, world.regions, unitTile, itemTile, world.pathScratch);
           if (p !== null) {
             itemId = found;
-            itemTypeId = candidateType;
             path = p;
             break;
           }
@@ -6488,14 +7482,11 @@ function tryAssignConstruction(
 
     let step: JobStep = JobStep.MOVE_TO_WORK;
     if (itemId !== NO_ITEM) {
-      const splitId = splitItemStack(world, itemId, wsDef.buildItemCount);
-      if (!reserveResource(world.reservations, jobId, ResourceKind.ITEM, splitId)) {
+      if (!reserveItemForJob(world, jobId, itemId, wsDef.buildItemCount, unitRegion)) {
         releaseResource(world.reservations, jobId, ResourceKind.BUILDING, bId);
         world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
         continue;
       }
-      removeFreeItemFromIndex(world.placement, splitId, itemTypeId, unitRegion);
-      itemId = splitId;
       step = JobStep.FETCH_ITEM;
     } else if (path.length === 0) {
       step = JobStep.WORK;
@@ -6548,7 +7539,6 @@ function tryAssignTerrainConstruction(
   for (const entry of ordered) {
     const targetTile = entry.tile;
     let chosenItemId: ItemId = NO_ITEM;
-    let chosenItemTypeId: ItemTypeId = NO_ITEM_TYPE;
     let itemPath: TileIndex[] | null = null;
     let chosenWorkTile: TileIndex | null = null;
 
@@ -6561,7 +7551,6 @@ function tryAssignTerrainConstruction(
       const workChoice = chooseReachableWorkTile(world, itemTile, targetTile);
       if (workChoice === null) continue;
       chosenItemId = found;
-      chosenItemTypeId = candTypeId;
       itemPath = p;
       chosenWorkTile = workChoice.workTile;
       break;
@@ -6574,13 +7563,11 @@ function tryAssignTerrainConstruction(
       world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
       continue;
     }
-    const splitId = splitItemStack(world, chosenItemId, 1);
-    if (!reserveResource(world.reservations, jobId, ResourceKind.ITEM, splitId)) {
+    if (!reserveItemForJob(world, jobId, chosenItemId, 1, unitRegion)) {
       releaseResource(world.reservations, jobId, ResourceKind.TILE, targetTile);
       world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
       continue;
     }
-    removeFreeItemFromIndex(world.placement, splitId, chosenItemTypeId, unitRegion);
 
     const jc = world.jobs.columns;
     jc.kind[jobId] = JobKind.CONSTRUCT_TERRAIN;
@@ -6588,7 +7575,7 @@ function tryAssignTerrainConstruction(
     jc.unitId[jobId] = unitId;
     jc.targetTile[jobId] = targetTile;
     jc.workTile[jobId] = chosenWorkTile;
-    jc.itemId[jobId] = splitId;
+    jc.itemId[jobId] = chosenItemId;
     jc.itemCount[jobId] = 1;
     jc.laborBit[jobId] = LABOR_BIT_MASONRY;
     jc.ticksRemaining[jobId] = applySkillSpeedup(
@@ -6709,15 +7696,13 @@ function tryAssignWorkshopReaction(
     for (let i = 0; i < matched.length; i++) {
       const m = matched[i];
       if (m === undefined) continue;
-      const splitId = splitItemStack(world, m.itemId, m.needCount);
-      if (!reserveResource(world.reservations, jobId, ResourceKind.ITEM, splitId)) {
+      if (!reserveItemForJob(world, jobId, m.itemId, m.needCount, unitRegion)) {
         reserveOk = false;
         break;
       }
-      removeFreeItemFromIndex(world.placement, splitId, m.itemTypeId, unitRegion);
-      reservedIds.push(splitId);
+      reservedIds.push(m.itemId);
       if (i === 0) {
-        primaryItemId = splitId;
+        primaryItemId = m.itemId;
         primaryCount = m.needCount;
       }
     }
@@ -6767,59 +7752,165 @@ function tryAssignHaul(
   unitTile: TileIndex,
   unitRegion: RegionId,
   haulCandidates: ItemId[],
+  hasDesiredCountStockpiles = true,
+  hasActiveVerticalLogistics = true,
 ): boolean {
   let checked = 0;
+  const useLocalFirst = world.stagingTiles.size > 0 || hasDesiredCountStockpiles;
+  const maxCheck = useLocalFirst ? 24 : 8;
+  let bestItemId: ItemId = NO_ITEM;
+  let bestItemTile: TileIndex = asTileIndex(0);
+  let bestDest: HaulDestination | null = null;
+  let bestScore = 0x7fffffff;
+
   for (const itemId of haulCandidates) {
-    if (checked >= 8) break;
+    if (checked >= maxCheck) break;
     if (getU8(world.items.columns.alive, itemId) === 0) continue;
-    if (asItemTypeId(getU16(world.items.columns.itemTypeId, itemId)) === world.coinItemTypeId) {
+    const itemTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, itemId));
+    if (
+      itemTypeId === world.coinItemTypeId ||
+      itemTypeId === world.wheelbarrowItemTypeId ||
+      itemTypeId === world.handcartItemTypeId
+    ) {
       continue;
     }
-    if (isResourceReserved(world.reservations, ResourceKind.ITEM, itemId)) continue;
+    const curCount = getU32(world.items.columns.count, itemId);
+    if (getAvailableItemCount(world.reservations, itemId, curCount) <= 0) continue;
     if (getItemLocationKind(world.placement, itemId) !== LocationKind.ON_TILE) continue;
     const itemTile = asTileIndex(getItemLocationTarget(world.placement, itemId));
     if (getTileRegion(world.regions, itemTile) !== unitRegion) continue;
     checked += 1;
 
-    const destTile = findStockpileDestinationForItem(world, itemId, unitRegion, itemTile);
-    if (destTile === null) continue;
-    const path = findPath3D(world.grid, world.regions, unitTile, itemTile, world.pathScratch);
-    if (path === null) continue;
+    const dest = findStockpileDestinationForItem(
+      world,
+      itemId,
+      unitRegion,
+      itemTile,
+      hasDesiredCountStockpiles,
+      hasActiveVerticalLogistics,
+    );
+    if (dest === null) continue;
 
-    const curCount = getU32(world.items.columns.count, itemId);
-    const takeCount = Math.min(curCount, HAUL_BATCH_SIZE);
-    const haulItemId = splitItemStack(world, itemId, takeCount);
-    const itemTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, haulItemId));
-
-    const jobId = allocateJob(world);
-    if (!reserveResource(world.reservations, jobId, ResourceKind.ITEM, haulItemId)) {
-      world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
-      continue;
+    if (!useLocalFirst) {
+      bestItemId = itemId;
+      bestItemTile = itemTile;
+      bestDest = dest;
+      break;
     }
-    if (!reserveResource(world.reservations, jobId, ResourceKind.TILE, destTile)) {
-      releaseResource(world.reservations, jobId, ResourceKind.ITEM, haulItemId);
-      world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
-      continue;
-    }
-    removeFreeItemFromIndex(world.placement, haulItemId, itemTypeId, unitRegion);
 
-    const jc = world.jobs.columns;
-    jc.kind[jobId] = JobKind.HAUL;
-    jc.step[jobId] = JobStep.FETCH_ITEM;
-    jc.unitId[jobId] = unitId;
-    jc.itemId[jobId] = haulItemId;
-    jc.itemCount[jobId] = takeCount;
-    jc.targetTile[jobId] = itemTile;
-    jc.workTile[jobId] = destTile;
-    jc.destTile[jobId] = destTile;
-    jc.laborBit[jobId] = LABOR_BIT_HAULING;
-    jc.ticksRemaining[jobId] = 1;
-    world.units.columns.status[unitId] = UnitStatus.WORKING;
-    world.units.columns.activeJobId[unitId] = jobId;
-    world.units.paths.set(unitId, path);
-    return true;
+    // Distance-weighted local-first scoring: prefer source piles closest to destination + unit.
+    const distToDest = manhattan3D(world.grid, itemTile, dest.destTile);
+    const distToUnit = manhattan3D(world.grid, unitTile, itemTile);
+    const score = distToDest * 2 + distToUnit;
+    if (score < bestScore || (score === bestScore && itemId < bestItemId)) {
+      bestScore = score;
+      bestItemId = itemId;
+      bestItemTile = itemTile;
+      bestDest = dest;
+    }
   }
-  return false;
+
+  if (bestItemId === NO_ITEM || bestDest === null) return false;
+
+  const itemId = bestItemId;
+  const itemTile = bestItemTile;
+  const dest = bestDest;
+  const itemTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, itemId));
+  const typeDef = getItemTypeDef(world.raws, itemTypeId);
+  const haulDist = manhattan3D(world.grid, itemTile, dest.destTile);
+
+  // Reserve an idle general-purpose cart (WHEELBARROW/HANDCART) for bulk hauls exceeding threshold.
+  let cartId: ItemId = NO_ITEM;
+  let cartTypeId: ItemTypeId = NO_ITEM_TYPE;
+  let initialPath: TileIndex[] | null = null;
+  if (haulDist > CART_HAUL_DISTANCE_THRESHOLD) {
+    const candidateCart = findClosestFreeCartInRegion(world, unitRegion, unitTile);
+    if (candidateCart !== NO_ITEM) {
+      const cartTile = asTileIndex(getItemLocationTarget(world.placement, candidateCart));
+      const pCart = findPath3D(world.grid, world.regions, unitTile, cartTile, world.pathScratch);
+      if (pCart !== null) {
+        cartId = candidateCart;
+        cartTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, cartId));
+        initialPath = pCart;
+      }
+    }
+  }
+
+  if (initialPath === null) {
+    initialPath = findPath3D(world.grid, world.regions, unitTile, itemTile, world.pathScratch);
+    if (initialPath === null) return false;
+  }
+
+  const curCount = getU32(world.items.columns.count, itemId);
+  const availCount = getAvailableItemCount(world.reservations, itemId, curCount);
+  if (availCount <= 0) return false;
+  const sliceLimit = getHaulSliceLimit(world, itemTypeId, cartTypeId);
+  const maxDeliver = dest.maxDeliver !== undefined ? Math.max(1, dest.maxDeliver) : sliceLimit;
+  const takeCount = Math.min(availCount, sliceLimit, maxDeliver);
+
+  const jobId = allocateJob(world);
+  if (!reserveItemForJob(world, jobId, itemId, takeCount, unitRegion)) {
+    world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
+    return false;
+  }
+  if (!dest.isUnreservedDest) {
+    if (!reserveResource(world.reservations, jobId, ResourceKind.TILE, dest.destTile)) {
+      releaseJobAndReindexItems(world, jobId);
+      world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
+      return false;
+    }
+  }
+  if (cartId !== NO_ITEM) {
+    if (!reserveResource(world.reservations, jobId, ResourceKind.ITEM, cartId)) {
+      releaseJobAndReindexItems(world, jobId);
+      world.jobs.columns.status[jobId] = JobStatus.CANCELLED;
+      return false;
+    }
+    removeFreeItemFromIndex(world.placement, cartId, cartTypeId, unitRegion);
+  }
+
+  // Multi-boulder / non-stackable cart batch pickup: collect up to sliceLimit - 1 nearby matching items.
+  let totalPlannedCount = takeCount;
+  if (cartId !== NO_ITEM && !typeDef.stackable && sliceLimit > 1) {
+    const extraIds: ItemId[] = [];
+    const maxExtra = Math.min(sliceLimit - 1, Math.max(0, maxDeliver - takeCount));
+    const bucket = world.placement.freeItemsByTypeAndRegion.get(itemTypeId)?.get(unitRegion);
+    if (bucket !== undefined && maxExtra > 0) {
+      for (const candId of bucket) {
+        if (extraIds.length >= maxExtra) break;
+        if (candId === itemId || candId === cartId) continue;
+        if (getU8(world.items.columns.alive, candId) === 0) continue;
+        if (hasAnyItemReservation(world.reservations, candId)) continue;
+        const candTile = asTileIndex(getItemLocationTarget(world.placement, candId));
+        if (manhattan3D(world.grid, itemTile, candTile) > 4) continue;
+        if (reserveItemForJob(world, jobId, candId, 1, unitRegion)) {
+          extraIds.push(candId);
+          totalPlannedCount += 1;
+        }
+      }
+    }
+    if (extraIds.length > 0) {
+      world.jobs.extraInputs.set(jobId, extraIds);
+    }
+  }
+
+  const jc = world.jobs.columns;
+  jc.kind[jobId] = JobKind.HAUL;
+  jc.step[jobId] = cartId !== NO_ITEM ? JobStep.FETCH_TOOL : JobStep.FETCH_ITEM;
+  jc.unitId[jobId] = unitId;
+  jc.toolItemId[jobId] = cartId;
+  jc.buildingId[jobId] = dest.buildingId;
+  jc.itemId[jobId] = itemId;
+  jc.itemCount[jobId] = totalPlannedCount;
+  jc.targetTile[jobId] = itemTile;
+  jc.workTile[jobId] = dest.destTile;
+  jc.destTile[jobId] = dest.destTile;
+  jc.laborBit[jobId] = LABOR_BIT_HAULING;
+  jc.ticksRemaining[jobId] = 1;
+  world.units.columns.status[unitId] = UnitStatus.WORKING;
+  world.units.columns.activeJobId[unitId] = jobId;
+  world.units.paths.set(unitId, initialPath);
+  return true;
 }
 
 function advanceUnitAlongPath(world: WorldState, unitId: UnitId): "ARRIVED" | "MOVING" | "BLOCKED" {
@@ -7696,24 +8787,42 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           const unitTile = asTileIndex(getU32(uc.tileIndex, unitId));
           const regionId = getTileRegion(world.regions, unitTile);
           const itemTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, toolId));
-          placeItemEquippedByUnit(world.placement, toolId, itemTypeId, unitId, regionId);
-          releaseResource(world.reservations, jobId, ResourceKind.ITEM, toolId);
-          jc.toolItemId[jobId] = NO_ITEM;
+          if (kind === JobKind.HAUL) {
+            placeItemHeldByUnit(world.placement, toolId, itemTypeId, unitId, regionId);
+            const itemTile = asTileIndex(getU32(jc.targetTile, jobId));
+            const pathToItem = findPath3D(
+              world.grid,
+              world.regions,
+              unitTile,
+              itemTile,
+              world.pathScratch,
+            );
+            if (pathToItem === null) {
+              cancelJob(world, jobId, "NO_PATH", events);
+              break;
+            }
+            jc.step[jobId] = JobStep.FETCH_ITEM;
+            world.units.paths.set(unitId, pathToItem);
+          } else {
+            placeItemEquippedByUnit(world.placement, toolId, itemTypeId, unitId, regionId);
+            releaseResource(world.reservations, jobId, ResourceKind.ITEM, toolId);
+            jc.toolItemId[jobId] = NO_ITEM;
 
-          const workTile = asTileIndex(getU32(jc.workTile, jobId));
-          const pathToWork = findPath3D(
-            world.grid,
-            world.regions,
-            unitTile,
-            workTile,
-            world.pathScratch,
-          );
-          if (pathToWork === null) {
-            cancelJob(world, jobId, "NO_PATH", events);
-            break;
+            const workTile = asTileIndex(getU32(jc.workTile, jobId));
+            const pathToWork = findPath3D(
+              world.grid,
+              world.regions,
+              unitTile,
+              workTile,
+              world.pathScratch,
+            );
+            if (pathToWork === null) {
+              cancelJob(world, jobId, "NO_PATH", events);
+              break;
+            }
+            jc.step[jobId] = JobStep.MOVE_TO_WORK;
+            world.units.paths.set(unitId, pathToWork);
           }
-          jc.step[jobId] = JobStep.MOVE_TO_WORK;
-          world.units.paths.set(unitId, pathToWork);
         }
         break;
       }
@@ -7760,35 +8869,30 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           }
 
           const regionId = getTileRegion(world.regions, unitTile);
-          const pickUp = (id: ItemId): void => {
-            if (id === NO_ITEM || getU8(world.items.columns.alive, id) === 0) return;
-            if (getItemLocationKind(world.placement, id) === LocationKind.ON_TILE) {
-              const itType = asItemTypeId(getU16(world.items.columns.itemTypeId, id));
-              placeItemHeldByUnit(world.placement, id, itType, unitId, regionId);
-            }
-          };
-
           const primaryItem = asItemId(getU32(jc.itemId, jobId));
           if (primaryItem === NO_ITEM || getU8(world.items.columns.alive, primaryItem) === 0) {
             cancelJob(world, jobId, "INVALID_TARGET", events);
             break;
           }
-          // Pick up all reserved reaction/job inputs sitting on this tile.
+          // Pick up all reserved reaction/job inputs sitting on this tile (lazy split for partial reservations).
           const extras = world.jobs.extraInputs.get(jobId);
           if (
             getItemLocationKind(world.placement, primaryItem) === LocationKind.ON_TILE &&
             asTileIndex(getItemLocationTarget(world.placement, primaryItem)) === unitTile
           ) {
-            pickUp(primaryItem);
+            const pickedPrimary = pickUpReservedItem(world, jobId, unitId, primaryItem, regionId);
+            jc.itemId[jobId] = pickedPrimary;
           }
           if (extras !== undefined) {
-            for (const eid of extras) {
+            for (let ei = 0; ei < extras.length; ei++) {
+              const eid = extras[ei];
               if (
+                eid !== undefined &&
                 getU8(world.items.columns.alive, eid) === 1 &&
                 getItemLocationKind(world.placement, eid) === LocationKind.ON_TILE &&
                 asTileIndex(getItemLocationTarget(world.placement, eid)) === unitTile
               ) {
-                pickUp(eid);
+                extras[ei] = pickUpReservedItem(world, jobId, unitId, eid, regionId);
               }
             }
           }
@@ -7867,6 +8971,11 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
               uc.hospitalBedId[patientId] = bedId;
               world.buildings.columns.ownerUnitId[bedId] = patientId;
               uc.medicalState[patientId] = MedicalState.RESTING_UNDX;
+              addFriendBond(world, unitId, patientId, 30);
+              recordThought(world, patientId, ThoughtKind.RESCUED_BY_ALLY, 16, 2400);
+              uc.stress[patientId] = Math.max(0, getU16(uc.stress, patientId) - 60);
+              recordThought(world, unitId, ThoughtKind.RESCUED_ALLY, 12, 1800);
+              uc.stress[unitId] = Math.max(0, getU16(uc.stress, unitId) - 40);
               completeJobCleanup(world, jobId, unitId);
               events.push({
                 kind: "PatientAdmitted",
@@ -7882,6 +8991,11 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
                 targetTile: destTile,
               });
             } else {
+              addFriendBond(world, unitId, patientId, 30);
+              recordThought(world, patientId, ThoughtKind.RESCUED_BY_ALLY, 16, 2400);
+              uc.stress[patientId] = Math.max(0, getU16(uc.stress, patientId) - 60);
+              recordThought(world, unitId, ThoughtKind.RESCUED_ALLY, 12, 1800);
+              uc.stress[unitId] = Math.max(0, getU16(uc.stress, unitId) - 40);
               completeJobCleanup(world, jobId, unitId);
               events.push({
                 kind: "WoundedExtracted",
@@ -7902,13 +9016,46 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           break;
         }
         if (moveResult === "ARRIVED") {
+          const unitTile = asTileIndex(getU32(uc.tileIndex, unitId));
           const itemId = asItemId(getU32(jc.itemId, jobId));
           const destTile = asTileIndex(getU32(jc.destTile, jobId));
-          releaseResource(world.reservations, jobId, ResourceKind.ITEM, itemId);
+          const targetBld = asBuildingId(getU32(jc.buildingId, jobId));
+          const isChuteDrop =
+            targetBld !== NO_BUILDING &&
+            isBuildingAlive(world.buildings, targetBld) &&
+            getU8(world.buildings.columns.status, targetBld) === BuildingStatus.COMPLETE &&
+            asWorkshopTypeId(getU16(world.buildings.columns.workshopTypeId, targetBld)) ===
+              world.chuteInletWorkshopTypeId;
+
+          const dropDeliveredItem = (id: ItemId): void => {
+            if (id === NO_ITEM || getU8(world.items.columns.alive, id) === 0) return;
+            releaseResource(world.reservations, jobId, ResourceKind.ITEM, id);
+            releaseItemPartial(world.reservations, jobId, id);
+            if (isChuteDrop) {
+              transferItemDownChute(world, id, targetBld, destTile);
+            } else {
+              mergeOrPlaceItemOnTile(world, id, destTile, NO_REGION, false);
+            }
+          };
+
           releaseResource(world.reservations, jobId, ResourceKind.TILE, destTile);
-          if (itemId !== NO_ITEM && getU8(world.items.columns.alive, itemId) === 1) {
-            mergeOrPlaceItemOnTile(world, itemId, destTile, NO_REGION, false);
+          dropDeliveredItem(itemId);
+          const extras = world.jobs.extraInputs.get(jobId);
+          if (extras !== undefined) {
+            for (const eid of extras) {
+              dropDeliveredItem(eid);
+            }
+            world.jobs.extraInputs.delete(jobId);
           }
+
+          // Release general-purpose cart cleanly onto the unit's tile.
+          const cartId = asItemId(getU32(jc.toolItemId, jobId));
+          if (cartId !== NO_ITEM && getU8(world.items.columns.alive, cartId) === 1) {
+            releaseResource(world.reservations, jobId, ResourceKind.ITEM, cartId);
+            mergeOrPlaceItemOnTile(world, cartId, unitTile, NO_REGION, false);
+            jc.toolItemId[jobId] = NO_ITEM;
+          }
+
           completeJobCleanup(world, jobId, unitId);
           events.push({
             kind: "JobCompleted",
@@ -8065,6 +9212,7 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
             isBuildingAlive(world.buildings, existingBuilding)
           ) {
             world.constructions.delete(targetTile);
+            pruneStagingTilesForCompletedBlueprintTile(world, targetTile);
             setTilePrioritySealAt(world.grid, targetTile, false);
             cancelJob(world, jobId, "INVALID_TARGET", events);
             break;
@@ -8080,6 +9228,7 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           const tz = indexToZ(world.grid, targetTile);
           const targetShape = constructKindToShape(plan.kind);
           world.constructions.delete(targetTile);
+          pruneStagingTilesForCompletedBlueprintTile(world, targetTile);
           setTilePrioritySealAt(world.grid, targetTile, false);
           if (plan.kind === "WALL") {
             world.fluidEndpoints.delete(targetTile);
@@ -8114,16 +9263,16 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
             const displacedItems = [...getItemsOnTile(world.placement, targetTile)];
             for (const dItemId of displacedItems) {
               if (getU8(world.items.columns.alive, dItemId) === 0) continue;
-              const reserved = isResourceReserved(world.reservations, ResourceKind.ITEM, dItemId);
+              const dCount = getU32(world.items.columns.count, dItemId);
+              const fullyReserved = isItemFullyReserved(world.reservations, dItemId, dCount);
               if (
                 safeTile !== null &&
                 safeTile !== targetTile &&
                 isTileWalkableAt(world.grid, safeTile)
               ) {
-                mergeOrPlaceItemOnTile(world, dItemId, safeTile, NO_REGION, reserved);
+                mergeOrPlaceItemOnTile(world, dItemId, safeTile, NO_REGION, fullyReserved);
               } else {
-                if (reserved) {
-                  const rj = getReservingJob(world.reservations, ResourceKind.ITEM, dItemId);
+                for (const rj of getAllReservingJobsForItem(world.reservations, dItemId)) {
                   if (rj !== NO_JOB && rj !== jobId) {
                     cancelJob(world, rj, "INVALID_TARGET", events);
                   }
@@ -8327,13 +9476,17 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
         } else if (kind === JobKind.DRINK) {
           const itemId = asItemId(getU32(jc.itemId, jobId));
+          releaseItemPartial(world.reservations, jobId, itemId, 1);
           consumeItem(world, itemId, 1);
+          syncItemFreeIndex(world, itemId);
           uc.thirst[unitId] = 0;
           completeJobCleanup(world, jobId, unitId);
           events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
         } else if (kind === JobKind.EAT) {
           const itemId = asItemId(getU32(jc.itemId, jobId));
+          releaseItemPartial(world.reservations, jobId, itemId, 1);
           consumeItem(world, itemId, 1);
+          syncItemFreeIndex(world, itemId);
           uc.hunger[unitId] = 0;
           if (
             isTileInZoneRole(world, targetTile, ZoneRole.DINING) ||
@@ -8400,6 +9553,31 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           } else {
             recordThought(world, unitId, ThoughtKind.TAVERN_ROUND, 6, 1200);
           }
+          // Form/deepen friendship with closest nearby citizen at the tavern
+          const myTile = asTileIndex(getU32(uc.tileIndex, unitId));
+          const myX = indexToX(world.grid, myTile);
+          const myY = indexToY(world.grid, myTile);
+          const myZ = indexToZ(world.grid, myTile);
+          let bestBuddy: UnitId = NO_UNIT;
+          let bestDist = 6;
+          for (let rawO = 1; rawO < world.units.nextId; rawO++) {
+            const oId = asUnitId(rawO);
+            if (oId === unitId || getU8(uc.alive, oId) === 0) continue;
+            if (getU8(uc.faction, oId) !== UnitFaction.CITIZEN) continue;
+            const oTile = asTileIndex(getU32(uc.tileIndex, oId));
+            if (indexToZ(world.grid, oTile) !== myZ) continue;
+            const dist =
+              Math.abs(indexToX(world.grid, oTile) - myX) +
+              Math.abs(indexToY(world.grid, oTile) - myY);
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestBuddy = oId;
+            }
+          }
+          if (bestBuddy !== NO_UNIT) {
+            addFriendBond(world, unitId, bestBuddy, 15);
+            recordThought(world, unitId, ThoughtKind.BONDED_FRIEND, 10, 1600);
+          }
           completeJobCleanup(world, jobId, unitId);
           events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
         } else if (kind === JobKind.VISIT_GUILDHALL || kind === JobKind.PASTURE_GRAZE) {
@@ -8445,11 +9623,15 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
             jc.itemId[jobId] = NO_ITEM;
             placeItemEquippedByUnit(world.placement, itemId, itTypeId, unitId, regionId);
           } else if (itTypeId === world.roastItemTypeId) {
+            releaseItemPartial(world.reservations, jobId, itemId, 1);
             consumeItem(world, itemId, 1);
+            syncItemFreeIndex(world, itemId);
             uc.hunger[unitId] = 0;
             recordThought(world, unitId, ThoughtKind.ATE_LAVISH_ROAST, 12, 1600);
           } else {
+            releaseItemPartial(world.reservations, jobId, itemId, 1);
             consumeItem(world, itemId, 1);
+            syncItemFreeIndex(world, itemId);
             uc.ownedLuxuries[unitId] = Math.min(255, getU8(uc.ownedLuxuries, unitId) + 1);
           }
           completeJobCleanup(world, jobId, unitId);
@@ -8627,6 +9809,224 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
   }
 }
 
+function applySpringSnowmeltPulse(world: WorldState): number {
+  let boostedTiles = 0;
+  for (const [epTile, ep] of world.fluidEndpoints) {
+    if (ep.mode !== "SOURCE" || ep.kind !== LiquidKind.WATER) continue;
+    if (!isTileRevealedAt(world.grid, epTile)) continue;
+    const x = indexToX(world.grid, epTile);
+    const y = indexToY(world.grid, epTile);
+    const z = indexToZ(world.grid, epTile);
+    const cur = getTileLiquidAt(world.grid, epTile);
+    if (cur < 7) {
+      setWorldLiquid(world, x, y, z, 7, LiquidKind.WATER);
+      boostedTiles++;
+    } else {
+      wakeFluidAt(world, x, y, z);
+    }
+    const offsets: readonly (readonly [number, number])[] = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+    for (const [dx, dy] of offsets) {
+      const nx = x + dx;
+      const ny = y + dy;
+      if (!inBounds(world.grid, nx, ny, z)) continue;
+      if (!isTileWalkable(world.grid, nx, ny, z)) continue;
+      const nIdx = coordsToIndex(world.grid, nx, ny, z);
+      if ((getTileFlagsAt(world.grid, nIdx) & TileFlag.BARRIER_BLOCKS_FLUID) !== 0) continue;
+      const nDepth = getTileLiquidAt(world.grid, nIdx);
+      const nKind = getTileLiquidKindAt(world.grid, nIdx);
+      if (nKind === LiquidKind.WATER && nDepth >= 1 && nDepth < 7) {
+        setWorldLiquid(world, nx, ny, z, Math.min(7, nDepth + 2), LiquidKind.WATER);
+        boostedTiles++;
+      }
+    }
+  }
+  return boostedTiles;
+}
+
+function stepCalendarRhythm(world: WorldState, events: SimEvent[]): void {
+  if (world.festivalTicksRemaining > 0) {
+    world.festivalTicksRemaining--;
+  }
+  if (world.tick <= 0) return;
+
+  const cal = getCalendarDate(world.tick);
+
+  if (world.tick % TICKS_PER_SEASON === 0) {
+    // 1. 1-day Seasonal Festival
+    world.festivalTicksRemaining = TICKS_PER_DAY;
+    let hasGatheringHall = false;
+    for (let rawZ = 1; rawZ < world.zones.nextId; rawZ++) {
+      const zId = asZoneId(rawZ);
+      if (!isZoneAlive(world.zones, zId)) continue;
+      const role = getU8(world.zones.columns.role, zId);
+      if (role === ZoneRole.TAVERN || role === ZoneRole.TEMPLE) {
+        hasGatheringHall = true;
+        break;
+      }
+    }
+    const uc = world.units.columns;
+    let participants = 0;
+    for (let rawU = 1; rawU < world.units.nextId; rawU++) {
+      const uId = asUnitId(rawU);
+      if (getU8(uc.alive, uId) === 0 || getU8(uc.faction, uId) !== UnitFaction.CITIZEN) continue;
+      uc.stress[uId] = Math.max(0, getU16(uc.stress, uId) - (hasGatheringHall ? 200 : 120));
+      uc.socialNeed[uId] = 0;
+      uc.worshipNeed[uId] = 0;
+      recordThought(world, uId, ThoughtKind.SEASONAL_FESTIVAL, hasGatheringHall ? 18 : 12, 2400);
+      participants++;
+    }
+    events.push({
+      kind: "SeasonalFestival",
+      tick: world.tick,
+      season: cal.season,
+      year: cal.year,
+      participants,
+    });
+
+    // 2. Quarterly Treasury & Rent Audit
+    let occupiedBedrooms = 0;
+    let vacantBedrooms = 0;
+    for (let rawZ = 1; rawZ < world.zones.nextId; rawZ++) {
+      const zId = asZoneId(rawZ);
+      if (!isZoneAlive(world.zones, zId)) continue;
+      if (getU8(world.zones.columns.role, zId) !== ZoneRole.BEDROOM) continue;
+      if (getU32(world.zones.columns.ownerUnitId, zId) !== NO_UNIT) {
+        occupiedBedrooms++;
+      } else {
+        vacantBedrooms++;
+      }
+    }
+    const vaultCoins = countVaultCoins(world);
+    events.push({
+      kind: "QuarterlyAudit",
+      tick: world.tick,
+      year: cal.year,
+      season: cal.season,
+      treasury: world.economy.fortressTreasury,
+      rentCollected: world.economy.rentCollected,
+      salesTaxCollected: world.economy.salesTaxCollected,
+      vaultCoins,
+      occupiedBedrooms,
+      vacantBedrooms,
+    });
+
+    // 3. Autumn Trade-Contract Settlement
+    if (cal.season === "Autumn") {
+      let exportedItems = 0;
+      let treasuryDelta = 0;
+      const ic = world.items.columns;
+      for (let rawI = 1; rawI < world.items.nextId; rawI++) {
+        const itemId = asItemId(rawI);
+        if (getU8(ic.alive, itemId) === 0) continue;
+        if (getItemLocationKind(world.placement, itemId) !== LocationKind.ON_TILE) continue;
+        if ((getU8(ic.stockFlags, itemId) & ItemStockFlag.FOR_EXPORT) === 0) continue;
+        if (hasAnyItemReservation(world.reservations, itemId)) continue;
+        const itemTile = asTileIndex(getItemLocationTarget(world.placement, itemId));
+        if (isTileInZoneRole(world, itemTile, ZoneRole.MARKET)) continue;
+        const count = getU32(ic.count, itemId);
+        const unitPrice = getMarketItemBasePrice(world, itemId);
+        treasuryDelta += unitPrice * count;
+        exportedItems += count;
+        consumeItem(world, itemId, count);
+      }
+      if (world.fortressRenown > 0) {
+        treasuryDelta += Math.min(500, Math.floor(world.fortressRenown / 2));
+      }
+      world.economy.fortressTreasury += treasuryDelta;
+      events.push({
+        kind: "AutumnTradeSettlement",
+        tick: world.tick,
+        year: cal.year,
+        exportedItems,
+        treasuryDelta,
+        treasury: world.economy.fortressTreasury,
+      });
+    }
+
+    // 4. Spring Snowmelt Flow Spike
+    if (cal.season === "Spring") {
+      const boostedTiles = applySpringSnowmeltPulse(world);
+      events.push({
+        kind: "SpringSnowmelt",
+        tick: world.tick,
+        year: cal.year,
+        boostedTiles,
+      });
+    }
+  } else if (cal.season === "Spring" && cal.dayOfSeason <= 3 && world.tick % 200 === 0) {
+    applySpringSnowmeltPulse(world);
+  }
+}
+
+function stepWeather(world: WorldState, events: SimEvent[]): void {
+  if (world.tick <= 0 || world.tick % TICKS_PER_DAY !== 0) return;
+  const season = getCalendarDate(world.tick).season;
+  const roll = nextInt(world.prng, 100);
+  let nextWeather: WeatherKind = "CLEAR";
+  if (season === "Spring") {
+    nextWeather = roll < 45 ? "RAIN" : "CLEAR";
+  } else if (season === "Summer") {
+    nextWeather = roll < 20 ? "RAIN" : "CLEAR";
+  } else if (season === "Autumn") {
+    nextWeather = roll < 35 ? "RAIN" : "CLEAR";
+  } else {
+    nextWeather = roll < 55 ? "SNOW" : "CLEAR";
+  }
+  if (nextWeather !== world.weather) {
+    world.weather = nextWeather;
+    events.push({
+      kind: "WeatherChanged",
+      tick: world.tick,
+      weather: nextWeather,
+      season,
+    });
+  }
+}
+
+function stepSurfaceWildlife(world: WorldState): void {
+  const uc = world.units.columns;
+  const offsets: readonly (readonly [number, number])[] = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  for (let rawId = 1; rawId < world.units.nextId; rawId++) {
+    const uId = asUnitId(rawId);
+    if (getU8(uc.alive, uId) === 0) continue;
+    if (getU8(uc.faction, uId) !== UnitFaction.WILDLIFE) continue;
+    if (getU8(uc.status, uId) !== UnitStatus.IDLE) continue;
+    if ((world.tick + rawId * 13) % 60 !== 0) continue;
+    const tileIdx = asTileIndex(getU32(uc.tileIndex, uId));
+    const x = indexToX(world.grid, tileIdx);
+    const y = indexToY(world.grid, tileIdx);
+    const z = indexToZ(world.grid, tileIdx);
+    const candidates: TileIndex[] = [];
+    for (const [dx, dy] of offsets) {
+      const nx = x + dx;
+      const ny = y + dy;
+      if (!inBounds(world.grid, nx, ny, z)) continue;
+      if (!isTileWalkable(world.grid, nx, ny, z)) continue;
+      const nIdx = coordsToIndex(world.grid, nx, ny, z);
+      if (!isTileRevealedAt(world.grid, nIdx)) continue;
+      if (getTileLiquidAt(world.grid, nIdx) > 1) continue;
+      if (getBuildingAtTile(world.buildings, nIdx) !== NO_BUILDING) continue;
+      candidates.push(nIdx);
+    }
+    if (candidates.length > 0) {
+      const chosen = candidates[nextInt(world.prng, candidates.length)];
+      if (chosen !== undefined) {
+        uc.tileIndex[uId] = chosen;
+      }
+    }
+  }
+}
+
 export function stepWorld(world: WorldState, commands: readonly SimCommand[]): SimEvent[] {
   const diag = world.tickDiagnostics;
   if (diag !== undefined) {
@@ -8643,6 +10043,7 @@ export function stepWorld(world: WorldState, commands: readonly SimCommand[]): S
   const fluidCallbacks = makeFluidCallbacks();
   stepMechanicalLinks(world, events);
   stepPressurePlatesAndTraps(world, events);
+  stepVerticalLogistics(world);
   stepAquifers(world);
   stepFluids(world, events, fluidCallbacks);
   stepTemperatures(world, events, fluidCallbacks);
@@ -8655,6 +10056,8 @@ export function stepWorld(world: WorldState, commands: readonly SimCommand[]): S
   }
   checkEconomyAutoActivation(world, events);
   stepWeeklyEconomyClearing(world, events);
+  stepCalendarRhythm(world, events);
+  stepWeather(world, events);
   stepNeeds(world);
   stepThoughtsAndStress(world);
   stepOrganicStrangeMoods(world, (uId) => {
@@ -8665,6 +10068,7 @@ export function stepWorld(world: WorldState, commands: readonly SimCommand[]): S
   });
   stepGuildhallAuras(world);
   stepPastureLivestock(world);
+  stepSurfaceWildlife(world);
   stepHospitalRecovery(world, events);
   if (world.tick % 20 === 0 || world.tactical.lastInfluenceTick < 0) {
     recomputeSparseInfluenceMaps(world);
@@ -8858,8 +10262,8 @@ export function auditWorldInvariants(world: WorldState): void {
     if (kind === LocationKind.ON_TILE) {
       const tileIdx = asTileIndex(getI32(placement.locationTarget, itemId));
       const rid = getTileRegion(regions, tileIdx);
-      const reserved = isResourceReserved(reservations, ResourceKind.ITEM, itemId);
-      if (!reserved && rid !== NO_REGION) {
+      const fullyReserved = isItemFullyReserved(reservations, itemId, count);
+      if (!fullyReserved && rid !== NO_REGION) {
         expectedFreeItems.add(`${typeId}:${rid}:${itemId}`);
       }
     }
@@ -8895,6 +10299,15 @@ export function auditWorldInvariants(world: WorldState): void {
     if (set === undefined || !set.has(key)) {
       throw new Error(`Invariant failed: reservation ${key} -> job ${jobId} lacks reverse link`);
     }
+    const ref = parseResourceKey(key);
+    if (
+      ref.kind === ResourceKind.ITEM &&
+      getItemReservedCount(reservations, asItemId(ref.id)) > 0
+    ) {
+      throw new Error(
+        `Invariant failed: item ${ref.id} has both exclusive and partial reservations`,
+      );
+    }
     if (
       jobId <= NO_JOB ||
       jobId >= jobs.nextId ||
@@ -8921,6 +10334,83 @@ export function auditWorldInvariants(world: WorldState): void {
     for (const key of set) {
       if (reservations.jobByResource.get(key) !== jobId) {
         throw new Error(`Invariant failed: reverse reservation job ${jobId} -> ${key} mismatch`);
+      }
+    }
+  }
+
+  // 3b. Partial item-stack reservation reciprocity & count bounds.
+  if (reservations.itemReservedCount.size !== reservations.partialItemJobs.size) {
+    throw new Error(
+      `Invariant failed: partial reservation count map size mismatch (${reservations.itemReservedCount.size} vs ${reservations.partialItemJobs.size})`,
+    );
+  }
+  for (const [itemId, jobMap] of reservations.partialItemJobs) {
+    if (jobMap.size === 0) {
+      throw new Error(`Invariant failed: empty partialItemJobs map for item ${itemId}`);
+    }
+    if (itemId <= NO_ITEM || itemId >= items.nextId || getU8(items.columns.alive, itemId) === 0) {
+      throw new Error(`Invariant failed: partial reservation on dead/invalid item ${itemId}`);
+    }
+    if (getItemLocationKind(placement, itemId) !== LocationKind.ON_TILE) {
+      throw new Error(`Invariant failed: partial reservation on non-ON_TILE item ${itemId}`);
+    }
+    let sum = 0;
+    for (const [jobId, qty] of jobMap) {
+      if (!Number.isInteger(qty) || qty <= 0) {
+        throw new Error(`Invariant failed: invalid partial qty ${qty} for item ${itemId}`);
+      }
+      if (
+        jobId <= NO_JOB ||
+        jobId >= jobs.nextId ||
+        getU8(jobs.columns.status, jobId) !== JobStatus.ACTIVE
+      ) {
+        throw new Error(
+          `Invariant failed: partial reservation on item ${itemId} owned by non-active job ${jobId}`,
+        );
+      }
+      const unitId = asUnitId(getU32(jobs.columns.unitId, jobId));
+      if (
+        unitId === NO_UNIT ||
+        getU8(units.columns.alive, unitId) === 0 ||
+        getU8(units.columns.status, unitId) !== UnitStatus.WORKING ||
+        asJobId(getU32(units.columns.activeJobId, unitId)) !== jobId
+      ) {
+        throw new Error(
+          `Invariant failed: partial reservation job ${jobId} belongs to dead/idle/mismatched unit ${unitId}`,
+        );
+      }
+      if (reservations.partialItemsByJob.get(jobId)?.get(itemId) !== qty) {
+        throw new Error(
+          `Invariant failed: partial reservation forward/reverse mismatch item ${itemId} job ${jobId}`,
+        );
+      }
+      sum += qty;
+    }
+    const cached = reservations.itemReservedCount.get(itemId);
+    if (cached !== sum) {
+      throw new Error(
+        `Invariant failed: itemReservedCount mismatch for item ${itemId} (cached=${cached}, sum=${sum})`,
+      );
+    }
+    const stackCount = getU32(items.columns.count, itemId);
+    if (sum > stackCount) {
+      throw new Error(
+        `Invariant failed: partial reserved sum ${sum} exceeds stack count ${stackCount} for item ${itemId}`,
+      );
+    }
+  }
+  for (const [jobId, itemMap] of reservations.partialItemsByJob) {
+    if (itemMap.size === 0) {
+      throw new Error(`Invariant failed: empty partialItemsByJob map for job ${jobId}`);
+    }
+    if (getU8(jobs.columns.status, jobId) !== JobStatus.ACTIVE) {
+      throw new Error(`Invariant failed: non-active job ${jobId} holds partial reservations`);
+    }
+    for (const [itemId, qty] of itemMap) {
+      if (reservations.partialItemJobs.get(itemId)?.get(jobId) !== qty) {
+        throw new Error(
+          `Invariant failed: partial reverse mismatch job ${jobId} -> item ${itemId}`,
+        );
       }
     }
   }
@@ -9285,6 +10775,102 @@ export function auditWorldInvariants(world: WorldState): void {
       throw new Error(
         `Invariant failed: invalid surfacePlant yieldCount ${entry.yieldCount} at tile ${ti}`,
       );
+    }
+  }
+
+  // Construction staging tiles invariants
+  for (const [stTile, entry] of world.stagingTiles) {
+    if (entry.tileIndex !== stTile) {
+      throw new Error(
+        `Invariant failed: stagingTile key ${stTile} !== entry.tileIndex ${entry.tileIndex}`,
+      );
+    }
+    if (stTile < 0 || stTile >= world.grid.tileCount) {
+      throw new Error(`Invariant failed: stagingTile out of bounds tile ${stTile}`);
+    }
+    if (entry.desiredCount <= 0) {
+      throw new Error(
+        `Invariant failed: stagingTile ${stTile} has non-positive desiredCount ${entry.desiredCount}`,
+      );
+    }
+    if (entry.blueprintTiles.length === 0) {
+      throw new Error(`Invariant failed: stagingTile ${stTile} has empty blueprintTiles`);
+    }
+    for (const bpTile of entry.blueprintTiles) {
+      if (!world.constructions.has(bpTile)) {
+        throw new Error(
+          `Invariant failed: stagingTile ${stTile} references non-existent construction tile ${bpTile}`,
+        );
+      }
+    }
+  }
+
+  // Vertical logistics hoist tick invariants
+  for (let rawId = 1; rawId < world.buildings.nextId; rawId++) {
+    const bId = asBuildingId(rawId);
+    if (getU8(world.buildings.columns.alive, bId) === 0) continue;
+    if (getI32(world.buildings.columns.hoistTicksRemaining, bId) < 0) {
+      throw new Error(`Invariant failed: building ${bId} has negative hoistTicksRemaining`);
+    }
+  }
+
+  // Social graph, calendar festival, and weather invariants
+  if (world.weather !== "CLEAR" && world.weather !== "RAIN" && world.weather !== "SNOW") {
+    throw new Error(`Invariant failed: invalid weather value ${String(world.weather)}`);
+  }
+  if (!Number.isInteger(world.festivalTicksRemaining) || world.festivalTicksRemaining < 0) {
+    throw new Error(
+      `Invariant failed: invalid festivalTicksRemaining ${world.festivalTicksRemaining}`,
+    );
+  }
+  const socialLimit = Math.min(world.units.nextId, world.social.capacity);
+  for (let rawId = 1; rawId < socialLimit; rawId++) {
+    const uId = asUnitId(rawId);
+    if (getU8(units.columns.alive, uId) === 0) continue;
+    if (getU8(units.columns.faction, uId) !== UnitFaction.CITIZEN) continue;
+    const friendSet = new Set<number>();
+    const fBase = uId * MAX_SOCIAL_FAMILY;
+    for (let i = 0; i < MAX_SOCIAL_FAMILY; i++) {
+      const target = asUnitId(getU32(world.social.family, fBase + i));
+      if (target === NO_UNIT) continue;
+      if (
+        target === uId ||
+        target >= units.nextId ||
+        getU8(units.columns.alive, target) === 0 ||
+        getU8(units.columns.faction, target) !== UnitFaction.CITIZEN
+      ) {
+        throw new Error(`Invariant failed: unit ${uId} has invalid family bond ${target}`);
+      }
+    }
+    const frBase = uId * MAX_SOCIAL_FRIENDS;
+    for (let i = 0; i < MAX_SOCIAL_FRIENDS; i++) {
+      const target = asUnitId(getU32(world.social.friends, frBase + i));
+      if (target === NO_UNIT) continue;
+      if (
+        target === uId ||
+        target >= units.nextId ||
+        getU8(units.columns.alive, target) === 0 ||
+        getU8(units.columns.faction, target) !== UnitFaction.CITIZEN
+      ) {
+        throw new Error(`Invariant failed: unit ${uId} has invalid friend bond ${target}`);
+      }
+      friendSet.add(target);
+    }
+    const rBase = uId * MAX_SOCIAL_RIVALS;
+    for (let i = 0; i < MAX_SOCIAL_RIVALS; i++) {
+      const target = asUnitId(getU32(world.social.rivals, rBase + i));
+      if (target === NO_UNIT) continue;
+      if (
+        target === uId ||
+        target >= units.nextId ||
+        getU8(units.columns.alive, target) === 0 ||
+        getU8(units.columns.faction, target) !== UnitFaction.CITIZEN
+      ) {
+        throw new Error(`Invariant failed: unit ${uId} has invalid rival bond ${target}`);
+      }
+      if (friendSet.has(target)) {
+        throw new Error(`Invariant failed: unit ${uId} has ${target} as both friend and rival`);
+      }
     }
   }
 }

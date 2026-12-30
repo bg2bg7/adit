@@ -1,5 +1,6 @@
 import type { CivCommand, CivEvent } from "@adit/civ-core";
 import {
+  ALL_LABOR_TAGS,
   asBuildingId,
   asCreatureTypeId,
   asItemId,
@@ -23,12 +24,15 @@ import {
   formatDwarfName,
   getCalendarDate,
   getCreatureTypeDef,
+  getItemTypeDef,
+  getMaterialDef,
   getReactionDef,
   getWorkshopTypeDef,
   type ItemId,
   type ItemTypeId,
   type JobId,
   LABOR_BIT_BREWING,
+  LABOR_BIT_BY_TAG,
   LABOR_BIT_CARPENTRY,
   LABOR_BIT_COMBAT,
   LABOR_BIT_CONSTRUCTION,
@@ -91,6 +95,7 @@ import type {
   UnitFaction,
   UnitNobleRole,
   UnitStatus,
+  WeatherKind,
   WorkOrderConditionOp,
   ZoneRole,
 } from "@adit/sim-core";
@@ -170,6 +175,7 @@ export interface StockpileSnapshot {
   readonly presetCode: StockpilePresetCode;
   readonly tileCount: number;
   readonly maxStacksPerTile: number;
+  readonly desiredCount: number;
 }
 
 export interface ZoneSnapshot {
@@ -370,6 +376,8 @@ export interface ReadonlyWorldView {
   getEconomySummary(): EconomySnapshot;
   listArtifacts(): readonly ArtifactSnapshot[];
   getUnitThoughts(unitId: UnitId): readonly ThoughtSnapshot[];
+  getWeather(): WeatherKind;
+  getStallDiagnostic(x: number, y: number, z: number): string | null;
 }
 
 export interface AditPlugin {
@@ -436,6 +444,8 @@ const VALID_DEBUG_ENTITY_KINDS: ReadonlySet<string> = new Set<DebugEntityKind>([
   "WARHORN",
   "POLEARM",
   "AXE",
+  "WHEELBARROW",
+  "HANDCART",
 ]);
 
 const VALID_PRESETS: ReadonlySet<string> = new Set<StockpilePresetCode>([
@@ -765,6 +775,23 @@ export function validateCommand(raw: unknown): Command {
       throw new Error("Invalid DeleteStockpile command payload");
     }
     return { kind: "DeleteStockpile", stockpileId: asStockpileId(stockpileId) };
+  }
+  if (kind === "SetStockpileDesiredCount") {
+    const { stockpileId, desiredCount } = raw;
+    if (
+      !isFiniteInt(stockpileId) ||
+      stockpileId < 0 ||
+      !isFiniteInt(desiredCount) ||
+      desiredCount < 0 ||
+      desiredCount > 100_000
+    ) {
+      throw new Error("Invalid SetStockpileDesiredCount command payload");
+    }
+    return {
+      kind: "SetStockpileDesiredCount",
+      stockpileId: asStockpileId(stockpileId),
+      desiredCount,
+    };
   }
   if (kind === "CreateZone") {
     const { role, x0, y0, z0, x1, y1, z1, ownerUnitId, initialRent } = raw;
@@ -2290,6 +2317,7 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
             presetCode: world.stockpiles.filtersByStockpile.get(spId)?.presetCode ?? "ALL",
             tileCount: world.stockpiles.tilesByStockpile.get(spId)?.size ?? 0,
             maxStacksPerTile: world.stockpiles.columns.maxStacksPerTile[spId] ?? 1,
+            desiredCount: world.stockpiles.columns.desiredCount[spId] ?? 0,
           }),
         );
       }
@@ -2690,6 +2718,349 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
     getUnitProfession(unitId: UnitId): string {
       return deriveUnitProfession(unitId);
     },
+    getWeather(): WeatherKind {
+      return world.weather;
+    },
+    getStallDiagnostic(x: number, y: number, z: number): string | null {
+      if (x < 0 || y < 0 || z < 0 || x >= width || y >= height || z >= depth) return null;
+      const tileIdx = toIdx(x, y, z);
+
+      const isWalkableAtCoords = (tx: number, ty: number, tz: number): boolean => {
+        if (tx < 0 || ty < 0 || tz < 0 || tx >= width || ty >= height || tz >= depth) return false;
+        const { chunk, offset } = resolveTile(tx, ty, tz);
+        const shape = chunk.tileShape[offset] ?? 0;
+        if (shape === 0 || shape === 1) return false; // OPEN_SPACE or SOLID_WALL
+        const flags = chunk.tileFlags[offset] ?? 0;
+        return (flags & 32) === 0; // !BARRIER_BLOCKS_MOVE
+      };
+
+      const collectAdjRegions = (tx: number, ty: number, tz: number): RegionId[] => {
+        const regSet = new Set<RegionId>();
+        const offsets: readonly (readonly [number, number])[] = [
+          [0, 0],
+          [1, 0],
+          [-1, 0],
+          [0, 1],
+          [0, -1],
+        ];
+        for (const [dx, dy] of offsets) {
+          const nx = tx + dx;
+          const ny = ty + dy;
+          if (!isWalkableAtCoords(nx, ny, tz)) continue;
+          const rid = asRegionId(world.regions.regionIdByTile[toIdx(nx, ny, tz)] ?? 0);
+          if (rid !== 0) regSet.add(rid);
+        }
+        return Array.from(regSet).sort((a, b) => a - b);
+      };
+
+      const matchesFilter = (materialId: number, filter: string): boolean => {
+        if (filter === "ANY") return true;
+        if (materialId <= 0) return false;
+        const mat = getMaterialDef(world.raws, asMaterialId(materialId));
+        return mat.code === filter || mat.materialClass === filter;
+      };
+
+      const diagnoseItems = (
+        targetRegions: readonly RegionId[],
+        candidateIds: readonly ItemTypeId[],
+        needCount: number,
+        materialFilter: string,
+      ): string | null => {
+        const primaryReg = targetRegions[0] ?? asRegionId(0);
+        const targetSet = new Set<RegionId>(targetRegions);
+        const candSet = new Set<ItemTypeId>(candidateIds);
+        const firstId = candidateIds[0];
+        const baseCode = firstId !== undefined ? getItemTypeDef(world.raws, firstId).code : "ITEM";
+        const label = materialFilter !== "ANY" ? `${materialFilter}_${baseCode}` : baseCode;
+
+        let available = 0;
+        let reservedInTarget = 0;
+        const otherRegCounts = new Map<RegionId, number>();
+        const ic = world.items.columns;
+
+        for (let rawId = 1; rawId < world.items.nextId; rawId++) {
+          const itemId = asItemId(rawId);
+          if ((ic.alive[itemId] ?? 0) !== 1) continue;
+          if ((world.placement.locationKind[itemId] ?? 0) !== 1) continue; // LocationKind.ON_TILE = 1
+          const itId = asItemTypeId(ic.itemTypeId[itemId] ?? 0);
+          if (!candSet.has(itId)) continue;
+          if (!matchesFilter(ic.materialId[itemId] ?? 0, materialFilter)) continue;
+          const iTile = asTileIndex(world.placement.locationTarget[itemId] ?? 0);
+          const reg = asRegionId(world.regions.regionIdByTile[iTile] ?? 0);
+          const count = ic.count[itemId] ?? 0;
+          if (targetSet.has(reg)) {
+            const exclReserved = world.reservations.jobByResource.has(`1:${itemId}`);
+            if (exclReserved) {
+              reservedInTarget += count;
+            } else {
+              const partRes = world.reservations.itemReservedCount.get(itemId) ?? 0;
+              reservedInTarget += partRes;
+              available += Math.max(0, count - partRes);
+              if (available >= needCount) return null;
+            }
+          } else if (reg !== 0) {
+            otherRegCounts.set(reg, (otherRegCounts.get(reg) ?? 0) + count);
+          }
+        }
+
+        if (reservedInTarget > 0) {
+          return `[STALLED: All ${label} currently reserved (${reservedInTarget} reserved by other jobs)]`;
+        }
+        let bestOtherReg = asRegionId(0);
+        let bestOtherCount = 0;
+        for (const [reg, cnt] of otherRegCounts) {
+          if (cnt > bestOtherCount || (cnt === bestOtherCount && reg < bestOtherReg)) {
+            bestOtherCount = cnt;
+            bestOtherReg = reg;
+          }
+        }
+        if (bestOtherReg !== 0 && bestOtherCount > 0) {
+          return `[STALLED: No reachable ${label} in Region #${primaryReg} (${bestOtherCount} exist in unlinked Region #${bestOtherReg})]`;
+        }
+        return `[STALLED: Missing required ${label} (0 available)]`;
+      };
+
+      const diagnoseWorker = (
+        targetRegions: readonly RegionId[],
+        laborBit: number,
+        laborLabel: string,
+      ): string | null => {
+        const targetSet = new Set<RegionId>(targetRegions);
+        const uc = world.units.columns;
+        for (let rawId = 1; rawId < world.units.nextId; rawId++) {
+          const uId = asUnitId(rawId);
+          if ((uc.alive[uId] ?? 0) !== 1 || (uc.faction[uId] ?? 0) !== 0) continue;
+          const med = uc.medicalState[uId] ?? 0;
+          if (med === 1 || med === 2 || med === 3) continue;
+          const uTile = asTileIndex(uc.tileIndex[uId] ?? 0);
+          const uReg = asRegionId(world.regions.regionIdByTile[uTile] ?? 0);
+          if (!targetSet.has(uReg)) continue;
+          if (
+            ((uc.laborMask[uId] ?? 0) & laborBit) !== 0 ||
+            (uc.onlyAssignedLabors[uId] ?? 0) === 0
+          ) {
+            return null;
+          }
+        }
+        const primaryReg = targetRegions[0] ?? asRegionId(0);
+        return `[STALLED: No eligible worker with ${laborLabel} labor in Region #${primaryReg}]`;
+      };
+
+      const laborBitLabel = (bit: number): string => {
+        for (const tag of ALL_LABOR_TAGS) {
+          if (LABOR_BIT_BY_TAG[tag] === bit) return tag;
+        }
+        return "LABOR";
+      };
+
+      // Case A: Building at (x, y, z)
+      const bId = world.buildings.buildingByTile.get(tileIdx) ?? NO_BUILDING;
+      if (bId !== NO_BUILDING && (world.buildings.columns.alive[bId] ?? 0) === 1) {
+        if (world.reservations.jobByResource.has(`4:${bId}`)) return null;
+        const bc = world.buildings.columns;
+        const status = bc.status[bId] ?? 0;
+        const wsId = asWorkshopTypeId(bc.workshopTypeId[bId] ?? 0);
+        const wsDef = getWorkshopTypeDef(world.raws, wsId);
+
+        if (status === 1 || status === 2) {
+          if ((bc.userSuspended[bId] ?? 0) === 1) {
+            return "[STALLED: Building plan suspended by player]";
+          }
+          const ox = bc.originX[bId] ?? 0;
+          const oy = bc.originY[bId] ?? 0;
+          const oz = bc.originZ[bId] ?? 0;
+          const bw = bc.width[bId] ?? 1;
+          const bh = bc.height[bId] ?? 1;
+          const reqSmooth = (bc.requiresSmoothedFloor[bId] ?? 0) === 1;
+          const allowOpenSpace =
+            wsDef.code === "CHUTE_INLET" ||
+            wsDef.code === "WINCH_HOIST" ||
+            wsDef.code === "GRATE" ||
+            wsDef.code === "FLOOR_BARS";
+
+          for (let dy = 0; dy < bh; dy++) {
+            for (let dx = 0; dx < bw; dx++) {
+              const fx = ox + dx;
+              const fy = oy + dy;
+              if (fx < 0 || fy < 0 || oz < 0 || fx >= width || fy >= height || oz >= depth) {
+                return "[STALLED: Blocked building footprint tile]";
+              }
+              const walkable = isWalkableAtCoords(fx, fy, oz);
+              const { chunk: fChunk, offset: fOff } = resolveTile(fx, fy, oz);
+              const fShape = fChunk.tileShape[fOff] ?? 0;
+              if (!walkable && !(allowOpenSpace && fShape === 0)) {
+                return "[STALLED: Blocked building footprint tile]";
+              }
+              if (reqSmooth && ((fChunk.tileFlags[fOff] ?? 0) & 4) === 0) {
+                return "[STALLED: Floor requires smoothing]";
+              }
+              if (wsDef.requiresSoilOrMud) {
+                const matId = fChunk.materialId[fOff] ?? 0;
+                const matClass =
+                  matId > 0 ? getMaterialDef(world.raws, asMaterialId(matId)).materialClass : "";
+                const hasMud = ((fChunk.spatterFlag[fOff] ?? 0) & 1) !== 0;
+                if (matClass !== "SOIL" && !hasMud) {
+                  return "[STALLED: Requires soil or mud floor]";
+                }
+              }
+            }
+          }
+
+          const cx = ox + Math.floor(bw / 2);
+          const cy = oy + Math.floor(bh / 2);
+          const anchorRegs = collectAdjRegions(cx, cy, oz);
+          if (anchorRegs.length === 0) {
+            return "[STALLED: Unreachable building site (no walkable region)]";
+          }
+          if (wsDef.buildItemCount > 0 && wsDef.buildItemTypeIds.length > 0) {
+            const matDiag = diagnoseItems(
+              anchorRegs,
+              wsDef.buildItemTypeIds,
+              wsDef.buildItemCount,
+              "ANY",
+            );
+            if (matDiag !== null) return matDiag;
+          }
+          return diagnoseWorker(anchorRegs, LABOR_BIT_CONSTRUCTION, "CONSTRUCTION");
+        }
+
+        if (status === 4) {
+          const task = world.buildings.reactionQueues.get(bId)?.[0];
+          if (task === undefined) return null;
+          const rDef = getReactionDef(world.raws, task.reactionId);
+          const ox = bc.originX[bId] ?? 0;
+          const oy = bc.originY[bId] ?? 0;
+          const oz = bc.originZ[bId] ?? 0;
+          const bw = bc.width[bId] ?? 1;
+          const bh = bc.height[bId] ?? 1;
+          const centerIdx = toIdx(ox + Math.floor(bw / 2), oy + Math.floor(bh / 2), oz);
+          const reg = asRegionId(world.regions.regionIdByTile[centerIdx] ?? 0);
+          if (reg === 0) return "[STALLED: Unreachable workshop (no walkable region)]";
+          for (let i = 0; i < rDef.inputItemTypeIds.length; i++) {
+            const itId = rDef.inputItemTypeIds[i];
+            if (itId === undefined) continue;
+            const count = rDef.inputCounts[i] ?? 1;
+            const filter = rDef.inputMaterialFilters[i] ?? "ANY";
+            const d = diagnoseItems([reg], [itId], count, filter);
+            if (d !== null) return d;
+          }
+          return diagnoseWorker([reg], rDef.laborBit, laborBitLabel(rDef.laborBit));
+        }
+        return null;
+      }
+
+      // Case B: Terrain Construction Blueprint
+      if (world.constructions.has(tileIdx)) {
+        if (world.reservations.jobByResource.has(`2:${tileIdx}`)) return null;
+        const adjRegs = collectAdjRegions(x, y, z);
+        if (adjRegs.length === 0) {
+          return "[STALLED: Unreachable construction blueprint (no adjacent walkable tile)]";
+        }
+        const blockId = world.raws.itemTypeIdByCode["BLOCK"];
+        const boulderId = world.raws.itemTypeIdByCode["BOULDER"];
+        const logId = world.raws.itemTypeIdByCode["LOG"];
+        const cands: ItemTypeId[] = [];
+        if (blockId !== undefined) cands.push(blockId);
+        if (boulderId !== undefined) cands.push(boulderId);
+        if (logId !== undefined) cands.push(logId);
+        if (cands.length > 0) {
+          const matDiag = diagnoseItems(adjRegs, cands, 1, "ANY");
+          if (matDiag !== null) return matDiag;
+        }
+        return diagnoseWorker(adjRegs, LABOR_BIT_MASONRY, "MASONRY");
+      }
+
+      // Case C: Tile Designation
+      if (world.designatedTiles.has(tileIdx)) {
+        if (world.reservations.jobByResource.has(`2:${tileIdx}`)) return null;
+        const { chunk, offset } = resolveTile(x, y, z);
+        const desig = chunk.designationFlags[offset] ?? 0;
+        const adjRegs = collectAdjRegions(x, y, z);
+        if (adjRegs.length === 0) {
+          return "[STALLED: Unreachable designation (no adjacent walkable tile)]";
+        }
+        if (desig >= 1 && desig <= 6) {
+          const pickId = world.raws.itemTypeIdByCode["PICK"];
+          if (pickId !== undefined) {
+            const targetSet = new Set<RegionId>(adjRegs);
+            let hasEquippedPick = false;
+            const uc = world.units.columns;
+            for (let rawId = 1; rawId < world.units.nextId; rawId++) {
+              const uId = asUnitId(rawId);
+              if ((uc.alive[uId] ?? 0) !== 1 || (uc.faction[uId] ?? 0) !== 0) continue;
+              const uTile = asTileIndex(uc.tileIndex[uId] ?? 0);
+              if (!targetSet.has(asRegionId(world.regions.regionIdByTile[uTile] ?? 0))) continue;
+              if (
+                ((uc.laborMask[uId] ?? 0) & LABOR_BIT_MINING) === 0 &&
+                (uc.onlyAssignedLabors[uId] ?? 0) === 1
+              ) {
+                continue;
+              }
+              const eq = world.placement.itemsEquippedByUnit.get(uId);
+              if (eq !== undefined) {
+                for (const eqId of eq) {
+                  if (
+                    (world.items.columns.alive[eqId] ?? 0) === 1 &&
+                    asItemTypeId(world.items.columns.itemTypeId[eqId] ?? 0) === pickId
+                  ) {
+                    hasEquippedPick = true;
+                    break;
+                  }
+                }
+              }
+              if (hasEquippedPick) break;
+            }
+            if (!hasEquippedPick) {
+              const pickDiag = diagnoseItems(adjRegs, [pickId], 1, "ANY");
+              if (pickDiag !== null) return pickDiag;
+            }
+          }
+          return diagnoseWorker(adjRegs, LABOR_BIT_MINING, "MINING");
+        }
+        if (desig === 8) {
+          const axeId = world.raws.itemTypeIdByCode["AXE"];
+          if (axeId !== undefined) {
+            const targetSet = new Set<RegionId>(adjRegs);
+            let hasEquippedAxe = false;
+            const uc = world.units.columns;
+            for (let rawId = 1; rawId < world.units.nextId; rawId++) {
+              const uId = asUnitId(rawId);
+              if ((uc.alive[uId] ?? 0) !== 1 || (uc.faction[uId] ?? 0) !== 0) continue;
+              const uTile = asTileIndex(uc.tileIndex[uId] ?? 0);
+              if (!targetSet.has(asRegionId(world.regions.regionIdByTile[uTile] ?? 0))) continue;
+              if (
+                ((uc.laborMask[uId] ?? 0) & LABOR_BIT_WOODCUTTING) === 0 &&
+                (uc.onlyAssignedLabors[uId] ?? 0) === 1
+              ) {
+                continue;
+              }
+              const eq = world.placement.itemsEquippedByUnit.get(uId);
+              if (eq !== undefined) {
+                for (const eqId of eq) {
+                  if (
+                    (world.items.columns.alive[eqId] ?? 0) === 1 &&
+                    asItemTypeId(world.items.columns.itemTypeId[eqId] ?? 0) === axeId
+                  ) {
+                    hasEquippedAxe = true;
+                    break;
+                  }
+                }
+              }
+              if (hasEquippedAxe) break;
+            }
+            if (!hasEquippedAxe) {
+              const axeDiag = diagnoseItems(adjRegs, [axeId], 1, "ANY");
+              if (axeDiag !== null) return axeDiag;
+            }
+          }
+          return diagnoseWorker(adjRegs, LABOR_BIT_WOODCUTTING, "WOODCUTTING");
+        }
+        if (desig === 7) return diagnoseWorker(adjRegs, LABOR_BIT_MASONRY, "MASONRY");
+        if (desig === 9) return diagnoseWorker(adjRegs, LABOR_BIT_FARMING, "FARMING");
+      }
+
+      return null;
+    },
   });
 }
 
@@ -2733,6 +3104,7 @@ export type {
   UnitFaction,
   UnitNobleRole,
   UnitStatus,
+  WeatherKind,
   WorkOrderConditionOp,
   ZoneRole,
 };

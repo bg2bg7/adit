@@ -361,3 +361,19 @@ name = "Axe"
 stackable = false
 maxStack = 1
 tags = ["TOOL", "WOODCUTTING_TOOL", "EQUIPPABLE"]
+
+[[item]]
+id = "WHEELBARROW"
+name = "Wheelbarrow"
+stackable = false
+maxStack = 1
+tags = ["TOOL", "CART"]
+cartCapacity = 15
+
+[[item]]
+id = "HANDCART"
+name = "Handcart"
+stackable = false
+maxStack = 1
+tags = ["TOOL", "CART"]
+cartCapacity = 25

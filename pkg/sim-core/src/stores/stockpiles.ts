@@ -9,7 +9,7 @@ import {
   type TileIndex,
 } from "@adit/raws";
 import { coordsToIndex, inBounds, isTileWalkable, type VoxelGrid } from "../grid";
-import { getU8 } from "../soa/access";
+import { getU8, getU32 } from "../soa/access";
 import {
   allocateColumnsFromSpecs,
   type ColumnSpec,
@@ -20,10 +20,13 @@ import {
 export type StockpilePresetCode =
   "ALL" | "STONE" | "WOOD" | "FOOD" | "DRINK" | "FURNITURE" | "TOOLS" | "BLOCKS" | "CUSTOM";
 
+export const MAX_STOCKPILE_DESIRED_COUNT = 100_000;
+
 export const STOCKPILE_COLUMN_SPECS = [
   { name: "alive", dtype: "u8" },
   { name: "maxStacksPerTile", dtype: "u8" },
   { name: "flags", dtype: "u8" },
+  { name: "desiredCount", dtype: "u32" },
 ] as const satisfies readonly ColumnSpec[];
 
 export interface StockpileFilter {
@@ -229,6 +232,7 @@ export function createStockpile(
   store.columns.alive[id] = 1;
   store.columns.maxStacksPerTile[id] = Math.max(1, Math.min(255, maxStacksPerTile));
   store.columns.flags[id] = 0;
+  store.columns.desiredCount[id] = 0;
   store.filtersByStockpile.set(id, buildStockpileFilterPreset(raws, presetCode));
   addBoxToStockpile(store, grid, id, x0, y0, z0, x1, y1, z1);
   return id;
@@ -263,6 +267,23 @@ export function copyStockpileSettings(
     allowedMaterialClasses: new Set<MaterialClass>(srcFilter.allowedMaterialClasses),
   });
   store.columns.maxStacksPerTile[targetId] = getU8(store.columns.maxStacksPerTile, sourceId);
+  store.columns.desiredCount[targetId] = getU32(store.columns.desiredCount, sourceId);
+}
+
+export function setStockpileDesiredCount(
+  store: StockpileStore,
+  stockpileId: StockpileId,
+  desiredCount: number,
+): boolean {
+  if (!isStockpileAlive(store, stockpileId)) return false;
+  const clamped = Math.max(0, Math.min(MAX_STOCKPILE_DESIRED_COUNT, desiredCount | 0));
+  store.columns.desiredCount[stockpileId] = clamped;
+  return true;
+}
+
+export function getStockpileDesiredCount(store: StockpileStore, stockpileId: StockpileId): number {
+  if (!isStockpileAlive(store, stockpileId)) return 0;
+  return getU32(store.columns.desiredCount, stockpileId);
 }
 
 export function itemMatchesStockpile(

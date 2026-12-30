@@ -5,6 +5,7 @@ import type {
   Command,
   EconomySnapshot,
   ReadonlyWorldView,
+  WeatherKind,
 } from "./index";
 import { getCalendarDate, validateCommand } from "./index";
 
@@ -205,6 +206,11 @@ export interface SnapshotMetadata {
   readonly calendar: CalendarDate;
   readonly announcements: readonly AnnouncementEntry[];
   readonly cursorStack?: CursorTileStack;
+  readonly cursorDiagnostic?: string;
+  readonly weather?: WeatherKind;
+  readonly speedMultiplier?: number;
+  readonly combatSlowdownActive?: boolean;
+  readonly autoPausedReason?: string;
   readonly camX: number;
   readonly camY: number;
   readonly camZ: number;
@@ -346,6 +352,21 @@ export function attachDoubleBufferedSnapshot(sab: SharedArrayBuffer): DoubleBuff
   return { sab, header, viewCols, viewRows, cellCount: viewCols * viewRows, slotByteStride };
 }
 
+const TILE_FLAG_OUTSIDE = 0x08;
+const TILE_FLAG_BRIDGE_FLOOR = 0x80;
+
+function isSkyExposed(view: ReadonlyWorldView, x: number, y: number, z: number): boolean {
+  for (let uz = z + 1; uz < view.depth; uz++) {
+    if (
+      view.getTileShape(x, y, uz) !== 0 ||
+      (view.getTileFlags(x, y, uz) & TILE_FLAG_BRIDGE_FLOOR) !== 0
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function computeCliffMask(view: ReadonlyWorldView, x: number, y: number, visibleZ: number): number {
   if (visibleZ <= 0) return 0;
   let mask = 0;
@@ -383,8 +404,8 @@ export function encodeSnapshotMetadataSafe(
   const enc1 = tryEncode(tier1);
   if (enc1 !== null) return enc1;
 
-  // Tier 2: drop cursorStack and trim announcements/relations/workOrders.
-  const { cursorStack: _dropCursor, ...withoutCursor } = tier1;
+  // Tier 2: drop cursorStack/cursorDiagnostic and trim announcements/relations/workOrders.
+  const { cursorStack: _dropCursor, cursorDiagnostic: _dropDiag, ...withoutCursor } = tier1;
   const tier2: SnapshotMetadata = {
     ...withoutCursor,
     announcements: meta.announcements.slice(-16),
@@ -410,6 +431,7 @@ export function encodeSnapshotMetadataSafe(
     tick: meta.tick,
     calendar: meta.calendar,
     announcements: [],
+    weather: meta.weather ?? "CLEAR",
     camX: meta.camX,
     camY: meta.camY,
     camZ: meta.camZ,
@@ -455,6 +477,9 @@ export function publishSnapshot(
     readonly civ?: CivUiSnapshot;
     readonly announcements?: readonly AnnouncementEntry[];
     readonly cursorTile?: { readonly x: number; readonly y: number; readonly z: number };
+    readonly speedMultiplier?: number;
+    readonly combatSlowdownActive?: boolean;
+    readonly autoPausedReason?: string;
   },
 ): number {
   const front = Atomics.load(buf.header, 0);
@@ -530,7 +555,10 @@ export function publishSnapshot(
       }
 
       const matId = view.getTileMaterial(wx, wy, visibleZ);
-      const tileFlags = view.getTileFlags(wx, wy, visibleZ);
+      const rawTileFlags = view.getTileFlags(wx, wy, visibleZ);
+      const tileFlags = isSkyExposed(view, wx, wy, visibleZ)
+        ? rawTileFlags | TILE_FLAG_OUTSIDE
+        : rawTileFlags & ~TILE_FLAG_OUTSIDE;
       const liquid = view.getTileLiquid(wx, wy, visibleZ);
       const liquidKind = view.getTileLiquidKind(wx, wy, visibleZ);
       const spatter = view.getTileSpatter(wx, wy, visibleZ);
@@ -620,6 +648,7 @@ export function publishSnapshot(
   }
 
   let cursorStack: CursorTileStack | undefined;
+  let cursorDiagnostic: string | undefined;
   const ct = options.cursorTile;
   if (
     ct !== undefined &&
@@ -654,6 +683,10 @@ export function publishSnapshot(
       unitIds: unitIdsAtCursor,
       items: itemsAtCursor,
     };
+    const diag = view.getStallDiagnostic(ct.x, ct.y, ct.z);
+    if (diag !== null) {
+      cursorDiagnostic = diag;
+    }
   }
 
   const workOrders = view.listWorkOrders();
@@ -662,6 +695,15 @@ export function publishSnapshot(
     calendar: view.getCalendarDate(),
     announcements: options.announcements ?? [],
     ...(cursorStack !== undefined ? { cursorStack } : {}),
+    ...(cursorDiagnostic !== undefined ? { cursorDiagnostic } : {}),
+    weather: view.getWeather(),
+    ...(options.speedMultiplier !== undefined ? { speedMultiplier: options.speedMultiplier } : {}),
+    ...(options.combatSlowdownActive !== undefined
+      ? { combatSlowdownActive: options.combatSlowdownActive }
+      : {}),
+    ...(options.autoPausedReason !== undefined
+      ? { autoPausedReason: options.autoPausedReason }
+      : {}),
     camX,
     camY,
     camZ,

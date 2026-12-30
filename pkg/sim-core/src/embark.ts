@@ -6,6 +6,7 @@ import {
   requireCreatureTypeId,
   requireItemTypeId,
   requireMaterialId,
+  type UnitId,
 } from "@adit/raws";
 import {
   AquiferKind,
@@ -33,7 +34,8 @@ import {
   spawnUnit,
   type WorldState,
 } from "./sim";
-import { BuildingStatus, createBuildingRecord } from "./stores/buildings";
+import { seedEmbarkSocialBonds } from "./social";
+import { BuildingStatus, createBuildingRecord, getBuildingAtTile } from "./stores/buildings";
 
 export interface EmbarkOptions {
   readonly width: number;
@@ -43,6 +45,7 @@ export interface EmbarkOptions {
   readonly raws: RawRegistry;
   readonly aquifer?: boolean;
   readonly dwarfCount?: number;
+  readonly includeWildlife?: boolean;
 }
 
 function hashCoord2D(x: number, y: number, seedLow: number): number {
@@ -637,6 +640,7 @@ function generateVerticalStackWorld(options: EmbarkOptions): WorldState {
 
   // Spawn starter crew & embark supplies on the flat surface clearing.
   const dwarfCount = Math.max(1, options.dwarfCount ?? 7);
+  const citizenIds: UnitId[] = [];
   for (let i = 0; i < dwarfCount; i++) {
     const dx = (i % 7) - 3;
     const dy = Math.floor(i / 7) - 3;
@@ -645,8 +649,9 @@ function generateVerticalStackWorld(options: EmbarkOptions): WorldState {
     const dc = Math.hypot(sx - centerX, sy - centerY);
     const ho = dc < 9 ? 0 : Math.round((smoothNoise2D(sx, sy, 16, seedLow + 17) - 0.5) * 3);
     const sz = Math.max(surfaceBottomZ + 2, Math.min(depth - 2, baseSurfaceZ + ho));
-    spawnUnit(world, world.dwarfCreatureTypeId, sx, sy, sz);
+    citizenIds.push(spawnUnit(world, world.dwarfCreatureTypeId, sx, sy, sz));
   }
+  seedEmbarkSocialBonds(world, citizenIds);
   const sheepType = requireCreatureTypeId(raws, "SHEEP");
   const poultryType = requireCreatureTypeId(raws, "POULTRY");
   spawnUnit(world, sheepType, centerX - 2, centerY + 2, baseSurfaceZ);
@@ -688,6 +693,37 @@ function generateVerticalStackWorld(options: EmbarkOptions): WorldState {
       const hf = hellFloors[nextInt(world.prng, hellFloors.length)];
       if (hf !== undefined && isTileWalkable(grid, hf.x, hf.y, hf.z)) {
         spawnUnit(world, demonType, hf.x, hf.y, hf.z);
+      }
+    }
+  }
+
+  // Spawn neutral wandering surface wildlife at perimeter offsets.
+  if (options.includeWildlife !== false) {
+    const wildlifeTypes = [
+      requireCreatureTypeId(raws, "DEER"),
+      requireCreatureTypeId(raws, "RABBIT"),
+      requireCreatureTypeId(raws, "FOX"),
+      requireCreatureTypeId(raws, "DEER"),
+    ];
+    let spawned = 0;
+    for (let attempt = 0; attempt < 48 && spawned < wildlifeTypes.length; attempt++) {
+      const h = hashCoord2D(attempt + 11, seedLow ^ 0x51a7, seedLow);
+      const wx = 2 + (h % Math.max(1, width - 4));
+      const wy = 2 + ((h >>> 8) % Math.max(1, height - 4));
+      const by = brookYAtX[wx] ?? brookBaseY;
+      if (Math.abs(wy - by) <= 1) continue;
+      const distCenter = Math.hypot(wx - centerX, wy - centerY);
+      if (distCenter < 10) continue;
+      const hillOffset =
+        distCenter < 9 ? 0 : Math.round((smoothNoise2D(wx, wy, 16, seedLow + 17) - 0.5) * 3);
+      const wz = Math.max(surfaceBottomZ + 2, Math.min(depth - 2, baseSurfaceZ + hillOffset));
+      if (!isTileWalkable(grid, wx, wy, wz)) continue;
+      const ti = coordsToIndex(grid, wx, wy, wz);
+      if (getBuildingAtTile(world.buildings, ti) !== 0) continue;
+      const wType = wildlifeTypes[spawned];
+      if (wType !== undefined) {
+        spawnUnit(world, wType, wx, wy, wz);
+        spawned++;
       }
     }
   }
@@ -913,7 +949,20 @@ export function generateEmbarkWorld(options: EmbarkOptions): WorldState {
 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      if (Math.hypot(x - centerX, y - centerY) < 9) {
+      const distCenter = Math.hypot(x - centerX, y - centerY);
+      const hillOffset =
+        distCenter < 9 ? 0 : Math.round((smoothNoise2D(x, y, 16, seedLow + 17) - 0.5) * 2);
+      const surfaceZ = Math.max(cavernZ + 6, Math.min(depth - 2, baseSurfaceZ + hillOffset));
+      for (let z = 0; z < surfaceZ; z++) {
+        setTileStratumLayer(
+          world.grid,
+          x,
+          y,
+          z,
+          z <= cavernZ + 2 ? StratumLayer.CAVERN_1 : StratumLayer.UPPER_CAVES,
+        );
+      }
+      if (distCenter < 9) {
         setTileFortOwned(world.grid, x, y, baseSurfaceZ, true);
       }
     }
@@ -1008,11 +1057,15 @@ export function generateEmbarkWorld(options: EmbarkOptions): WorldState {
 
   // Spawn starter crew & embark supplies at the flat center clearing.
   const dwarfCount = Math.max(1, options.dwarfCount ?? 7);
+  const citizenIds: UnitId[] = [];
   for (let i = 0; i < dwarfCount; i++) {
     const dx = (i % 4) - 1;
     const dy = Math.floor(i / 4) - 1;
-    spawnUnit(world, world.dwarfCreatureTypeId, centerX + dx, centerY + dy, baseSurfaceZ);
+    citizenIds.push(
+      spawnUnit(world, world.dwarfCreatureTypeId, centerX + dx, centerY + dy, baseSurfaceZ),
+    );
   }
+  seedEmbarkSocialBonds(world, citizenIds);
   const sheepType = requireCreatureTypeId(raws, "SHEEP");
   const poultryType = requireCreatureTypeId(raws, "POULTRY");
   spawnUnit(world, sheepType, centerX - 2, centerY + 2, baseSurfaceZ);
@@ -1027,6 +1080,37 @@ export function generateEmbarkWorld(options: EmbarkOptions): WorldState {
   spawnOrMergeItemOnTile(world, plantType, plumpHelmet, 20, centerX, centerY + 1, baseSurfaceZ);
   spawnOrMergeItemOnTile(world, seedType, plumpHelmet, 15, centerX + 1, centerY + 1, baseSurfaceZ);
   spawnOrMergeItemOnTile(world, logType, oakWood, 25, centerX + 2, centerY, baseSurfaceZ);
+
+  // Spawn neutral wandering surface wildlife at perimeter offsets.
+  if (options.includeWildlife !== false) {
+    const wildlifeTypes = [
+      requireCreatureTypeId(raws, "DEER"),
+      requireCreatureTypeId(raws, "RABBIT"),
+      requireCreatureTypeId(raws, "FOX"),
+      requireCreatureTypeId(raws, "DEER"),
+    ];
+    let spawned = 0;
+    for (let attempt = 0; attempt < 48 && spawned < wildlifeTypes.length; attempt++) {
+      const h = hashCoord2D(attempt + 11, seedLow ^ 0x51a7, seedLow);
+      const wx = 2 + (h % Math.max(1, width - 4));
+      const wy = 2 + ((h >>> 8) % Math.max(1, height - 4));
+      const by = brookYAtX[wx] ?? brookBaseY;
+      if (Math.abs(wy - by) <= 1) continue;
+      const distCenter = Math.hypot(wx - centerX, wy - centerY);
+      if (distCenter < 10) continue;
+      const hillOffset =
+        distCenter < 9 ? 0 : Math.round((smoothNoise2D(wx, wy, 16, seedLow + 17) - 0.5) * 2);
+      const wz = Math.max(cavernZ + 6, Math.min(depth - 2, baseSurfaceZ + hillOffset));
+      if (!isTileWalkable(world.grid, wx, wy, wz)) continue;
+      const ti = coordsToIndex(world.grid, wx, wy, wz);
+      if (getBuildingAtTile(world.buildings, ti) !== 0) continue;
+      const wType = wildlifeTypes[spawned];
+      if (wType !== undefined) {
+        spawnUnit(world, wType, wx, wy, wz);
+        spawned++;
+      }
+    }
+  }
 
   return world;
 }

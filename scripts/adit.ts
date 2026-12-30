@@ -7,6 +7,7 @@ import {
   createHeadlessRenderBackend,
   createSdl3RenderBackend,
   createTilesetManager,
+  evaluateSmartTimePolicy,
   getSdl3LibraryCandidates,
   handleKeyInput,
   handleMouseInput,
@@ -19,13 +20,14 @@ import {
   type Command,
   createCommandRingBuffer,
   createDoubleBufferedSnapshot,
+  type EmbarkSitePreview,
   isCivCommand,
   isSimCommand,
   readSnapshot,
   type SimCommand,
   tryPushCommand,
 } from "@adit/protocol";
-import { createStarterRawRegistry } from "@adit/raws";
+import { asNodeId, createStarterRawRegistry } from "@adit/raws";
 
 const IS_COMPILED_BINARY =
   import.meta.url.includes("$bunfs") ||
@@ -257,10 +259,21 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
       civSnapshot?: CivUiSnapshot;
       simCommands?: readonly SimCommand[];
       report?: unknown;
+      seed?: number;
+      fortressNodeId?: number;
+      sites?: readonly EmbarkSitePreview[];
     }>,
   ) => {
     const msg = ev.data;
-    if (msg.type === "READY" || msg.type === "CIV_LOAD_DONE") {
+    if (msg.type === "EMBARK_PREVIEW_READY") {
+      ui.embarkSites = msg.sites ?? [];
+      const defaultIdx =
+        msg.fortressNodeId !== undefined
+          ? ui.embarkSites.findIndex((s) => s.nodeId === msg.fortressNodeId)
+          : -1;
+      ui.embarkSiteCursor = Math.max(defaultIdx, 0);
+      ui.statusMessage = `Loaded ${ui.embarkSites.length} embark sites (seed ${msg.seed ?? currentSeed})`;
+    } else if (msg.type === "READY" || msg.type === "CIV_LOAD_DONE") {
       fortWorker.postMessage({
         type: "UPDATE_CIV_SNAPSHOT",
         civSnapshot: msg.civSnapshot,
@@ -461,6 +474,19 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
           sendCameraAndCursor(ui.cameraX, ui.cameraY, ui.cameraZ);
         } else if (act.kind === "TOGGLE_PAUSE") {
           fortWorker.postMessage({ type: "SET_PAUSED", paused: !snapshot.meta.paused });
+        } else if (act.kind === "SET_PAUSED") {
+          fortWorker.postMessage({ type: "SET_PAUSED", paused: act.paused });
+        } else if (act.kind === "STEP_TICK") {
+          fortWorker.postMessage({ type: "SET_PAUSED", paused: true });
+          fortWorker.postMessage({ type: "STEP_ONCE", count: 1 });
+        } else if (act.kind === "SET_SPEED") {
+          fortWorker.postMessage({ type: "SET_SPEED", speedMultiplier: act.speedMultiplier });
+        } else if (act.kind === "REQUEST_EMBARK_PREVIEW") {
+          macroWorker.postMessage({
+            type: "PREVIEW_EMBARK_WORLD",
+            requestId: nextReq++,
+            seed: act.seed,
+          });
         } else if (act.kind === "START_NEW_GAME") {
           currentSeed = act.seed;
           currentSaveName = `fortress-${currentSeed.toString(16)}`;
@@ -469,7 +495,11 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
           ui.cameraY = 0;
           ui.cursorX = 0;
           ui.cursorY = 0;
-          macroWorker.postMessage({ type: "INIT", seed: act.seed });
+          macroWorker.postMessage({
+            type: "INIT",
+            seed: act.seed,
+            ...(act.embarkNodeId !== undefined ? { embarkNodeId: asNodeId(act.embarkNodeId) } : {}),
+          });
           fortWorker.postMessage({
             type: "INIT",
             seed: act.seed,
@@ -530,6 +560,16 @@ export async function runClientLauncher(args: readonly string[]): Promise<void> 
         ui.cameraZ !== lastSentCursorZ)
     ) {
       sendCameraAndCursor(ui.cameraX, ui.cameraY, ui.cameraZ);
+    }
+
+    if (ui.hasActiveWorld && ui.mode !== "MAIN_MENU" && !awaitingWorkerReady) {
+      for (const pAct of evaluateSmartTimePolicy(ui, snapshot)) {
+        if (pAct.kind === "SET_PAUSED") {
+          fortWorker.postMessage({ type: "SET_PAUSED", paused: pAct.paused });
+        } else if (pAct.kind === "SET_SPEED") {
+          fortWorker.postMessage({ type: "SET_SPEED", speedMultiplier: pAct.speedMultiplier });
+        }
+      }
     }
 
     const geom = buildFrameGeometry(snapshot, ui, tilesetMgr.current, raws);
