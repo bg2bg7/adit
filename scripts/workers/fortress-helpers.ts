@@ -713,6 +713,112 @@ export function appendSimEventAnnouncements(
           z: ev.z,
         });
         break;
+      case "TradeManifestExecuted":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "INFO",
+          category: "ECONOMY",
+          text: `Caravan #${ev.caravanId} settled (${ev.settleMode}): +${ev.exportValue} / -${ev.importValue}c`,
+        });
+        break;
+      case "ImportOrderPosted":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "INFO",
+          category: "ECONOMY",
+          text: `Import order #${ev.orderId} posted: ${ev.count}x ${ev.itemCode} (max ${ev.maxUnitPrice}c)`,
+        });
+        break;
+      case "CitizenCaravanPurchase":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "INFO",
+          category: "ECONOMY",
+          text: `Citizen #${ev.unitId} bought ${ev.itemCode} from caravan #${ev.caravanId} (+${ev.salesTax}c tax)`,
+        });
+        break;
+      case "TenetViolated":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "WARN",
+          category: "SOCIAL",
+          text: `Faith tenet violated (${ev.aspect}): ${ev.reason}`,
+        });
+        break;
+      case "FuneralOfficiated":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "INFO",
+          category: "SOCIAL",
+          text: `Priest #${ev.priestUnitId} officiated funeral for #${ev.deceasedUnitId} (${ev.citizensRelieved} comforted)`,
+        });
+        break;
+      case "CitizenCounseled":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "INFO",
+          category: "SOCIAL",
+          text: `Priest #${ev.priestUnitId} counseled citizen #${ev.targetUnitId}`,
+        });
+        break;
+      case "SquadBlessed":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "INFO",
+          category: "SOCIAL",
+          text: `Priest #${ev.priestUnitId} blessed Squad #${ev.squadId} (${ev.blessedCount} soldiers)`,
+        });
+        break;
+      case "TitheCollected":
+        break;
+      case "ReliquaryRenown":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "INFO",
+          category: "SOCIAL",
+          text: `Temple reliquaries (${ev.reliquaryCount}) draw distant pilgrims`,
+        });
+        break;
+      case "ReligiousCrisis":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "ALERT",
+          category: "SOCIAL",
+          text: `Religious crisis (${ev.crisisKind}) threatens regional standing!`,
+        });
+        break;
+      case "FineIssued":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "WARN",
+          category: "ECONOMY",
+          text: `Fine of ${ev.amount}c issued to #${ev.unitId} (${ev.reason}); paid ${ev.paidImmediately}c`,
+        });
+        break;
+      case "InfiltratorExposed":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "ALERT",
+          category: "COMBAT",
+          text: `Counter-espionage: ${ev.role} #${ev.unitId} exposed by #${ev.detectorUnitId}!`,
+        });
+        break;
+      case "EspionageOccurred":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "WARN",
+          category: "COMBAT",
+          text: `Covert agent #${ev.unitId} leaked intelligence (${ev.intelKind})`,
+        });
+        break;
+      case "SabotageOccurred":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "ALERT",
+          category: "COMBAT",
+          text: `Saboteur #${ev.unitId} struck building #${ev.buildingId}!`,
+        });
+        break;
       case "TileMined":
       case "TileSmoothed":
       case "TerrainConstructed":

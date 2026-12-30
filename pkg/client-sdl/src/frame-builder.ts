@@ -463,7 +463,9 @@ export function buildFrameGeometry(
                             ? [85, 185, 155, 55] // GUILDHALL
                             : cell.zoneRole === 11
                               ? [95, 205, 85, 50] // PASTURE
-                              : [70, 190, 110, 50];
+                              : cell.zoneRole === 12
+                                ? [225, 185, 70, 60] // TRADE_ZONE
+                                : [70, 190, 110, 50];
         pushSolidRect(mapBatch, px, py, tw, th, zc[0], zc[1], zc[2], zc[3]);
         layerCounts.structures += 1;
       }
@@ -1372,6 +1374,51 @@ export function buildFrameGeometry(
     }
     drawText(uiBatch, formatKeybindHintBar(ui), uw, totalHeightPx - uh - 2, uw, uh, cyan);
     layerCounts.ui = uiBatch.quadCount;
+  } else if (ui.mode === "TRADE") {
+    pushSolidRect(uiBatch, 0, 0, totalWidthPx, totalHeightPx, 16, 18, 26, 255);
+    const ledger = snapshot.meta.tradeLedger;
+    const halfX = Math.floor(totalWidthPx / 2);
+    const tLine = (x: number, row: number, text: string, color: RgbaColor = fg): void => {
+      const y = row * uh;
+      if (y + uh * 2 > totalHeightPx) return;
+      drawText(uiBatch, text, x, y, uw, uh, color);
+    };
+    tLine(
+      uw,
+      0,
+      `TRADE ZONE LEDGER  Treasury:${ledger?.treasury ?? 0}c  Credit:${ledger?.creditBalance ?? 0}c  Appraisal:${ledger?.brokerAppraisalSkill ?? 0}  Mode:${ui.tradeSettleMode}`,
+      hi,
+    );
+    tLine(
+      uw,
+      2,
+      `${ui.paneIndex === 0 ? "> " : "  "}EXPORTS (FOR_EXPORT Stockpiles)`,
+      ui.paneIndex === 0 ? cyan : dim,
+    );
+    tLine(
+      halfX + uw,
+      2,
+      `${ui.paneIndex === 1 ? "> " : "  "}CARAVAN OFFERS (${ledger?.activeCaravans.length ?? 0} active)`,
+      ui.paneIndex === 1 ? cyan : dim,
+    );
+    const leftItems = ui.tradeExportList !== null ? getFilteredItems(ui.tradeExportList) : [];
+    for (let i = 0; i < Math.min(20, leftItems.length); i++) {
+      const it = leftItems[i];
+      if (it === undefined) continue;
+      const marked = ui.tradeSelectedExportIds.has(Number.parseInt(it.id, 10)) ? "[x]" : "[ ]";
+      const cur = ui.paneIndex === 0 && ui.tradeExportList?.cursor === i;
+      tLine(uw, 4 + i, `${cur ? ">" : " "} ${marked} ${it.label}`, cur ? hi : fg);
+    }
+    const rightItems = ui.tradeImportList !== null ? getFilteredItems(ui.tradeImportList) : [];
+    for (let i = 0; i < Math.min(20, rightItems.length); i++) {
+      const it = rightItems[i];
+      if (it === undefined) continue;
+      const marked = ui.tradeSelectedImportCodes.has(it.id) ? "[x]" : "[ ]";
+      const cur = ui.paneIndex === 1 && ui.tradeImportList?.cursor === i;
+      tLine(halfX + uw, 4 + i, `${cur ? ">" : " "} ${marked} ${it.label}`, cur ? hi : fg);
+    }
+    drawText(uiBatch, formatKeybindHintBar(ui), uw, totalHeightPx - uh - 2, uw, uh, cyan);
+    layerCounts.ui = uiBatch.quadCount;
   } else {
     pushSolidRect(uiBatch, mapWidthPx, 0, sidebarWidthPx, totalHeightPx, 20, 22, 30, 255);
     const sx = mapWidthPx + uw;
@@ -1577,7 +1624,7 @@ export function buildFrameGeometry(
         uiBatch,
         (ui.tickerFocused
           ? "--- TICKER [Up/Dn Ent:Jump] ---"
-          : "--- Announcements (a:Log t:Focus) ---"
+          : "--- Announcements (a:Log T:Focus) ---"
         ).slice(0, SIDEBAR_UI_COLS - 2),
         sx,
         tickerTopY,

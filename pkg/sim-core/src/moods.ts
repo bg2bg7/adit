@@ -2,6 +2,7 @@ import {
   asBuildingId,
   asItemTypeId,
   asMaterialId,
+  asTileIndex,
   asUnitId,
   asWorkshopTypeId,
   getItemTypeDef,
@@ -16,6 +17,8 @@ import { nextInt, type PrngState } from "./prng";
 import type { WorldState } from "./sim";
 import { getU8, getU16 } from "./soa/access";
 import { BuildingStatus } from "./stores/buildings";
+import { getStockpileAtTile, isStockpileForExport } from "./stores/stockpiles";
+import { getItemLocationKind, getItemLocationTarget, LocationKind } from "./tables/placement";
 
 export const THOUGHT_RING_CAPACITY = 8;
 
@@ -50,6 +53,12 @@ export const ThoughtKind = {
   DRANK_FOUL_WATER: 27,
   CAVE_IN_SHOCK: 28,
   SUFFOCATING: 29,
+  UNBURIED_DEAD_TENET: 30,
+  FUNERAL_PEACE: 31,
+  HONORED_FORGE: 32,
+  PRIEST_COUNSELED: 33,
+  SQUAD_BLESSED: 34,
+  FINED: 35,
 } as const;
 export type ThoughtKind = (typeof ThoughtKind)[keyof typeof ThoughtKind];
 
@@ -171,6 +180,31 @@ export function recordThought(
   recomputeMoodScore(world, unitId);
 }
 
+export function clearUnitThoughtsByKinds(
+  world: WorldState,
+  unitId: UnitId,
+  kinds: readonly ThoughtKind[],
+): number {
+  if (unitId <= 0 || unitId >= world.units.nextId) return 0;
+  if (unitId >= world.thoughts.capacity) return 0;
+  const ts = world.thoughts;
+  const base = unitId * THOUGHT_RING_CAPACITY;
+  let cleared = 0;
+  for (let i = 0; i < THOUGHT_RING_CAPACITY; i++) {
+    const k = (ts.kind[base + i] ?? 0) as ThoughtKind;
+    if ((ts.ticksRemaining[base + i] ?? 0) > 0 && kinds.includes(k)) {
+      ts.kind[base + i] = ThoughtKind.NONE;
+      ts.delta[base + i] = 0;
+      ts.ticksRemaining[base + i] = 0;
+      cleared++;
+    }
+  }
+  if (cleared > 0) {
+    recomputeMoodScore(world, unitId);
+  }
+  return cleared;
+}
+
 export function stepThoughtsAndStress(world: WorldState): void {
   if (world.tick % 16 !== 0) return;
   const uc = world.units.columns;
@@ -208,6 +242,13 @@ export function stepThoughtsAndStress(world: WorldState): void {
 export function itemMatchesMoodTag(world: WorldState, itemId: ItemId, tag: string): boolean {
   if (getU8(world.items.columns.alive, itemId) === 0) return false;
   if ((getU8(world.items.columns.stockFlags, itemId) & RESTRICTED_SHOP_MASK) !== 0) return false;
+  if (getItemLocationKind(world.placement, itemId) === LocationKind.ON_TILE) {
+    const spId = getStockpileAtTile(
+      world.stockpiles,
+      asTileIndex(getItemLocationTarget(world.placement, itemId)),
+    );
+    if (isStockpileForExport(world.stockpiles, spId)) return false;
+  }
 
   const itemTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, itemId));
   const matId = asMaterialId(getU16(world.items.columns.materialId, itemId));

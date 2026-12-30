@@ -4,7 +4,9 @@ import type {
   CivUiSnapshot,
   Command,
   EconomySnapshot,
+  PantheonSnapshot,
   ReadonlyWorldView,
+  TradeLedgerSnapshot,
   WeatherKind,
 } from "./index";
 import { getCalendarDate, validateCommand } from "./index";
@@ -316,6 +318,8 @@ export interface SnapshotMetadata {
   readonly breaches?: readonly SnapshotBreachEntry[];
   readonly economy: EconomySnapshot;
   readonly artifactCount: number;
+  readonly tradeLedger?: TradeLedgerSnapshot;
+  readonly pantheon?: PantheonSnapshot;
   readonly civ?: CivUiSnapshot;
 }
 
@@ -853,6 +857,8 @@ export function publishSnapshot(
     economy: view.getEconomySummary(),
     hazardSummary: view.getHazardSummary(),
     artifactCount: view.listArtifacts().length,
+    tradeLedger: view.getTradeLedger(),
+    pantheon: view.getPantheon(),
     ...(options.civ !== undefined ? { civ: options.civ } : {}),
   };
 

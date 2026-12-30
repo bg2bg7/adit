@@ -350,7 +350,7 @@ describe("Phase 7 Slice 7.0: tileMeta, subterranean raws, computeRawsHash, and V
   });
 
   test("SIM_SCHEMA_VERSION is 10, V6/V7/V8/V9/V10 TLV sections round-trip with hash parity, and old saves are rejected", () => {
-    expect(SIM_SCHEMA_VERSION).toBe(10);
+    expect(SIM_SCHEMA_VERSION).toBe(11);
 
     const raws = createStarterRawRegistry();
     const world = createWorld({ width: 8, height: 8, depth: 4, seed: 999, raws });
@@ -403,9 +403,11 @@ describe("Phase 7 Slice 7.0: tileMeta, subterranean raws, computeRawsHash, and V
     expect(tags).toContain(27);
     expect(tags).toContain(28);
     expect(tags).toContain(29);
+    expect(tags).toContain(30);
+    expect(tags).toContain(31);
 
     const reloaded = deserializeWorld(bytes, raws);
-    expect(reloaded.schemaVersion).toBe(10);
+    expect(reloaded.schemaVersion).toBe(11);
     expect(hashWorld(reloaded)).toBe(hashBefore);
 
     expect(getTileMetaAt(reloaded.grid, t1)).toBe(getTileMetaAt(world.grid, t1));

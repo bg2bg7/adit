@@ -703,9 +703,13 @@ describe("Phase 9 Slice 9.0 Exit Gate — Early-Game Playability & DF Muscle-Mem
       [JobKind.CONSTRUCT_TERRAIN]: "Constructing",
       [JobKind.CHOP_TREE]: "Chopping Tree",
       [JobKind.GATHER_PLANT]: "Gathering Plant",
+      [JobKind.SIGN_MANIFEST]: "Appraising Manifest",
+      [JobKind.OFFICIATE_FUNERAL]: "Officiating Funeral",
+      [JobKind.COUNSEL_CITIZEN]: "Counseling Citizen",
+      [JobKind.BLESS_SQUAD]: "Blessing Squad",
     };
     const allJobKinds = Object.values(JobKind);
-    expect(allJobKinds.length).toBe(35);
+    expect(allJobKinds.length).toBe(39);
     for (const kind of allJobKinds) {
       expect(formatJobKindLabel(kind)).toBe(expectedJobLabels[kind]);
     }

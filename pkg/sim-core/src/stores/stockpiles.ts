@@ -22,6 +22,12 @@ export type StockpilePresetCode =
 
 export const MAX_STOCKPILE_DESIRED_COUNT = 100_000;
 
+export const StockpileFlag = {
+  NONE: 0,
+  FOR_EXPORT: 1 << 0,
+} as const;
+export type StockpileFlag = (typeof StockpileFlag)[keyof typeof StockpileFlag];
+
 export const STOCKPILE_COLUMN_SPECS = [
   { name: "alive", dtype: "u8" },
   { name: "maxStacksPerTile", dtype: "u8" },
@@ -267,7 +273,36 @@ export function copyStockpileSettings(
     allowedMaterialClasses: new Set<MaterialClass>(srcFilter.allowedMaterialClasses),
   });
   store.columns.maxStacksPerTile[targetId] = getU8(store.columns.maxStacksPerTile, sourceId);
+  store.columns.flags[targetId] = getU8(store.columns.flags, sourceId);
   store.columns.desiredCount[targetId] = getU32(store.columns.desiredCount, sourceId);
+}
+
+export function setStockpileFlags(
+  store: StockpileStore,
+  stockpileId: StockpileId,
+  flags: number,
+  mode: "SET" | "ADD" | "REMOVE" = "SET",
+): boolean {
+  if (!isStockpileAlive(store, stockpileId)) return false;
+  const mask = flags & 0xff;
+  const cur = getU8(store.columns.flags, stockpileId);
+  if (mode === "SET") {
+    store.columns.flags[stockpileId] = mask;
+  } else if (mode === "ADD") {
+    store.columns.flags[stockpileId] = (cur | mask) & 0xff;
+  } else {
+    store.columns.flags[stockpileId] = cur & ~mask & 0xff;
+  }
+  return true;
+}
+
+export function getStockpileFlags(store: StockpileStore, stockpileId: StockpileId): number {
+  if (!isStockpileAlive(store, stockpileId)) return StockpileFlag.NONE;
+  return getU8(store.columns.flags, stockpileId);
+}
+
+export function isStockpileForExport(store: StockpileStore, stockpileId: StockpileId): boolean {
+  return (getStockpileFlags(store, stockpileId) & StockpileFlag.FOR_EXPORT) !== 0;
 }
 
 export function setStockpileDesiredCount(

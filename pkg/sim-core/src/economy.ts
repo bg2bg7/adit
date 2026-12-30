@@ -19,6 +19,7 @@ import {
   type ZoneId,
 } from "@adit/raws";
 import { getTileFlagsAt, TileFlag } from "./grid";
+import { garnishWageForFines } from "./justice";
 import { recordThought, ThoughtKind } from "./moods";
 import { getTileRegion } from "./regions";
 import type { SimEvent, WorldState } from "./sim";
@@ -44,6 +45,8 @@ export const UnitNobleRole = {
   EXPEDITION_LEADER: 1,
   BOOKKEEPER: 2,
   MAYOR: 3,
+  PRIEST: 4,
+  BROKER: 5,
 } as const;
 export type UnitNobleRole = (typeof UnitNobleRole)[keyof typeof UnitNobleRole];
 
@@ -227,8 +230,12 @@ export function payJobWage(
   const targetWage = world.economy.policy.wageByLaborTier[tier];
   const paid = Math.max(0, Math.min(targetWage, world.economy.fortressTreasury));
   if (paid <= 0) return;
-  uc.wallet[unitId] = getI32(uc.wallet, unitId) + paid;
-  world.economy.fortressTreasury -= paid;
+  const garnished = garnishWageForFines(world, unitId, paid);
+  const netToUnit = Math.max(0, paid - garnished);
+  if (netToUnit > 0) {
+    uc.wallet[unitId] = getI32(uc.wallet, unitId) + netToUnit;
+    world.economy.fortressTreasury -= netToUnit;
+  }
 }
 
 export function getMarketItemBasePrice(world: WorldState, itemId: ItemId): number {

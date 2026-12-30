@@ -4,6 +4,7 @@ import {
   asItemTypeId,
   asJobId,
   asMaterialId,
+  asNodeId,
   asReactionId,
   asRegionId,
   asRelationId,
@@ -39,6 +40,7 @@ import {
   setTileDesignationAt,
 } from "./grid";
 import { createHazardState, type GasChunkBuffer } from "./hazards";
+import { type CovertRole, createJusticeState } from "./justice";
 import {
   type ArtifactEntry,
   createMoodAndArtifactStore,
@@ -49,6 +51,7 @@ import { createPathScratch } from "./pathfinding";
 import { type SurfacePlantEntry, SurfacePlantKind } from "./plants";
 import { clonePrngFromWords } from "./prng";
 import { createRegionIndex } from "./regions";
+import type { AspectKind, ReligionState } from "./religion";
 import {
   applyTileGeometryAndUpdateRegions,
   type ConstructionPlan,
@@ -134,6 +137,7 @@ import {
   type SiegeObjectiveKind,
   type SiegePhase,
 } from "./tactics";
+import { createTradeState } from "./trade";
 
 const SAVE_MAGIC_0 = 0x41; // 'A'
 const SAVE_MAGIC_1 = 0x44; // 'D'
@@ -170,6 +174,8 @@ const SectionTag = {
   BULK_LOGISTICS: 27,
   SOCIAL_AND_ATMOSPHERE: 28,
   HAZARDS: 29,
+  TRADE: 30,
+  RELIGION_AND_JUSTICE: 31,
 } as const;
 
 function weatherToCode(weather: WeatherKind): number {
@@ -186,7 +192,7 @@ function codeToWeather(code: number): WeatherKind {
 
 export function hashWorld(world: WorldState): string {
   const h = createHasher64();
-  hashString(h, "ADIT_WORLD_V10");
+  hashString(h, "ADIT_WORLD_V11");
   hashU32(h, world.schemaVersion);
   hashU32(h, world.tick);
   hashU32(h, world.grid.width);
@@ -749,6 +755,132 @@ export function hashWorld(world: WorldState): string {
     hashU32(h, e.targetTile);
     hashU32(h, e.wokenAtTick);
     hashU32(h, e.expiresAtTick);
+  }
+
+  // Phase 11: TradeState
+  const { trade } = world;
+  hashU32(h, trade.nextImportOrderId);
+  hashI32(h, trade.creditBalance);
+  hashU32(h, trade.totalExportsValue);
+  hashU32(h, trade.totalImportsValue);
+  hashU32(h, trade.totalCaravanSalesTax);
+  hashU32(h, trade.autoSettledContractsCount);
+  hashU32(h, trade.activeCaravans.length);
+  for (const c of trade.activeCaravans) {
+    hashU32(h, c.caravanId);
+    hashU32(h, c.factionId);
+    hashU32(h, c.originNodeId);
+    hashU32(h, c.packAnimalUnitIds.length);
+    for (const uId of c.packAnimalUnitIds) hashU32(h, uId);
+    hashU32(h, c.anchorTile);
+    hashU32(h, c.arrivedTick);
+    hashU32(h, c.departAtTick);
+    hashU32(h, c.treatyModifierBps);
+    hashU32(h, c.coinBudget);
+    hashU32(h, c.manifestSigned ? 1 : 0);
+    hashU32(h, c.brokerUnitId);
+    hashU32(h, c.isPilgrim ? 1 : 0);
+    hashU32(h, c.settled ? 1 : 0);
+    hashU32(h, c.inventory.length);
+    for (const item of c.inventory) {
+      hashString(h, item.itemCode);
+      hashString(h, item.materialCode);
+      hashU32(h, item.count);
+      hashU32(h, item.baseUnitPrice);
+      hashU32(h, item.isExoticLuxury ? 1 : 0);
+    }
+  }
+  const polKeys = [...trade.policiesByClass.keys()].sort();
+  hashU32(h, polKeys.length);
+  for (const key of polKeys) {
+    const p = trade.policiesByClass.get(key);
+    if (p === undefined) continue;
+    hashString(h, p.itemClass);
+    hashU32(h, p.autoExportAbove);
+    hashU32(h, p.autoImportBelow);
+    hashU32(h, p.maxImportPrice);
+    hashU32(h, p.autoApprove ? 1 : 0);
+  }
+  hashU32(h, trade.importOrders.length);
+  for (const ord of trade.importOrders) {
+    hashU32(h, ord.orderId);
+    hashString(h, ord.itemCode);
+    hashU32(h, ord.count);
+    hashU32(h, ord.maxUnitPrice);
+    hashU32(h, ord.bonusBps);
+    hashU32(h, ord.createdTick);
+    hashU32(h, ord.fulfilled ? 1 : 0);
+  }
+
+  // Phase 11: ReligionState
+  const { religion } = world;
+  hashString(h, religion.pantheonName);
+  hashU32(h, religion.aspects.length);
+  for (const a of religion.aspects) {
+    hashString(h, a.kind);
+    hashString(h, a.name);
+    hashString(h, a.myth);
+    hashString(h, a.sacredMaterialCode);
+    hashU32(h, a.devotionScore);
+    hashU32(h, a.violationsCount);
+    hashU32(h, a.lastEvaluatedTick);
+  }
+  hashU32(h, religion.templeTreasury);
+  hashU32(h, religion.altarCount);
+  hashU32(h, religion.reliquaryCount);
+  hashU32(h, religion.desecrationCount);
+  hashU32(h, religion.hellCultActive ? 1 : 0);
+  hashU32(h, religion.totalTithesCollected);
+  hashU32(h, religion.totalFuneralsOfficiated);
+  hashU32(h, religion.lastPilgrimPulseTick);
+  const deadKeys = [...religion.unburiedDead.keys()].sort((a, b) => a - b);
+  hashU32(h, deadKeys.length);
+  for (const deadId of deadKeys) {
+    const e = religion.unburiedDead.get(deadId);
+    if (e === undefined) continue;
+    hashU32(h, e.unitId);
+    hashU32(h, e.tileIndex);
+    hashU32(h, e.diedAtTick);
+    hashU32(h, e.buried ? 1 : 0);
+    hashU32(h, e.penalized ? 1 : 0);
+    hashU32(h, e.funeralJobId);
+  }
+  const blessKeys = [...religion.squadBlessUntilTick.keys()].sort((a, b) => a - b);
+  hashU32(h, blessKeys.length);
+  for (const sqId of blessKeys) {
+    hashU32(h, sqId);
+    hashU32(h, religion.squadBlessUntilTick.get(sqId) ?? 0);
+  }
+
+  // Phase 11: JusticeState
+  const { justice } = world;
+  hashU32(h, justice.totalFinesCollected);
+  hashU32(h, justice.totalInfiltratorsExposed);
+  const recKeys = [...justice.recordsByUnit.keys()].sort((a, b) => a - b);
+  hashU32(h, recKeys.length);
+  for (const uId of recKeys) {
+    const rec = justice.recordsByUnit.get(uId);
+    if (rec === undefined) continue;
+    hashU32(h, rec.unitId);
+    hashString(h, rec.reason);
+    hashU32(h, rec.fineTotal);
+    hashU32(h, rec.finePaid);
+    hashU32(h, rec.garnishBps);
+    hashU32(h, rec.penalHaulsRemaining);
+    hashU32(h, rec.issuedTick);
+  }
+  const infKeys = [...justice.infiltrators.keys()].sort((a, b) => a - b);
+  hashU32(h, infKeys.length);
+  for (const infId of infKeys) {
+    const inf = justice.infiltrators.get(infId);
+    if (inf === undefined) continue;
+    hashU32(h, inf.unitId);
+    hashU32(h, inf.vipId);
+    hashString(h, inf.role);
+    hashU32(h, inf.originNodeId);
+    hashU32(h, inf.exposed ? 1 : 0);
+    hashU32(h, inf.arrivedTick);
+    hashU32(h, inf.nextActionTick);
   }
 
   return finalizeHasher64Hex(h);
@@ -1524,6 +1656,132 @@ export function serializeWorld(world: WorldState): Uint8Array {
       writeU32(s, e.targetTile);
       writeU32(s, e.wokenAtTick);
       writeU32(s, e.expiresAtTick);
+    }
+  });
+
+  writeTlvSection(w, SectionTag.TRADE, (s) => {
+    const { trade } = world;
+    writeU32(s, trade.nextImportOrderId);
+    writeI32(s, trade.creditBalance);
+    writeU32(s, trade.totalExportsValue);
+    writeU32(s, trade.totalImportsValue);
+    writeU32(s, trade.totalCaravanSalesTax);
+    writeU32(s, trade.autoSettledContractsCount);
+    writeU32(s, trade.activeCaravans.length);
+    for (const c of trade.activeCaravans) {
+      writeU32(s, c.caravanId);
+      writeU32(s, c.factionId);
+      writeU32(s, c.originNodeId);
+      writeU32(s, c.packAnimalUnitIds.length);
+      for (const uId of c.packAnimalUnitIds) writeU32(s, uId);
+      writeU32(s, c.anchorTile);
+      writeU32(s, c.arrivedTick);
+      writeU32(s, c.departAtTick);
+      writeU32(s, c.treatyModifierBps);
+      writeU32(s, c.coinBudget);
+      writeU8(s, c.manifestSigned ? 1 : 0);
+      writeU32(s, c.brokerUnitId);
+      writeU8(s, c.isPilgrim ? 1 : 0);
+      writeU8(s, c.settled ? 1 : 0);
+      writeU32(s, c.inventory.length);
+      for (const item of c.inventory) {
+        writeString(s, item.itemCode);
+        writeString(s, item.materialCode);
+        writeU32(s, item.count);
+        writeU32(s, item.baseUnitPrice);
+        writeU8(s, item.isExoticLuxury ? 1 : 0);
+      }
+    }
+    const polKeys = [...trade.policiesByClass.keys()].sort();
+    writeU32(s, polKeys.length);
+    for (const key of polKeys) {
+      const p = trade.policiesByClass.get(key);
+      if (p === undefined) continue;
+      writeString(s, p.itemClass);
+      writeU32(s, p.autoExportAbove);
+      writeU32(s, p.autoImportBelow);
+      writeU32(s, p.maxImportPrice);
+      writeU8(s, p.autoApprove ? 1 : 0);
+    }
+    writeU32(s, trade.importOrders.length);
+    for (const ord of trade.importOrders) {
+      writeU32(s, ord.orderId);
+      writeString(s, ord.itemCode);
+      writeU32(s, ord.count);
+      writeU32(s, ord.maxUnitPrice);
+      writeU32(s, ord.bonusBps);
+      writeU32(s, ord.createdTick);
+      writeU8(s, ord.fulfilled ? 1 : 0);
+    }
+  });
+
+  writeTlvSection(w, SectionTag.RELIGION_AND_JUSTICE, (s) => {
+    const { religion, justice } = world;
+    writeString(s, religion.pantheonName);
+    writeU32(s, religion.aspects.length);
+    for (const a of religion.aspects) {
+      writeString(s, a.kind);
+      writeString(s, a.name);
+      writeString(s, a.myth);
+      writeString(s, a.sacredMaterialCode);
+      writeU32(s, a.devotionScore);
+      writeU32(s, a.violationsCount);
+      writeU32(s, a.lastEvaluatedTick);
+    }
+    writeU32(s, religion.templeTreasury);
+    writeU32(s, religion.altarCount);
+    writeU32(s, religion.reliquaryCount);
+    writeU32(s, religion.desecrationCount);
+    writeU8(s, religion.hellCultActive ? 1 : 0);
+    writeU32(s, religion.totalTithesCollected);
+    writeU32(s, religion.totalFuneralsOfficiated);
+    writeU32(s, religion.lastPilgrimPulseTick);
+    const deadKeys = [...religion.unburiedDead.keys()].sort((a, b) => a - b);
+    writeU32(s, deadKeys.length);
+    for (const deadId of deadKeys) {
+      const e = religion.unburiedDead.get(deadId);
+      if (e === undefined) continue;
+      writeU32(s, e.unitId);
+      writeU32(s, e.tileIndex);
+      writeU32(s, e.diedAtTick);
+      writeU8(s, e.buried ? 1 : 0);
+      writeU8(s, e.penalized ? 1 : 0);
+      writeU32(s, e.funeralJobId);
+    }
+    const blessKeys = [...religion.squadBlessUntilTick.keys()].sort((a, b) => a - b);
+    writeU32(s, blessKeys.length);
+    for (const sqId of blessKeys) {
+      writeU32(s, sqId);
+      writeU32(s, religion.squadBlessUntilTick.get(sqId) ?? 0);
+    }
+
+    writeU32(s, justice.totalFinesCollected);
+    writeU32(s, justice.totalInfiltratorsExposed);
+    const recKeys = [...justice.recordsByUnit.keys()].sort((a, b) => a - b);
+    writeU32(s, recKeys.length);
+    for (const uId of recKeys) {
+      const rec = justice.recordsByUnit.get(uId);
+      if (rec === undefined) continue;
+      writeU32(s, rec.unitId);
+      writeString(s, rec.reason);
+      writeU32(s, rec.fineTotal);
+      writeU32(s, rec.finePaid);
+      writeU32(s, rec.garnishBps);
+      writeU32(s, rec.penalHaulsRemaining);
+      writeU32(s, rec.issuedTick);
+    }
+    const infKeys = [...justice.infiltrators.keys()].sort((a, b) => a - b);
+    writeU32(s, infKeys.length);
+    for (const infId of infKeys) {
+      const inf = justice.infiltrators.get(infId);
+      if (inf === undefined) continue;
+      writeU32(s, inf.unitId);
+      writeU32(s, inf.vipId);
+      writeString(s, inf.role);
+      writeU32(s, inf.originNodeId);
+      writeU8(s, inf.exposed ? 1 : 0);
+      writeU32(s, inf.arrivedTick);
+      writeU32(s, inf.nextActionTick);
     }
   });
 
@@ -2553,6 +2811,196 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     }
   }
 
+  const trade = createTradeState();
+  const tradeBytes = sections.get(SectionTag.TRADE);
+  if (tradeBytes !== undefined) {
+    const tr = createReader(tradeBytes);
+    trade.nextImportOrderId = readU32(tr);
+    trade.creditBalance = readI32(tr);
+    trade.totalExportsValue = readU32(tr);
+    trade.totalImportsValue = readU32(tr);
+    trade.totalCaravanSalesTax = readU32(tr);
+    trade.autoSettledContractsCount = readU32(tr);
+    const caravanCount = readU32(tr);
+    for (let i = 0; i < caravanCount; i++) {
+      const caravanId = readU32(tr);
+      const factionId = readU32(tr);
+      const originNodeId = asNodeId(readU32(tr));
+      const muleCount = readU32(tr);
+      const packAnimalUnitIds: UnitId[] = [];
+      for (let m = 0; m < muleCount; m++) {
+        packAnimalUnitIds.push(asUnitId(readU32(tr)));
+      }
+      const anchorTile = asTileIndex(readU32(tr));
+      const arrivedTick = readU32(tr);
+      const departAtTick = readU32(tr);
+      const treatyModifierBps = readU32(tr);
+      const coinBudget = readU32(tr);
+      const manifestSigned = readU8(tr) === 1;
+      const brokerUnitId = asUnitId(readU32(tr));
+      const isPilgrim = readU8(tr) === 1;
+      const settled = readU8(tr) === 1;
+      const invCount = readU32(tr);
+      const inventory = [];
+      for (let j = 0; j < invCount; j++) {
+        inventory.push({
+          itemCode: readString(tr),
+          materialCode: readString(tr),
+          count: readU32(tr),
+          baseUnitPrice: readU32(tr),
+          isExoticLuxury: readU8(tr) === 1,
+        });
+      }
+      trade.activeCaravans.push({
+        caravanId,
+        factionId,
+        originNodeId,
+        packAnimalUnitIds,
+        anchorTile,
+        arrivedTick,
+        departAtTick,
+        treatyModifierBps,
+        coinBudget,
+        manifestSigned,
+        brokerUnitId,
+        inventory,
+        isPilgrim,
+        settled,
+      });
+    }
+    const polCount = readU32(tr);
+    for (let i = 0; i < polCount; i++) {
+      const itemClass = readString(tr);
+      const autoExportAbove = readU32(tr);
+      const autoImportBelow = readU32(tr);
+      const maxImportPrice = readU32(tr);
+      const autoApprove = readU8(tr) === 1;
+      trade.policiesByClass.set(itemClass, {
+        itemClass,
+        autoExportAbove,
+        autoImportBelow,
+        maxImportPrice,
+        autoApprove,
+      });
+    }
+    const ordCount = readU32(tr);
+    for (let i = 0; i < ordCount; i++) {
+      trade.importOrders.push({
+        orderId: readU32(tr),
+        itemCode: readString(tr),
+        count: readU32(tr),
+        maxUnitPrice: readU32(tr),
+        bonusBps: readU32(tr),
+        createdTick: readU32(tr),
+        fulfilled: readU8(tr) === 1,
+      });
+    }
+    if (tr.offset !== tr.bytes.byteLength) {
+      throw new Error(
+        `Unexpected trailing bytes in TRADE section (${tr.bytes.byteLength - tr.offset})`,
+      );
+    }
+  }
+
+  let religion: ReligionState = {
+    pantheonName: "The Four Pillars of Deepstone",
+    aspects: [],
+    templeTreasury: 0,
+    unburiedDead: new Map(),
+    squadBlessUntilTick: new Map(),
+    altarCount: 0,
+    reliquaryCount: 0,
+    desecrationCount: 0,
+    hellCultActive: false,
+    totalTithesCollected: 0,
+    totalFuneralsOfficiated: 0,
+    lastPilgrimPulseTick: 0,
+  };
+  const justice = createJusticeState();
+  const rjBytes = sections.get(SectionTag.RELIGION_AND_JUSTICE);
+  if (rjBytes !== undefined) {
+    const rr = createReader(rjBytes);
+    const pantheonName = readString(rr);
+    const aspectCount = readU32(rr);
+    const aspects = [];
+    for (let i = 0; i < aspectCount; i++) {
+      aspects.push({
+        kind: readString(rr) as AspectKind,
+        name: readString(rr),
+        myth: readString(rr),
+        sacredMaterialCode: readString(rr),
+        devotionScore: readU32(rr),
+        violationsCount: readU32(rr),
+        lastEvaluatedTick: readU32(rr),
+      });
+    }
+    religion = {
+      pantheonName,
+      aspects,
+      templeTreasury: readU32(rr),
+      altarCount: readU32(rr),
+      reliquaryCount: readU32(rr),
+      desecrationCount: readU32(rr),
+      hellCultActive: readU8(rr) === 1,
+      totalTithesCollected: readU32(rr),
+      totalFuneralsOfficiated: readU32(rr),
+      lastPilgrimPulseTick: readU32(rr),
+      unburiedDead: new Map(),
+      squadBlessUntilTick: new Map(),
+    };
+    const deadCount = readU32(rr);
+    for (let i = 0; i < deadCount; i++) {
+      const unitId = asUnitId(readU32(rr));
+      religion.unburiedDead.set(unitId, {
+        unitId,
+        tileIndex: asTileIndex(readU32(rr)),
+        diedAtTick: readU32(rr),
+        buried: readU8(rr) === 1,
+        penalized: readU8(rr) === 1,
+        funeralJobId: asJobId(readU32(rr)),
+      });
+    }
+    const blessCount = readU32(rr);
+    for (let i = 0; i < blessCount; i++) {
+      const sqId = asSquadId(readU32(rr));
+      religion.squadBlessUntilTick.set(sqId, readU32(rr));
+    }
+
+    justice.totalFinesCollected = readU32(rr);
+    justice.totalInfiltratorsExposed = readU32(rr);
+    const recCount = readU32(rr);
+    for (let i = 0; i < recCount; i++) {
+      const unitId = asUnitId(readU32(rr));
+      justice.recordsByUnit.set(unitId, {
+        unitId,
+        reason: readString(rr),
+        fineTotal: readU32(rr),
+        finePaid: readU32(rr),
+        garnishBps: readU32(rr),
+        penalHaulsRemaining: readU32(rr),
+        issuedTick: readU32(rr),
+      });
+    }
+    const infCount = readU32(rr);
+    for (let i = 0; i < infCount; i++) {
+      const unitId = asUnitId(readU32(rr));
+      justice.infiltrators.set(unitId, {
+        unitId,
+        vipId: readU32(rr),
+        role: readString(rr) as Exclude<CovertRole, "NONE">,
+        originNodeId: asNodeId(readU32(rr)),
+        exposed: readU8(rr) === 1,
+        arrivedTick: readU32(rr),
+        nextActionTick: readU32(rr),
+      });
+    }
+    if (rr.offset !== rr.bytes.byteLength) {
+      throw new Error(
+        `Unexpected trailing bytes in RELIGION_AND_JUSTICE section (${rr.bytes.byteLength - rr.offset})`,
+      );
+    }
+  }
+
   const world: WorldState = {
     schemaVersion,
     tick,
@@ -2564,6 +3012,7 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
       capacity: unitsData.capacity,
       nextId: unitsData.nextId,
       columns: unitsData.columns,
+      walletByUnit: unitsData.columns.wallet,
       paths,
     },
     items: itemsData,
@@ -2610,6 +3059,9 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     moods,
     social,
     hazards,
+    trade,
+    religion,
+    justice,
     fortressRenown,
     festivalTicksRemaining,
     weather,

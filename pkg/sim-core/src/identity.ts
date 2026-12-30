@@ -66,6 +66,8 @@ export function getUnitProfession(world: ReadonlyWorldState, unitId: UnitId): st
   if (nobleRole === UnitNobleRole.MAYOR) return "Mayor";
   if (nobleRole === UnitNobleRole.BOOKKEEPER) return "Bookkeeper";
   if (nobleRole === UnitNobleRole.EXPEDITION_LEADER) return "Expedition Leader";
+  if (nobleRole === UnitNobleRole.PRIEST) return "Priest";
+  if (nobleRole === UnitNobleRole.BROKER) return "Broker";
 
   const skillEntries: readonly (readonly [number, string])[] = [
     [getU8(uc.skillMining, unitId), "Miner"],
@@ -185,6 +187,14 @@ export function getJobKindLabel(kind: JobKind): string {
       return "Chopping Tree";
     case JobKind.GATHER_PLANT:
       return "Gathering Plant";
+    case JobKind.SIGN_MANIFEST:
+      return "Appraising Manifest";
+    case JobKind.OFFICIATE_FUNERAL:
+      return "Officiating Funeral";
+    case JobKind.COUNSEL_CITIZEN:
+      return "Counseling Citizen";
+    case JobKind.BLESS_SQUAD:
+      return "Blessing Squad";
     default:
       return assertNever(kind);
   }

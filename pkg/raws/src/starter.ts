@@ -666,6 +666,20 @@ stackable = false
 maxStack = 1
 tags = ["TOOL", "CART"]
 cartCapacity = 25
+
+[[item]]
+id = "ALTAR"
+name = "Altar"
+stackable = false
+maxStack = 1
+tags = ["FURNITURE", "ALTAR", "RELIGIOUS"]
+
+[[item]]
+id = "RELIQUARY"
+name = "Reliquary"
+stackable = false
+maxStack = 1
+tags = ["FURNITURE", "RELIQUARY", "RELIGIOUS"]
 `,
   creatures: `[[creature]]
 id = "DWARF"
@@ -754,6 +768,14 @@ glyph = "f"
 moveTicks = 3
 defaultLabors = []
 tags = ["WILDLIFE"]
+
+[[creature]]
+id = "PACK_MULE"
+name = "Pack Mule"
+glyph = "m"
+moveTicks = 4
+defaultLabors = []
+tags = ["CARAVAN", "PACK_ANIMAL"]
 `,
   workshops: `[[workshop]]
 id = "CARPENTER"
@@ -1378,6 +1400,38 @@ requiresSmoothedFloor = false
 blocksMovement = true
 isDoor = false
 labor = "MASONRY"
+
+[[workshop]]
+id = "ALTAR"
+name = "Altar"
+kind = "FURNITURE"
+width = 1
+height = 1
+glyph = "_"
+buildTicks = 6
+buildItemCodes = ["ALTAR", "BLOCK", "BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "RELIQUARY"
+name = "Reliquary"
+kind = "FURNITURE"
+width = 1
+height = 1
+glyph = "r"
+buildTicks = 8
+buildItemCodes = ["RELIQUARY", "STATUE", "BLOCK"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CONSTRUCTION"
 `,
   reactions: `[[reaction]]
 id = "MAKE_BED"
@@ -2026,6 +2080,32 @@ workTicks = 16
 inputItemCodes = ["LOG", "MECHANISM"]
 inputCounts = [2, 1]
 outputItemCodes = ["HANDCART"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_ALTAR"
+name = "Carve Stone Altar"
+workshopCode = "MASON"
+labor = "MASONRY"
+workTicks = 14
+inputItemCodes = ["BOULDER"]
+inputCounts = [1]
+outputItemCodes = ["ALTAR"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_RELIQUARY"
+name = "Craft Reliquary"
+workshopCode = "CRAFTSDWARF"
+labor = "MASONRY"
+workTicks = 16
+inputItemCodes = ["BLOCK"]
+inputCounts = [1]
+outputItemCodes = ["RELIQUARY"]
 outputCounts = [1]
 outputMaterialCodes = ["INHERIT"]
 growTicks = 0

@@ -648,3 +648,29 @@ outputItemCodes = ["HANDCART"]
 outputCounts = [1]
 outputMaterialCodes = ["INHERIT"]
 growTicks = 0
+
+[[reaction]]
+id = "MAKE_ALTAR"
+name = "Carve Stone Altar"
+workshopCode = "MASON"
+labor = "MASONRY"
+workTicks = 14
+inputItemCodes = ["BOULDER"]
+inputCounts = [1]
+outputItemCodes = ["ALTAR"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_RELIQUARY"
+name = "Craft Reliquary"
+workshopCode = "CRAFTSDWARF"
+labor = "MASONRY"
+workTicks = 16
+inputItemCodes = ["BLOCK"]
+inputCounts = [1]
+outputItemCodes = ["RELIQUARY"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0

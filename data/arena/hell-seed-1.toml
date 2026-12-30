@@ -1,9 +1,9 @@
 engine_commit = "8559cf0"
-raws_hash = "c55e98b977954dbf"
+raws_hash = "1f7f31828dc04915"
 world_seed = "808"
 embark_size = [64, 64, 96]
 governor = "HELL_INVASION"
 stop_tick = 25200
-season_hashes = ["f5a0cdbc466afba6"]
+season_hashes = ["cad0f4a32e657aee"]
 macro_interval = 200
 aquifer = true

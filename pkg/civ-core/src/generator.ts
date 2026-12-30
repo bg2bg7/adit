@@ -5,9 +5,11 @@ import {
   CIV_MAP_WIDTH,
   CIV_PRICE_PAR,
   CIV_SCHEMA_VERSION,
+  CivCommodityIndex,
   type CivEdge,
   CivFactionId,
   CivNodeKind,
+  CivSeasonBit,
   type CivVipEntry,
   type CivVipRole,
   type CivWeaponMaterial,
@@ -217,15 +219,16 @@ export function generateCivWorld(options: {
         break;
       case CivNodeKind.HUMAN_TOWN:
       case CivNodeKind.RIVER_PORT:
+        // Lowland breadbasket archetype: abundant grain & subsistence, scarce iron/weapons.
         nodes.pop[id] = 260 + civNextInt(prng, 240);
         nodes.garrison[id] = 35 + civNextInt(prng, 30);
-        nodes.ironStock[id] = 45 + civNextInt(prng, 35);
-        nodes.grainStock[id] = 220 + civNextInt(prng, 110);
+        nodes.ironStock[id] = 18 + civNextInt(prng, 20);
+        nodes.grainStock[id] = 260 + civNextInt(prng, 110);
         nodes.timberStock[id] = 90 + civNextInt(prng, 60);
-        nodes.coalStock[id] = 35 + civNextInt(prng, 30);
+        nodes.coalStock[id] = 25 + civNextInt(prng, 20);
         nodes.craftsStock[id] = 70 + civNextInt(prng, 40);
         nodes.luxuryStock[id] = 60 + civNextInt(prng, 40);
-        nodes.weaponStock[id] = 30 + civNextInt(prng, 25);
+        nodes.weaponStock[id] = 15 + civNextInt(prng, 15);
         nodes.unrest[id] = 40 + civNextInt(prng, 80);
         break;
       case CivNodeKind.ELVEN_GROVE:
@@ -292,6 +295,41 @@ export function generateCivWorld(options: {
         nodes.beaconLevel[id] = kind === CivNodeKind.VASSAL_WATCHTOWER ? 1 : 0;
         break;
     }
+
+    // Derive initial 4-bucket civilization growth scores deterministically from stocks & population.
+    nodes.subsistenceBucket[id] = Math.max(0, nodes.grainStock[id] ?? 0);
+    nodes.industryBucket[id] = Math.max(
+      0,
+      Math.floor(
+        ((nodes.ironStock[id] ?? 0) + (nodes.coalStock[id] ?? 0) + (nodes.timberStock[id] ?? 0)) *
+          0.6,
+      ),
+    );
+    nodes.luxuryCultureBucket[id] = Math.max(
+      0,
+      (nodes.craftsStock[id] ?? 0) + (nodes.luxuryStock[id] ?? 0),
+    );
+    nodes.infrastructureBucket[id] = Math.max(
+      0,
+      Math.floor((nodes.pop[id] ?? 0) * 0.25) +
+        (nodes.garrison[id] ?? 0) * 2 +
+        (nodes.beaconLevel[id] ?? 0) * 40,
+    );
+    const totalBuckets =
+      (nodes.subsistenceBucket[id] ?? 0) +
+      (nodes.industryBucket[id] ?? 0) +
+      (nodes.luxuryCultureBucket[id] ?? 0) +
+      (nodes.infrastructureBucket[id] ?? 0);
+    nodes.nodeTier[id] =
+      totalBuckets >= 3200
+        ? 5
+        : totalBuckets >= 1800
+          ? 4
+          : totalBuckets >= 950
+            ? 3
+            : totalBuckets >= 450
+              ? 2
+              : 1;
     return id;
   };
 
@@ -357,7 +395,36 @@ export function generateCivWorld(options: {
     }
     const pos = reserveCoord(prefX, prefY);
     const name = pickName(spec.pool, seen, Math.floor(seen / spec.pool.length));
-    addNode(spec.kind, spec.faction, name, pos.x, pos.y);
+    const nid = addNode(spec.kind, spec.faction, name, pos.x, pos.y);
+    // Tension-seeded regional archetypes for Mountainhomes (fast, < 1ms, PRNG-neutral).
+    if (spec.kind === CivNodeKind.MOUNTAINHOME) {
+      if (seen < 2) {
+        // Depleted Mountainhome: high pop/tier/culture, depleted iron/coal, high iron price.
+        nodes.pop[nid] = Math.max(560, nodes.pop[nid] ?? 560);
+        nodes.ironStock[nid] = 16;
+        nodes.coalStock[nid] = 14;
+        nodes.craftsStock[nid] = Math.max(150, nodes.craftsStock[nid] ?? 150);
+        nodes.luxuryStock[nid] = Math.max(95, nodes.luxuryStock[nid] ?? 95);
+        nodes.subsistenceBucket[nid] = 260;
+        nodes.industryBucket[nid] = 140;
+        nodes.luxuryCultureBucket[nid] = 420;
+        nodes.infrastructureBucket[nid] = 320;
+        nodes.nodeTier[nid] = 3;
+        nodes.priceIndex[nid * NUM_CIV_COMMODITIES + CivCommodityIndex.IRON] = 210;
+      } else if (seen < 4) {
+        // Starving Frontier Mine: rich iron potential, low grain/subsistence, high unrest, Tier 1.
+        nodes.pop[nid] = 160;
+        nodes.ironStock[nid] = Math.max(110, nodes.ironStock[nid] ?? 110);
+        nodes.grainStock[nid] = 12;
+        nodes.unrest[nid] = 260;
+        nodes.subsistenceBucket[nid] = 55;
+        nodes.industryBucket[nid] = 95;
+        nodes.luxuryCultureBucket[nid] = 30;
+        nodes.infrastructureBucket[nid] = 50;
+        nodes.nodeTier[nid] = 1;
+        nodes.priceIndex[nid * NUM_CIV_COMMODITIES + CivCommodityIndex.GRAIN] = 220;
+      }
+    }
   }
 
   // Planar k-nearest neighbor graph + spanning tree connectivity guarantee.
@@ -384,16 +451,31 @@ export function generateCivWorld(options: {
     const aKind = nodes.kind[lo] ?? 0;
     const bKind = nodes.kind[hi] ?? 0;
     const isPass = aKind === CivNodeKind.MOUNTAIN_PASS || bKind === CivNodeKind.MOUNTAIN_PASS;
+    const isRaiderPass =
+      isPass && (aKind === CivNodeKind.GOBLIN_PIT || bKind === CivNodeKind.GOBLIN_PIT);
     const isPort = aKind === CivNodeKind.RIVER_PORT && bKind === CivNodeKind.RIVER_PORT;
+    const availabilityMask = isPass
+      ? CivSeasonBit.SPRING | CivSeasonBit.SUMMER | CivSeasonBit.AUTUMN
+      : CivSeasonBit.ALL;
+    const transitCost = Math.max(
+      1,
+      isRaiderPass ? travelDays + 2 : isPass ? travelDays + 1 : travelDays,
+    );
     edges.push({
       id: nextEdgeId++,
       fromNodeId: asNodeId(lo),
       toNodeId: asNodeId(hi),
       travelDays,
-      terrainHazard: isPass ? 55 + civNextInt(prng, 20) : 12 + civNextInt(prng, 25),
+      terrainHazard: isRaiderPass
+        ? 70 + civNextInt(prng, 16)
+        : isPass
+          ? 55 + civNextInt(prng, 20)
+          : 12 + civNextInt(prng, 25),
       roadLevel: isPort ? 3 : civNextInt(prng, 3) === 0 ? 1 : 0,
       winterImpassable: isPass,
       bridgeCut: false,
+      availabilityMask,
+      transitCost,
     });
   };
 
@@ -606,6 +688,15 @@ export function generateCivWorld(options: {
       fortressRenown: 0,
       vaultCoinCount: 0,
     },
+    mineSponsorships: [],
+    importOrders: [],
+    religiousStanding: {
+      reliquaryCount: 0,
+      desecrationCount: 0,
+      hellCultActive: false,
+      embargoActive: false,
+    },
+    transitTollRevenue: 0,
     nextEdgeId,
     nextPacketId: 1,
     nextTreatyId: 2,
@@ -613,5 +704,7 @@ export function generateCivWorld(options: {
     nextProposalId: 1,
     nextRumorId: 1,
     nextHistoryId,
+    nextSponsorshipId: 1,
+    nextImportOrderId: 1,
   };
 }

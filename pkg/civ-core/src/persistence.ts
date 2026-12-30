@@ -15,7 +15,9 @@ import {
   type BeaconWarningRecord,
   type CaravanPacket,
   CIV_SCHEMA_VERSION,
+  type CivCommodityCode,
   type CivEdge,
+  type CivImportOrder,
   type CivNodeKind,
   type CivTreatyKind,
   type CivVipEntry,
@@ -26,6 +28,7 @@ import {
   createCivNodeStore,
   type ExpeditionMission,
   type ExpeditionPacket,
+  type MineSponsorshipContract,
   type NodeReportedStatus,
   NUM_CIV_COMMODITIES,
   type PendingEnvoyProposal,
@@ -50,11 +53,12 @@ const CivSectionTag = {
   PACKETS: 5,
   DIPLOMACY: 6,
   RUMORS_HISTORY: 7,
+  META_GAME: 8,
 } as const;
 
 export function hashCivWorld(civ: ReadonlyCivWorldState): string {
   const h = createCivHasher64();
-  civHashString(h, "ADIT_CIV_V2");
+  civHashString(h, "ADIT_CIV_V3");
   civHashU32(h, civ.schemaVersion);
   civHashU32(h, civ.day);
   civHashU32(h, civ.fortressNodeId);
@@ -76,6 +80,13 @@ export function hashCivWorld(civ: ReadonlyCivWorldState): string {
   civHashU32(h, full.nextProposalId ?? 0);
   civHashU32(h, full.nextRumorId ?? 0);
   civHashU32(h, full.nextHistoryId ?? 0);
+  civHashU32(h, full.nextSponsorshipId ?? 0);
+  civHashU32(h, full.nextImportOrderId ?? 0);
+  civHashI32(h, civ.transitTollRevenue);
+  civHashI32(h, civ.religiousStanding.reliquaryCount);
+  civHashI32(h, civ.religiousStanding.desecrationCount);
+  civHashU32(h, civ.religiousStanding.hellCultActive ? 1 : 0);
+  civHashU32(h, civ.religiousStanding.embargoActive ? 1 : 0);
 
   // Nodes
   const n = civ.nodes;
@@ -98,6 +109,11 @@ export function hashCivWorld(civ: ReadonlyCivWorldState): string {
     civHashU32(h, n.unrest[id] ?? 0);
     civHashU32(h, n.beaconLevel[id] ?? 0);
     civHashU32(h, n.intact[id] ?? 0);
+    civHashI32(h, n.subsistenceBucket[id] ?? 0);
+    civHashI32(h, n.industryBucket[id] ?? 0);
+    civHashI32(h, n.luxuryCultureBucket[id] ?? 0);
+    civHashI32(h, n.infrastructureBucket[id] ?? 0);
+    civHashU32(h, n.nodeTier[id] ?? 1);
     civHashString(h, n.names[id] ?? "");
     const pBase = id * NUM_CIV_COMMODITIES;
     for (let c = 0; c < NUM_CIV_COMMODITIES; c++) {
@@ -116,6 +132,8 @@ export function hashCivWorld(civ: ReadonlyCivWorldState): string {
     civHashU32(h, e.roadLevel);
     civHashU32(h, e.winterImpassable ? 1 : 0);
     civHashU32(h, e.bridgeCut ? 1 : 0);
+    civHashU32(h, e.availabilityMask);
+    civHashU32(h, e.transitCost);
   }
 
   // VIPs
@@ -184,6 +202,7 @@ export function hashCivWorld(civ: ReadonlyCivWorldState): string {
     civHashU32(h, c.rumorIds.length);
     for (const r of c.rumorIds) civHashU32(h, r);
     civHashU32(h, c.isVassalWagon ? 1 : 0);
+    civHashU32(h, c.isPilgrim === true ? 1 : 0);
   }
   civHashU32(h, civ.expeditions.length);
   for (const ex of civ.expeditions) {
@@ -294,6 +313,24 @@ export function hashCivWorld(civ: ReadonlyCivWorldState): string {
   civHashI32(h, civ.domesticDemand.totalCitizenWealth);
   civHashI32(h, civ.domesticDemand.fortressRenown);
   civHashI32(h, civ.domesticDemand.vaultCoinCount);
+
+  civHashU32(h, civ.mineSponsorships.length);
+  for (const sp of civ.mineSponsorships) {
+    civHashU32(h, sp.id);
+    civHashU32(h, sp.nodeId);
+    civHashI32(h, sp.picksRemaining);
+    civHashI32(h, sp.drinkRemaining);
+    civHashU32(h, sp.expiresDay);
+    civHashI32(h, sp.bonusIronProduced);
+  }
+  civHashU32(h, civ.importOrders.length);
+  for (const ord of civ.importOrders) {
+    civHashU32(h, ord.id);
+    civHashString(h, ord.commodity);
+    civHashI32(h, ord.quantityRemaining);
+    civHashI32(h, ord.premiumPct);
+    civHashU32(h, ord.expiresDay);
+  }
 
   return finalizeCivHasher64Hex(h);
 }
@@ -410,6 +447,13 @@ export function serializeCivWorld(civ: CivWorldState): Uint8Array {
     writeU32(s, civ.nextProposalId);
     writeU32(s, civ.nextRumorId);
     writeU32(s, civ.nextHistoryId);
+    writeU32(s, civ.nextSponsorshipId);
+    writeU32(s, civ.nextImportOrderId);
+    writeI32(s, civ.transitTollRevenue);
+    writeI32(s, civ.religiousStanding.reliquaryCount);
+    writeI32(s, civ.religiousStanding.desecrationCount);
+    writeU8(s, civ.religiousStanding.hellCultActive ? 1 : 0);
+    writeU8(s, civ.religiousStanding.embargoActive ? 1 : 0);
     writeI32(s, civ.domesticDemand.wealthyCitizenCount);
     writeI32(s, civ.domesticDemand.totalCitizenWealth);
     writeI32(s, civ.domesticDemand.fortressRenown);
@@ -438,6 +482,11 @@ export function serializeCivWorld(civ: CivWorldState): Uint8Array {
       writeU32(s, n.unrest[id] ?? 0);
       writeU8(s, n.beaconLevel[id] ?? 0);
       writeU8(s, n.intact[id] ?? 0);
+      writeI32(s, n.subsistenceBucket[id] ?? 0);
+      writeI32(s, n.industryBucket[id] ?? 0);
+      writeI32(s, n.luxuryCultureBucket[id] ?? 0);
+      writeI32(s, n.infrastructureBucket[id] ?? 0);
+      writeU8(s, n.nodeTier[id] ?? 1);
       writeString(s, n.names[id] ?? "");
       const pBase = id * NUM_CIV_COMMODITIES;
       for (let c = 0; c < NUM_CIV_COMMODITIES; c++) {
@@ -457,6 +506,8 @@ export function serializeCivWorld(civ: CivWorldState): Uint8Array {
       writeU32(s, e.roadLevel);
       writeU8(s, e.winterImpassable ? 1 : 0);
       writeU8(s, e.bridgeCut ? 1 : 0);
+      writeU8(s, e.availabilityMask);
+      writeU32(s, e.transitCost);
     }
   });
 
@@ -528,6 +579,7 @@ export function serializeCivWorld(civ: CivWorldState): Uint8Array {
       writeU32(s, c.rumorIds.length);
       for (const r of c.rumorIds) writeU32(s, r);
       writeU8(s, c.isVassalWagon ? 1 : 0);
+      writeU8(s, c.isPilgrim === true ? 1 : 0);
     }
     writeU32(s, civ.expeditions.length);
     for (const ex of civ.expeditions) {
@@ -636,6 +688,26 @@ export function serializeCivWorld(civ: CivWorldState): Uint8Array {
     }
   });
 
+  writeTlv(w, CivSectionTag.META_GAME, (s) => {
+    writeU32(s, civ.mineSponsorships.length);
+    for (const sp of civ.mineSponsorships) {
+      writeU32(s, sp.id);
+      writeU32(s, sp.nodeId);
+      writeI32(s, sp.picksRemaining);
+      writeI32(s, sp.drinkRemaining);
+      writeU32(s, sp.expiresDay);
+      writeI32(s, sp.bonusIronProduced);
+    }
+    writeU32(s, civ.importOrders.length);
+    for (const ord of civ.importOrders) {
+      writeU32(s, ord.id);
+      writeString(s, ord.commodity);
+      writeI32(s, ord.quantityRemaining);
+      writeI32(s, ord.premiumPct);
+      writeU32(s, ord.expiresDay);
+    }
+  });
+
   return finishWriter(w);
 }
 
@@ -682,6 +754,15 @@ export function deserializeCivWorld(bytes: Uint8Array): CivWorldState {
   const nextProposalId = readU32(mr);
   const nextRumorId = readU32(mr);
   const nextHistoryId = readU32(mr);
+  const nextSponsorshipId = readU32(mr);
+  const nextImportOrderId = readU32(mr);
+  const transitTollRevenue = readI32(mr);
+  const religiousStanding = {
+    reliquaryCount: readI32(mr),
+    desecrationCount: readI32(mr),
+    hellCultActive: readU8(mr) === 1,
+    embargoActive: readU8(mr) === 1,
+  };
   const domesticDemand = {
     wealthyCitizenCount: readI32(mr),
     totalCitizenWealth: readI32(mr),
@@ -712,6 +793,11 @@ export function deserializeCivWorld(bytes: Uint8Array): CivWorldState {
     nodes.unrest[id] = readU32(nr);
     nodes.beaconLevel[id] = readU8(nr);
     nodes.intact[id] = readU8(nr);
+    nodes.subsistenceBucket[id] = readI32(nr);
+    nodes.industryBucket[id] = readI32(nr);
+    nodes.luxuryCultureBucket[id] = readI32(nr);
+    nodes.infrastructureBucket[id] = readI32(nr);
+    nodes.nodeTier[id] = readU8(nr);
     nodes.names[id] = readString(nr);
     const pBase = id * NUM_CIV_COMMODITIES;
     for (let c = 0; c < NUM_CIV_COMMODITIES; c++) {
@@ -732,6 +818,8 @@ export function deserializeCivWorld(bytes: Uint8Array): CivWorldState {
       roadLevel: readU32(er),
       winterImpassable: readU8(er) === 1,
       bridgeCut: readU8(er) === 1,
+      availabilityMask: readU8(er),
+      transitCost: readU32(er),
     });
   }
 
@@ -837,6 +925,7 @@ export function deserializeCivWorld(bytes: Uint8Array): CivWorldState {
     const rumorIds: number[] = [];
     for (let j = 0; j < rumLen; j++) rumorIds.push(readU32(pr));
     const isVassalWagon = readU8(pr) === 1;
+    const isPilgrim = readU8(pr) === 1;
     caravans.push({
       id,
       factionId,
@@ -850,6 +939,7 @@ export function deserializeCivWorld(bytes: Uint8Array): CivWorldState {
       coinBudget,
       rumorIds,
       isVassalWagon,
+      ...(isPilgrim ? { isPilgrim: true } : {}),
     });
   }
   const exLen = readU32(pr);
@@ -993,6 +1083,31 @@ export function deserializeCivWorld(bytes: Uint8Array): CivWorldState {
     });
   }
 
+  const mgr = requireSec(CivSectionTag.META_GAME, "META_GAME");
+  const spLen = readU32(mgr);
+  const mineSponsorships: MineSponsorshipContract[] = [];
+  for (let i = 0; i < spLen; i++) {
+    mineSponsorships.push({
+      id: readU32(mgr),
+      nodeId: asNodeId(readU32(mgr)),
+      picksRemaining: readI32(mgr),
+      drinkRemaining: readI32(mgr),
+      expiresDay: readU32(mgr),
+      bonusIronProduced: readI32(mgr),
+    });
+  }
+  const ordLen = readU32(mgr);
+  const importOrders: CivImportOrder[] = [];
+  for (let i = 0; i < ordLen; i++) {
+    importOrders.push({
+      id: readU32(mgr),
+      commodity: readString(mgr) as CivCommodityCode,
+      quantityRemaining: readI32(mgr),
+      premiumPct: readI32(mgr),
+      expiresDay: readU32(mgr),
+    });
+  }
+
   const civ: CivWorldState = {
     schemaVersion,
     day,
@@ -1013,6 +1128,10 @@ export function deserializeCivWorld(bytes: Uint8Array): CivWorldState {
     history,
     beaconWarnings,
     domesticDemand,
+    mineSponsorships,
+    importOrders,
+    religiousStanding,
+    transitTollRevenue,
     nextEdgeId,
     nextPacketId,
     nextTreatyId,
@@ -1020,6 +1139,8 @@ export function deserializeCivWorld(bytes: Uint8Array): CivWorldState {
     nextProposalId,
     nextRumorId,
     nextHistoryId,
+    nextSponsorshipId,
+    nextImportOrderId,
   };
 
   const actualHashHex = hashCivWorld(civ);

@@ -22,6 +22,7 @@ import {
 import {
   ALL_LABOR_TAGS,
   asBuildingId,
+  asItemId,
   asRelationId,
   asUnitId,
   asWorkOrderId,
@@ -52,7 +53,8 @@ export type UiMode =
   | "THERAPIST"
   | "TREASURY"
   | "CIV_MAP"
-  | "RELATIONS";
+  | "RELATIONS"
+  | "TRADE";
 
 export const SIM_SPEED_MULTIPLIERS = [0.25, 0.5, 1, 2, 4] as const;
 export type SimSpeedMultiplier = (typeof SIM_SPEED_MULTIPLIERS)[number];
@@ -194,7 +196,7 @@ export interface ClientUiState {
   selectedDesignation: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | "CANCEL";
   selectedWorkshopCode: string | null;
   selectedStockpilePreset: StockpilePresetCode;
-  selectedZoneRole: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
+  selectedZoneRole: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
   queryBuildingId: number | null;
   jobsCreatingOrder: boolean;
   workOrderBatchSize: number;
@@ -235,6 +237,11 @@ export interface ClientUiState {
   embarkSites: readonly EmbarkSitePreview[];
   embarkSiteCursor: number;
   selectedEmbarkNodeId: number | null;
+  tradeExportList: FilterableListState | null;
+  tradeImportList: FilterableListState | null;
+  readonly tradeSelectedExportIds: Set<number>;
+  readonly tradeSelectedImportCodes: Map<string, number>;
+  tradeSettleMode: "CASH" | "CREDIT" | "BARTER";
 }
 
 export function parseSeedString(raw: string): number {
@@ -321,6 +328,11 @@ export function createClientUiState(cameraZ = 0, initialMode: UiMode = "NORMAL")
     embarkSites: [],
     embarkSiteCursor: 0,
     selectedEmbarkNodeId: null,
+    tradeExportList: null,
+    tradeImportList: null,
+    tradeSelectedExportIds: new Set<number>(),
+    tradeSelectedImportCodes: new Map<string, number>(),
+    tradeSettleMode: "CASH",
   };
 }
 
@@ -561,6 +573,10 @@ const JOB_KIND_LABELS: Readonly<Record<number, string>> = {
   32: "Constructing",
   33: "Chopping Tree",
   34: "Gathering Plant",
+  35: "Appraising Manifest",
+  36: "Officiating Funeral",
+  37: "Counseling Citizen",
+  38: "Blessing Squad",
 };
 
 const MOOD_STATE_LABELS: Readonly<Record<number, string>> = {
@@ -588,6 +604,12 @@ const THOUGHT_KIND_LABELS: Readonly<Record<number, string>> = {
   16: "Crafted artifact",
   17: "Admired treasury",
   18: "Lost room lease",
+  30: "Unburied kin (Stone tenet)",
+  31: "Comforted by funeral",
+  32: "Honored The Forge",
+  33: "Counseled by priest",
+  34: "Blessed for battle",
+  35: "Fined for infraction",
 };
 
 export function formatAnnouncementLine(entry: AnnouncementEntry): string {
@@ -824,7 +846,7 @@ export function formatKeybindHintBar(ui: ClientUiState): string {
     case "NORMAL":
       return ui.tickerFocused
         ? "Up/Dn:Ticker Enter:Jump Esc:Unfocus"
-        : "Arrows:Pan </>:Z Space:Pause .:Step -/+:Spd t:Ticker S:Save Esc:Menu";
+        : "Arrows:Pan </>:Z Space:Pause .:Step -/+:Spd t:Trade T:Ticker S:Save Esc:Menu";
     case "DESIGNATE":
       return "d:Mine h:Chan u:Up j:Dn i:UD r:Ramp s:Sm t:Chop p:Gath x:Can Enter:Box Esc:Back";
     case "BUILD":
@@ -858,6 +880,8 @@ export function formatKeybindHintBar(ui: ClientUiState): string {
     case "UNITS":
     case "STOCKS":
       return "j/k:Sel /:Filter Tab:Pane Enter:Toggle Esc:Back";
+    case "TRADE":
+      return "Tab:Pane j/k:Sel /:Filter Space:Toggle m:Mode Enter:Settle Esc:Back";
   }
 }
 
@@ -971,6 +995,7 @@ function makeZoneList(): FilterableListState {
       { id: "9", label: "Temple" },
       { id: "10", label: "Guildhall" },
       { id: "11", label: "Pasture" },
+      { id: "12", label: "Trade Zone" },
     ],
     cursor: 0,
     filtering: false,
@@ -1696,6 +1721,13 @@ export function handleKeyInput(
       ui.tickerFocused = false;
       return { commands, actions };
     }
+    if (ui.mode === "TRADE") {
+      const activePane = ui.paneIndex === 0 ? ui.tradeExportList : ui.tradeImportList;
+      if (activePane?.filtering) {
+        activePane.filtering = false;
+        return { commands, actions };
+      }
+    }
     if (ui.mode === "QUERY" && ui.activeList !== null) {
       ui.activeList = null;
       ui.queryBuildingId = null;
@@ -1963,9 +1995,36 @@ export function handleKeyInput(
       ui.effectiveSpeedMultiplier = next;
       actions.push({ kind: "SET_SPEED", speedMultiplier: next });
       ui.statusMessage = `Speed: ${next}x`;
-    } else if (key === "t") {
+    } else if (key === "T") {
       ui.tickerFocused = !ui.tickerFocused;
       ui.tickerCursor = 0;
+    } else if (key === "t") {
+      const ledger = snapshot.meta.tradeLedger;
+      ui.paneIndex = 0;
+      ui.tradeSelectedExportIds.clear();
+      ui.tradeSelectedImportCodes.clear();
+      ui.tradeExportList = {
+        title: "Fortress Exports",
+        items: (ledger?.exportableItems ?? []).map((it) => ({
+          id: String(it.itemId),
+          label: `${it.itemCode} x${it.count} (+${it.sellQuote}c)`,
+        })),
+        cursor: 0,
+        filtering: false,
+        filterQuery: "",
+      };
+      const caravan = ledger?.activeCaravans[0];
+      ui.tradeImportList = {
+        title: caravan !== undefined ? `Caravan #${caravan.caravanId} Offers` : "No Active Caravan",
+        items: (caravan?.offers ?? []).map((o) => ({
+          id: o.itemCode,
+          label: `${o.itemCode} (${o.materialCode}) x${o.count} @ ${o.unitQuote}c`,
+        })),
+        cursor: 0,
+        filtering: false,
+        filterQuery: "",
+      };
+      pushMode(ui, "TRADE");
     } else if (key === "Enter") {
       const anns = snapshot.meta.announcements;
       if (anns.length > 0) {
@@ -2203,7 +2262,8 @@ export function handleKeyInput(
             | 8
             | 9
             | 10
-            | 11;
+            | 11
+            | 12;
         }
       }
       commands.push({
@@ -2231,7 +2291,8 @@ export function handleKeyInput(
             | 8
             | 9
             | 10
-            | 11;
+            | 11
+            | 12;
         }
         ui.activeList = null;
       }
@@ -2326,6 +2387,88 @@ export function handleKeyInput(
           ui.statusMessage = "No reactions for this building";
         }
       }
+    }
+    return { commands, actions };
+  }
+
+  if (ui.mode === "TRADE") {
+    const activePane = ui.paneIndex === 0 ? ui.tradeExportList : ui.tradeImportList;
+    if (activePane?.filtering) {
+      if (key === "Enter" || key === "Escape") {
+        activePane.filtering = false;
+      } else if (key === "Backspace") {
+        activePane.filterQuery = activePane.filterQuery.slice(0, -1);
+        activePane.cursor = 0;
+      } else if (key.length === 1) {
+        activePane.filterQuery += key;
+        activePane.cursor = 0;
+      }
+      return { commands, actions };
+    }
+    if (key === "Tab") {
+      ui.paneIndex = ui.paneIndex === 0 ? 1 : 0;
+      return { commands, actions };
+    }
+    if (key === "/" && activePane !== null) {
+      activePane.filtering = true;
+      return { commands, actions };
+    }
+    if ((key === "j" || key === "ArrowDown") && activePane !== null) {
+      const len = getFilteredItems(activePane).length;
+      if (len > 0) activePane.cursor = (activePane.cursor + 1) % len;
+      return { commands, actions };
+    }
+    if ((key === "k" || key === "ArrowUp") && activePane !== null) {
+      const len = getFilteredItems(activePane).length;
+      if (len > 0) activePane.cursor = (activePane.cursor - 1 + len) % len;
+      return { commands, actions };
+    }
+    if (key === " " && activePane !== null) {
+      const sel = getFilteredItems(activePane)[activePane.cursor];
+      if (sel !== undefined) {
+        if (ui.paneIndex === 0) {
+          const itemId = Number.parseInt(sel.id, 10);
+          if (ui.tradeSelectedExportIds.has(itemId)) {
+            ui.tradeSelectedExportIds.delete(itemId);
+          } else {
+            ui.tradeSelectedExportIds.add(itemId);
+          }
+        } else {
+          const cur = ui.tradeSelectedImportCodes.get(sel.id) ?? 0;
+          if (cur > 0) ui.tradeSelectedImportCodes.delete(sel.id);
+          else ui.tradeSelectedImportCodes.set(sel.id, 1);
+        }
+      }
+      return { commands, actions };
+    }
+    if (key === "m") {
+      ui.tradeSettleMode =
+        ui.tradeSettleMode === "CASH"
+          ? "CREDIT"
+          : ui.tradeSettleMode === "CREDIT"
+            ? "BARTER"
+            : "CASH";
+      return { commands, actions };
+    }
+    if (key === "Enter") {
+      const caravanId = snapshot.meta.tradeLedger?.activeCaravans[0]?.caravanId ?? 0;
+      const exportItemIds = [...ui.tradeSelectedExportIds].sort((a, b) => a - b).map(asItemId);
+      const importOffers = [...ui.tradeSelectedImportCodes.entries()].map(([itemCode, count]) => ({
+        itemCode,
+        count,
+      }));
+      commands.push({
+        kind: "ExecuteTradeManifest",
+        caravanId,
+        exportItemIds,
+        importOffers,
+        settleMode: ui.tradeSettleMode,
+      });
+      ui.tradeSelectedExportIds.clear();
+      ui.tradeSelectedImportCodes.clear();
+      ui.statusMessage = `Trade manifest submitted (${ui.tradeSettleMode})`;
+      popMode(ui);
+      return { commands, actions };
     }
     return { commands, actions };
   }

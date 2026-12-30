@@ -5,6 +5,7 @@ import {
   asJobId,
   asMaterialId,
   asReactionId,
+  asSquadId,
   assertNever,
   asTileIndex,
   asUnitId,
@@ -90,7 +91,7 @@ import {
   TAVERN_ROUND_PRICE,
   TICKS_PER_DAY,
   TICKS_PER_SEASON,
-  type UnitNobleRole,
+  UnitNobleRole,
 } from "./economy";
 import {
   type FluidCallbacks,
@@ -164,6 +165,15 @@ import {
   recordWitnessedHazard,
 } from "./influence";
 import {
+  applyIssueFine,
+  type CovertRole,
+  createJusticeState,
+  decrementPenalHaul,
+  type JusticeState,
+  registerInfiltrator,
+  stepJustice,
+} from "./justice";
+import {
   createMoodAndArtifactStore,
   createThoughtStore,
   ensureThoughtCapacity,
@@ -194,6 +204,25 @@ import {
   rebuildAllRegions,
   updateRegionsForChangedTiles,
 } from "./regions";
+import {
+  type AspectKind,
+  collectCitizenTithe,
+  completeBlessSquad,
+  completeCounselCitizen,
+  completeOfficiateFuneral,
+  createReligionState,
+  findStressedCitizenForCounsel,
+  findTempleAnchorTile,
+  findUnblessedActiveSquad,
+  findUnburiedDeadForFuneral,
+  handleAltarDestroyed,
+  isUnitPriest,
+  markFuneralJobAssigned,
+  type ReligionState,
+  recordHearthHospitality,
+  registerUnburiedCitizen,
+  stepReligion,
+} from "./religion";
 import { getI32, getU8, getU16, getU32 } from "./soa/access";
 import {
   allocateColumnsFromSpecs,
@@ -249,11 +278,13 @@ import {
   getStockpileAtTile,
   getStockpileDesiredCount,
   isStockpileAlive,
+  isStockpileForExport,
   itemMatchesStockpile,
   removeBoxFromStockpile,
   type StockpilePresetCode,
   type StockpileStore,
   setStockpileDesiredCount,
+  setStockpileFlags,
 } from "./stores/stockpiles";
 import {
   addWorkOrder,
@@ -354,8 +385,21 @@ import {
   unitHasReachWeapon,
   yieldBreachGuardForMason,
 } from "./tactics";
+import {
+  applyPostImportOrder,
+  applySetTradePolicy,
+  type CaravanOfferItem,
+  createTradeState,
+  executeTradeManifestInternal,
+  findTradeZoneAnchorTile,
+  stepTrade,
+  type TradeSettleMode,
+  type TradeState,
+  tryAutoSettleCaravanByPolicies,
+  type VisitingCaravan,
+} from "./trade";
 
-export const SIM_SCHEMA_VERSION = 10;
+export const SIM_SCHEMA_VERSION = 11;
 export type WeatherKind = "CLEAR" | "RAIN" | "SNOW";
 export const HAUL_BATCH_SIZE = 10;
 export const CART_HAUL_DISTANCE_THRESHOLD = 15;
@@ -386,6 +430,7 @@ export const UnitFaction = {
   HOSTILE: 1,
   LIVESTOCK: 2,
   WILDLIFE: 3,
+  MERCHANT: 4,
 } as const;
 export type UnitFaction = (typeof UnitFaction)[keyof typeof UnitFaction];
 
@@ -425,6 +470,10 @@ export const JobKind = {
   CONSTRUCT_TERRAIN: 32,
   CHOP_TREE: 33,
   GATHER_PLANT: 34,
+  SIGN_MANIFEST: 35,
+  OFFICIATE_FUNERAL: 36,
+  COUNSEL_CITIZEN: 37,
+  BLESS_SQUAD: 38,
 } as const;
 export type JobKind = (typeof JobKind)[keyof typeof JobKind];
 
@@ -534,6 +583,8 @@ export interface UnitStore {
   capacity: number;
   nextId: number;
   columns: ColumnsFromSpecs<typeof UNIT_COLUMN_SPECS>;
+  /** Direct SAB-backed alias to `columns.wallet` (kept synced on capacity growth). */
+  walletByUnit: Int32Array;
   /** Remaining tile steps along the unit's current A* path (head is index 0). */
   readonly paths: Map<UnitId, TileIndex[]>;
 }
@@ -596,6 +647,9 @@ export interface WorldState {
   readonly moods: MoodAndArtifactStore;
   readonly social: SocialStore;
   readonly hazards: HazardState;
+  readonly trade: TradeState;
+  readonly religion: ReligionState;
+  readonly justice: JusticeState;
   fortressRenown: number;
   festivalTicksRemaining: number;
   weather: WeatherKind;
@@ -697,6 +751,9 @@ export type ReadonlyWorldState = {
   readonly moods: MoodAndArtifactStore;
   readonly social: SocialStore;
   readonly hazards: HazardState;
+  readonly trade: TradeState;
+  readonly religion: ReligionState;
+  readonly justice: JusticeState;
   readonly fortressRenown: number;
   readonly festivalTicksRemaining: number;
   readonly weather: WeatherKind;
@@ -1133,6 +1190,8 @@ export type SimCommand =
       readonly weapons: number;
       readonly coinBudget: number;
       readonly isVassalWagon?: boolean;
+      readonly isPilgrim?: boolean;
+      readonly treatyModifierBps?: number;
     }
   | {
       readonly kind: "MaterializeSiege";
@@ -1160,6 +1219,7 @@ export type SimCommand =
       readonly vipId: number;
       readonly visitorName: string;
       readonly originNodeId: NodeId;
+      readonly covertRole?: CovertRole;
     }
   | {
       readonly kind: "DispatchFortExpedition";
@@ -1190,6 +1250,45 @@ export type SimCommand =
   | {
       readonly kind: "SetCautiousExcavation";
       readonly enabled: boolean;
+    }
+  | {
+      readonly kind: "SetStockpileFlags";
+      readonly stockpileId: StockpileId;
+      readonly flags: number;
+      readonly mode?: "SET" | "ADD" | "REMOVE";
+    }
+  | {
+      readonly kind: "SetTradePolicy";
+      readonly itemClass: string;
+      readonly autoExportAbove: number;
+      readonly autoImportBelow: number;
+      readonly maxImportPrice?: number;
+      readonly autoApprove?: boolean;
+    }
+  | {
+      readonly kind: "ExecuteTradeManifest";
+      readonly caravanId: number;
+      readonly exportItemIds: readonly ItemId[];
+      readonly importOffers: readonly {
+        readonly itemCode: string;
+        readonly count: number;
+        readonly unitPrice?: number;
+      }[];
+      readonly settleMode?: TradeSettleMode;
+    }
+  | {
+      readonly kind: "PostImportOrder";
+      readonly itemCode: string;
+      readonly count: number;
+      readonly maxUnitPrice: number;
+      readonly bonusBps?: number;
+    }
+  | {
+      readonly kind: "IssueFine";
+      readonly unitId: UnitId;
+      readonly amount: number;
+      readonly reason?: string;
+      readonly penalHauls?: number;
     };
 
 export type SimEvent =
@@ -1581,6 +1680,115 @@ export type SimEvent =
       readonly y: number;
       readonly z: number;
       readonly method: "BOILED" | "BREWED" | "PUMPED";
+    }
+  | {
+      readonly kind: "TradeManifestExecuted";
+      readonly tick: number;
+      readonly caravanId: number;
+      readonly exportedCount: number;
+      readonly importedCount: number;
+      readonly exportValue: number;
+      readonly importValue: number;
+      readonly netDelta: number;
+      readonly settleMode: TradeSettleMode;
+    }
+  | {
+      readonly kind: "ImportOrderPosted";
+      readonly tick: number;
+      readonly orderId: number;
+      readonly itemCode: string;
+      readonly count: number;
+      readonly maxUnitPrice: number;
+      readonly bonusBps: number;
+    }
+  | {
+      readonly kind: "CitizenCaravanPurchase";
+      readonly tick: number;
+      readonly unitId: UnitId;
+      readonly caravanId: number;
+      readonly itemCode: string;
+      readonly basePrice: number;
+      readonly salesTax: number;
+    }
+  | {
+      readonly kind: "TenetViolated";
+      readonly tick: number;
+      readonly aspect: AspectKind;
+      readonly reason: string;
+      readonly affectedUnitId: UnitId;
+    }
+  | {
+      readonly kind: "FuneralOfficiated";
+      readonly tick: number;
+      readonly priestUnitId: UnitId;
+      readonly deceasedUnitId: UnitId;
+      readonly citizensRelieved: number;
+    }
+  | {
+      readonly kind: "CitizenCounseled";
+      readonly tick: number;
+      readonly priestUnitId: UnitId;
+      readonly targetUnitId: UnitId;
+      readonly stressAfter: number;
+    }
+  | {
+      readonly kind: "SquadBlessed";
+      readonly tick: number;
+      readonly priestUnitId: UnitId;
+      readonly squadId: SquadId;
+      readonly blessedCount: number;
+      readonly untilTick: number;
+    }
+  | {
+      readonly kind: "TitheCollected";
+      readonly tick: number;
+      readonly unitId: UnitId;
+      readonly amount: number;
+      readonly templeTreasury: number;
+    }
+  | {
+      readonly kind: "ReliquaryRenown";
+      readonly tick: number;
+      readonly reliquaryCount: number;
+      readonly artifactCount: number;
+    }
+  | {
+      readonly kind: "ReligiousCrisis";
+      readonly tick: number;
+      readonly crisisKind: "DESECRATION" | "HELL_CULT";
+      readonly severity: number;
+    }
+  | {
+      readonly kind: "FineIssued";
+      readonly tick: number;
+      readonly unitId: UnitId;
+      readonly amount: number;
+      readonly paidImmediately: number;
+      readonly garnishedRemaining: number;
+      readonly penalHaulsAssigned: number;
+      readonly reason: string;
+    }
+  | {
+      readonly kind: "InfiltratorExposed";
+      readonly tick: number;
+      readonly unitId: UnitId;
+      readonly detectorUnitId: UnitId;
+      readonly role: Exclude<CovertRole, "NONE">;
+      readonly originNodeId: NodeId;
+    }
+  | {
+      readonly kind: "EspionageOccurred";
+      readonly tick: number;
+      readonly unitId: UnitId;
+      readonly originNodeId: NodeId;
+      readonly intelKind: string;
+    }
+  | {
+      readonly kind: "SabotageOccurred";
+      readonly tick: number;
+      readonly unitId: UnitId;
+      readonly buildingId: BuildingId;
+      readonly originNodeId: NodeId;
     };
 
 export function createWorld(options: {
@@ -1624,18 +1832,23 @@ export function createWorld(options: {
   const initialUnitCap = 64;
   const initialItemCap = 256;
   const initialJobCap = 256;
+  const prng = createPrng(seed);
+  const unitColumns = allocateColumnsFromSpecs(UNIT_COLUMN_SPECS, initialUnitCap);
+  const religionSeed = (typeof seed === "bigint" ? seed : BigInt(seed)) ^ 0x517cc1b727220a95n;
+  const religion = createReligionState(createPrng(religionSeed));
 
   return {
     schemaVersion: SIM_SCHEMA_VERSION,
     tick: 0,
     raws,
-    prng: createPrng(seed),
+    prng,
     grid,
     regions,
     units: {
       capacity: initialUnitCap,
       nextId: 1,
-      columns: allocateColumnsFromSpecs(UNIT_COLUMN_SPECS, initialUnitCap),
+      columns: unitColumns,
+      walletByUnit: unitColumns.wallet,
       paths: new Map<UnitId, TileIndex[]>(),
     },
     items: {
@@ -1664,6 +1877,9 @@ export function createWorld(options: {
     moods: createMoodAndArtifactStore(),
     social: createSocialStore(initialUnitCap),
     hazards: createHazardState(),
+    trade: createTradeState(),
+    religion,
+    justice: createJusticeState(),
     fortressRenown: 0,
     festivalTicksRemaining: 0,
     weather: "CLEAR",
@@ -1743,6 +1959,7 @@ function ensureUnitCapacity(world: WorldState, minCap: number): void {
   let nextCap = world.units.capacity;
   while (nextCap < minCap) nextCap *= 2;
   world.units.columns = growColumnsFromSpecs(UNIT_COLUMN_SPECS, world.units.columns, nextCap);
+  world.units.walletByUnit = world.units.columns.wallet;
   world.units.capacity = nextCap;
   ensureThoughtCapacity(world.thoughts, nextCap);
   ensureSocialCapacity(world.social, nextCap);
@@ -2503,6 +2720,13 @@ function cancelJob(
   jc.itemId[jobId] = NO_ITEM;
 
   const jobKind = getU8(jc.kind, jobId) as JobKind;
+  if (jobKind === JobKind.SIGN_MANIFEST && unitId !== NO_UNIT) {
+    for (const caravan of world.trade.activeCaravans) {
+      if (!caravan.manifestSigned && caravan.brokerUnitId === unitId) {
+        caravan.brokerUnitId = NO_UNIT;
+      }
+    }
+  }
   if (
     jobKind === JobKind.STRANGE_MOOD &&
     unitId !== NO_UNIT &&
@@ -2591,6 +2815,12 @@ function killUnit(world: WorldState, unitId: UnitId, events: SimEvent[]): void {
     }
   }
 
+  for (const caravan of world.trade.activeCaravans) {
+    if (!caravan.manifestSigned && caravan.brokerUnitId === unitId) {
+      caravan.brokerUnitId = NO_UNIT;
+    }
+  }
+
   const unitTile = asTileIndex(getU32(uc.tileIndex, unitId));
   world.hazards.acousticallyWokenUnits.delete(unitId);
   registerLostScoutContact(world, unitId, unitTile);
@@ -2638,6 +2868,7 @@ function killUnit(world: WorldState, unitId: UnitId, events: SimEvent[]): void {
   world.units.paths.delete(unitId);
 
   if (faction === UnitFaction.CITIZEN) {
+    registerUnburiedCitizen(world, unitId, unitTile);
     let witnesses = 0;
     for (let rawW = 1; rawW < world.units.nextId && witnesses < 3; rawW++) {
       const wId = asUnitId(rawW);
@@ -2699,6 +2930,11 @@ function exileUnit(
       getU32(world.zones.columns.ownerUnitId, rawZ) === unitId
     ) {
       world.zones.columns.ownerUnitId[rawZ] = NO_UNIT;
+    }
+  }
+  for (const caravan of world.trade.activeCaravans) {
+    if (!caravan.manifestSigned && caravan.brokerUnitId === unitId) {
+      caravan.brokerUnitId = NO_UNIT;
     }
   }
 
@@ -3623,6 +3859,9 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
             indexToZ(world.grid, center),
           );
         }
+        if (status === BuildingStatus.COMPLETE) {
+          handleAltarDestroyed(world, cmd.buildingId, events);
+        }
         removeBuildingRecord(world.buildings, world.grid, cmd.buildingId);
         wakeGasAt(world, bOx, bOy, bOz);
         if (wasSupport) {
@@ -4054,17 +4293,8 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
     }
 
     case "SpawnCaravanArrival": {
-      // Find a MARKET zone tile, or fallback to any walkable tile near center.
-      let destTile: TileIndex | null = null;
-      for (const [zId, tiles] of world.zones.tilesByZone) {
-        if (!isZoneAlive(world.zones, zId)) continue;
-        if (getU8(world.zones.columns.role, zId) !== ZoneRole.MARKET) continue;
-        const first = tiles.values().next().value;
-        if (first !== undefined && isTileWalkableAt(world.grid, first)) {
-          destTile = first;
-          break;
-        }
-      }
+      // Prefer TRADE_ZONE (12), fallback to MARKET (7), fallback to any walkable surface tile.
+      let destTile: TileIndex | null = findTradeZoneAnchorTile(world) ?? null;
       if (destTile === null) {
         for (let z = world.grid.depth - 1; z >= 0 && destTile === null; z--) {
           for (let y = 0; y < world.grid.height && destTile === null; y++) {
@@ -4089,6 +4319,141 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
       const plantMat = requireMaterialId(world.raws, "PLUMP_HELMET");
       const woodMat = requireMaterialId(world.raws, "OAK_WOOD");
       const graniteMat = requireMaterialId(world.raws, "GRANITE");
+
+      // Spawn 1x1 pack-animal train (strict 1x1 occupancy per contract §6.5).
+      const packAnimalUnitIds: UnitId[] = [];
+      const packMuleTypeId = world.raws.creatureTypeIdByCode["PACK_MULE"];
+      if (packMuleTypeId !== undefined && !cmd.isVassalWagon) {
+        const cargoTotal =
+          cmd.ironBars +
+          cmd.grainPlants +
+          cmd.timberLogs +
+          cmd.craftGoods +
+          cmd.luxuryGoods +
+          cmd.weapons;
+        const muleCount = Math.max(1, Math.min(3, Math.ceil(cargoTotal / 8)));
+        for (let m = 0; m < muleCount; m++) {
+          const muleId = spawnUnit(world, packMuleTypeId, dx, dy, dz, 0, {
+            faction: UnitFaction.MERCHANT,
+          });
+          packAnimalUnitIds.push(muleId);
+        }
+      }
+
+      // Build ledger-backed caravan offer inventory.
+      const inventory: CaravanOfferItem[] = [];
+      if (cmd.ironBars > 0) {
+        inventory.push({
+          itemCode: "BAR",
+          materialCode: "IRON",
+          count: cmd.ironBars,
+          baseUnitPrice: 24,
+          isExoticLuxury: false,
+        });
+      }
+      if (cmd.grainPlants > 0) {
+        inventory.push({
+          itemCode: "PLANT",
+          materialCode: "PLUMP_HELMET",
+          count: cmd.grainPlants,
+          baseUnitPrice: 8,
+          isExoticLuxury: false,
+        });
+      }
+      if (cmd.timberLogs > 0) {
+        inventory.push({
+          itemCode: "LOG",
+          materialCode: "OAK_WOOD",
+          count: cmd.timberLogs,
+          baseUnitPrice: 10,
+          isExoticLuxury: false,
+        });
+      }
+      if (cmd.craftGoods > 0) {
+        inventory.push({
+          itemCode: "CRAFT_GOOD",
+          materialCode: "GRANITE",
+          count: cmd.craftGoods,
+          baseUnitPrice: 20,
+          isExoticLuxury: true,
+        });
+      }
+      if (cmd.luxuryGoods > 0) {
+        inventory.push({
+          itemCode: "FINE_TUNIC",
+          materialCode: "WOOL",
+          count: cmd.luxuryGoods,
+          baseUnitPrice: 26,
+          isExoticLuxury: true,
+        });
+      }
+      if (cmd.weapons > 0) {
+        inventory.push({
+          itemCode: "SWORD",
+          materialCode: "IRON",
+          count: cmd.weapons,
+          baseUnitPrice: 45,
+          isExoticLuxury: false,
+        });
+      }
+
+      const hasTradeZone = isTileInZoneRole(world, destTile, ZoneRole.TRADE_ZONE);
+      const visitingCaravan: VisitingCaravan | null = !cmd.isVassalWagon
+        ? {
+            caravanId: cmd.caravanId,
+            factionId: cmd.factionId,
+            originNodeId: cmd.originNodeId,
+            packAnimalUnitIds,
+            anchorTile: destTile,
+            arrivedTick: world.tick,
+            departAtTick: world.tick + TICKS_PER_DAY * 3,
+            treatyModifierBps: cmd.treatyModifierBps ?? 10000,
+            coinBudget: cmd.coinBudget,
+            manifestSigned: false,
+            brokerUnitId: NO_UNIT,
+            inventory,
+            isPilgrim: cmd.isPilgrim ?? false,
+            settled: false,
+          }
+        : null;
+
+      if (visitingCaravan !== null) {
+        world.trade.activeCaravans.push(visitingCaravan);
+      }
+
+      // If TRADE_ZONE is active and standing trade policies exist, auto-settle without human clicks!
+      if (visitingCaravan !== null && hasTradeZone && world.trade.policiesByClass.size > 0) {
+        const autoSettled = tryAutoSettleCaravanByPolicies(
+          world,
+          visitingCaravan,
+          (itemCode, matId, tileIdx, count) => {
+            const itType = requireItemTypeId(world.raws, itemCode);
+            return spawnOrMergeItemOnTile(
+              world,
+              itType,
+              matId,
+              count,
+              indexToX(world.grid, tileIdx),
+              indexToY(world.grid, tileIdx),
+              indexToZ(world.grid, tileIdx),
+            );
+          },
+          (itemId) => {
+            const cnt = getU32(world.items.columns.count, itemId);
+            consumeItem(world, itemId, cnt);
+          },
+          events,
+        );
+        if (autoSettled) {
+          break;
+        }
+      }
+
+      // If TRADE_ZONE is used without auto-settle, keep caravan inventory for interactive
+      // ExecuteTradeManifest / citizen shopping; otherwise preserve legacy immediate drop/settle.
+      if (hasTradeZone && visitingCaravan !== null) {
+        break;
+      }
 
       if (cmd.ironBars > 0) {
         spawnOrMergeItemOnTile(world, barType, ironMat, cmd.ironBars, dx, dy, dz);
@@ -4170,6 +4535,9 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
         }
         const delta = Math.min(cmd.coinBudget, exportedValue) - Math.floor(importedValue * 0.5);
         world.economy.fortressTreasury = Math.max(0, world.economy.fortressTreasury + delta);
+        if (visitingCaravan !== null) {
+          visitingCaravan.settled = true;
+        }
       }
 
       events.push({
@@ -4447,6 +4815,11 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
         const vz = indexToZ(world.grid, spawnTile);
         const vId = spawnUnit(world, world.dwarfCreatureTypeId, vx, vy, vz, 0);
         recordThought(world, vId, ThoughtKind.TAVERN_ROUND, 10, 1600);
+        if (cmd.covertRole !== undefined && cmd.covertRole !== "NONE") {
+          registerInfiltrator(world, vId, cmd.vipId, cmd.covertRole, cmd.originNodeId);
+        } else {
+          recordHearthHospitality(world);
+        }
       }
       let cheered = 0;
       for (let rawId = 1; rawId < world.units.nextId && cheered < 3; rawId++) {
@@ -4599,6 +4972,61 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
 
     case "SetCautiousExcavation": {
       world.tactical.cautiousExcavation = cmd.enabled;
+      break;
+    }
+
+    case "SetStockpileFlags": {
+      setStockpileFlags(world.stockpiles, cmd.stockpileId, cmd.flags, cmd.mode ?? "SET");
+      break;
+    }
+
+    case "SetTradePolicy": {
+      applySetTradePolicy(
+        world,
+        cmd.itemClass,
+        cmd.autoExportAbove,
+        cmd.autoImportBelow,
+        cmd.maxImportPrice,
+        cmd.autoApprove,
+      );
+      break;
+    }
+
+    case "ExecuteTradeManifest": {
+      executeTradeManifestInternal(
+        world,
+        cmd.caravanId,
+        cmd.exportItemIds,
+        cmd.importOffers,
+        cmd.settleMode ?? "CASH",
+        (itemCode, matId, tileIdx, count) => {
+          const itType = requireItemTypeId(world.raws, itemCode);
+          return spawnOrMergeItemOnTile(
+            world,
+            itType,
+            matId,
+            count,
+            indexToX(world.grid, tileIdx),
+            indexToY(world.grid, tileIdx),
+            indexToZ(world.grid, tileIdx),
+          );
+        },
+        (itemId) => {
+          const cnt = getU32(world.items.columns.count, itemId);
+          consumeItem(world, itemId, cnt);
+        },
+        events,
+      );
+      break;
+    }
+
+    case "PostImportOrder": {
+      applyPostImportOrder(world, cmd.itemCode, cmd.count, cmd.maxUnitPrice, cmd.bonusBps, events);
+      break;
+    }
+
+    case "IssueFine": {
+      applyIssueFine(world, cmd.unitId, cmd.amount, cmd.reason, cmd.penalHauls, events);
       break;
     }
 
@@ -6771,6 +7199,9 @@ function tryAssignShopLuxury(
     if (getU8(world.zones.columns.role, zId) !== ZoneRole.MARKET) continue;
     for (const tileIdx of tiles) {
       if (getTileRegion(world.regions, tileIdx) !== unitRegion) continue;
+      if (isStockpileForExport(world.stockpiles, getStockpileAtTile(world.stockpiles, tileIdx))) {
+        continue;
+      }
       for (const itemId of getItemsOnTile(world.placement, tileIdx)) {
         if (getU8(world.items.columns.alive, itemId) === 0) continue;
         const avail = getAvailableItemCount(
@@ -6969,7 +7400,13 @@ function assignJobs(world: WorldState): void {
       getTileStratumLayerAt(world.grid, uTile) !== StratumLayer.HELL &&
       world.hazards.acousticallyWokenUnits.has(uId);
     if (!revealed && !acousticallyWoken) continue;
-    if (faction === UnitFaction.LIVESTOCK || faction === UnitFaction.WILDLIFE) continue;
+    if (
+      faction === UnitFaction.LIVESTOCK ||
+      faction === UnitFaction.WILDLIFE ||
+      faction === UnitFaction.MERCHANT
+    ) {
+      continue;
+    }
     if (faction === UnitFaction.HOSTILE) {
       hostiles.push(uId);
     } else {
@@ -7224,6 +7661,112 @@ function assignJobs(world: WorldState): void {
 
     // 3c. Domestic luxury shopping at Market zones (strictly excludes restricted stock tags)
     if (tryAssignShopLuxury(world, unitId, unitTile, unitRegion)) continue;
+
+    // 3c2. Clergy jobs (Priest: funerals for unburied dead, counseling stressed citizens, squad blessings)
+    if (isUnitPriest(world, unitId)) {
+      const unburied = findUnburiedDeadForFuneral(world);
+      if (unburied !== undefined) {
+        const destTile = findTempleAnchorTile(world, unitRegion) ?? unitTile;
+        const path = findPath3D(world.grid, world.regions, unitTile, destTile, world.pathScratch);
+        if (path !== null) {
+          const jobId = allocateJob(world);
+          const jc = world.jobs.columns;
+          jc.kind[jobId] = JobKind.OFFICIATE_FUNERAL;
+          jc.step[jobId] = path.length > 0 ? JobStep.MOVE_TO_WORK : JobStep.WORK;
+          jc.unitId[jobId] = unitId;
+          jc.targetTile[jobId] = destTile;
+          jc.workTile[jobId] = destTile;
+          jc.itemCount[jobId] = unburied.unitId;
+          jc.ticksRemaining[jobId] = 20;
+          markFuneralJobAssigned(world, unburied.unitId, jobId);
+          uc.status[unitId] = UnitStatus.WORKING;
+          uc.activeJobId[unitId] = jobId;
+          world.units.paths.set(unitId, path);
+          continue;
+        }
+      }
+      const stressedId = findStressedCitizenForCounsel(world, unitId, unitRegion);
+      if (stressedId !== NO_UNIT) {
+        const targetTile = asTileIndex(getU32(uc.tileIndex, stressedId));
+        const path = findPath3D(world.grid, world.regions, unitTile, targetTile, world.pathScratch);
+        if (path !== null) {
+          const jobId = allocateJob(world);
+          const jc = world.jobs.columns;
+          jc.kind[jobId] = JobKind.COUNSEL_CITIZEN;
+          jc.step[jobId] = path.length > 0 ? JobStep.MOVE_TO_WORK : JobStep.WORK;
+          jc.unitId[jobId] = unitId;
+          jc.targetTile[jobId] = targetTile;
+          jc.workTile[jobId] = targetTile;
+          jc.itemCount[jobId] = stressedId;
+          jc.ticksRemaining[jobId] = 15;
+          uc.status[unitId] = UnitStatus.WORKING;
+          uc.activeJobId[unitId] = jobId;
+          world.units.paths.set(unitId, path);
+          continue;
+        }
+      }
+      const sqId = findUnblessedActiveSquad(world);
+      if (sqId !== NO_SQUAD) {
+        const destTile = findTempleAnchorTile(world, unitRegion) ?? unitTile;
+        const path = findPath3D(world.grid, world.regions, unitTile, destTile, world.pathScratch);
+        if (path !== null) {
+          const jobId = allocateJob(world);
+          const jc = world.jobs.columns;
+          jc.kind[jobId] = JobKind.BLESS_SQUAD;
+          jc.step[jobId] = path.length > 0 ? JobStep.MOVE_TO_WORK : JobStep.WORK;
+          jc.unitId[jobId] = unitId;
+          jc.targetTile[jobId] = destTile;
+          jc.workTile[jobId] = destTile;
+          jc.itemCount[jobId] = sqId;
+          jc.ticksRemaining[jobId] = 15;
+          uc.status[unitId] = UnitStatus.WORKING;
+          uc.activeJobId[unitId] = jobId;
+          world.units.paths.set(unitId, path);
+          continue;
+        }
+      }
+    }
+
+    // 3c3. Broker 100-tick SignManifest appraisal job when an unsigned caravan is at TRADE_ZONE
+    const roleForBroker = getU8(uc.nobleRole, unitId) as UnitNobleRole;
+    if (
+      (roleForBroker === UnitNobleRole.BROKER ||
+        roleForBroker === UnitNobleRole.BOOKKEEPER ||
+        roleForBroker === UnitNobleRole.EXPEDITION_LEADER) &&
+      world.trade.activeCaravans.length > 0
+    ) {
+      const unsigned = world.trade.activeCaravans.find(
+        (c) => !c.manifestSigned && !c.settled && c.brokerUnitId === NO_UNIT,
+      );
+      if (
+        unsigned !== undefined &&
+        getTileRegion(world.regions, unsigned.anchorTile) === unitRegion
+      ) {
+        const path = findPath3D(
+          world.grid,
+          world.regions,
+          unitTile,
+          unsigned.anchorTile,
+          world.pathScratch,
+        );
+        if (path !== null) {
+          const jobId = allocateJob(world);
+          const jc = world.jobs.columns;
+          jc.kind[jobId] = JobKind.SIGN_MANIFEST;
+          jc.step[jobId] = path.length > 0 ? JobStep.MOVE_TO_WORK : JobStep.WORK;
+          jc.unitId[jobId] = unitId;
+          jc.targetTile[jobId] = unsigned.anchorTile;
+          jc.workTile[jobId] = unsigned.anchorTile;
+          jc.itemCount[jobId] = unsigned.caravanId;
+          jc.ticksRemaining[jobId] = 100;
+          unsigned.brokerUnitId = unitId;
+          uc.status[unitId] = UnitStatus.WORKING;
+          uc.activeJobId[unitId] = jobId;
+          world.units.paths.set(unitId, path);
+          continue;
+        }
+      }
+    }
 
     // 3d. Hard preemption for PRIORITY_SEAL terrain constructions (even if mining skill >> masonry skill)
     if (
@@ -9301,6 +9844,7 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
             jc.toolItemId[jobId] = NO_ITEM;
           }
 
+          decrementPenalHaul(world, unitId);
           completeJobCleanup(world, jobId, unitId);
           events.push({
             kind: "JobCompleted",
@@ -9814,6 +10358,31 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           uc.worshipNeed[unitId] = 0;
           uc.stress[unitId] = Math.max(0, getU16(uc.stress, unitId) - 80);
           recordThought(world, unitId, ThoughtKind.TEMPLE_PRAYER, 10, 1600);
+          collectCitizenTithe(world, unitId, events);
+          completeJobCleanup(world, jobId, unitId);
+          events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
+        } else if (kind === JobKind.SIGN_MANIFEST) {
+          const cid = getU32(jc.itemCount, jobId);
+          const caravan = world.trade.activeCaravans.find((c) => c.caravanId === cid);
+          if (caravan !== undefined) {
+            caravan.manifestSigned = true;
+            caravan.brokerUnitId = unitId;
+          }
+          completeJobCleanup(world, jobId, unitId);
+          events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
+        } else if (kind === JobKind.OFFICIATE_FUNERAL) {
+          const deadUnitId = asUnitId(getU32(jc.itemCount, jobId));
+          completeOfficiateFuneral(world, unitId, deadUnitId, events);
+          completeJobCleanup(world, jobId, unitId);
+          events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
+        } else if (kind === JobKind.COUNSEL_CITIZEN) {
+          const targetCitizen = asUnitId(getU32(jc.itemCount, jobId));
+          completeCounselCitizen(world, unitId, targetCitizen, events);
+          completeJobCleanup(world, jobId, unitId);
+          events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
+        } else if (kind === JobKind.BLESS_SQUAD) {
+          const sqId = asSquadId(getU32(jc.itemCount, jobId));
+          completeBlessSquad(world, unitId, sqId, events);
           completeJobCleanup(world, jobId, unitId);
           events.push({ kind: "JobCompleted", tick: world.tick, jobId, unitId, targetTile });
         } else if (kind === JobKind.SOCIALIZE_TAVERN) {
@@ -9993,6 +10562,12 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           if (isRam) {
             const bId = getBuildingAtTile(world.buildings, targetTile);
             if (bId !== NO_BUILDING && isBuildingAlive(world.buildings, bId)) {
+              if (
+                (getU8(world.buildings.columns.status, bId) as BuildingStatus) ===
+                BuildingStatus.COMPLETE
+              ) {
+                handleAltarDestroyed(world, bId, events);
+              }
               syncBarrierTileFlagsAndRegions(world, bId, events, true);
               removeLinksForBuilding(world.links, bId);
               removeBuildingRecord(world.buildings, world.grid, bId);
@@ -10341,6 +10916,12 @@ function makeHazardCallbacks(): HazardCallbacks {
         cancelJob(world, jobId, "INVALID_TARGET", events);
       }
       if (isBuildingAlive(world.buildings, buildingId)) {
+        if (
+          (getU8(world.buildings.columns.status, buildingId) as BuildingStatus) ===
+          BuildingStatus.COMPLETE
+        ) {
+          handleAltarDestroyed(world, buildingId, events);
+        }
         syncBarrierTileFlagsAndRegions(world, buildingId, events, true);
         removeLinksForBuilding(world.links, buildingId);
         removeBuildingRecord(world.buildings, world.grid, buildingId);
@@ -10419,6 +11000,29 @@ export function stepWorld(world: WorldState, commands: readonly SimCommand[]): S
   stepSiegeControllers(world, events, tacCb);
   assignJobs(world);
   stepActiveUnits(world, events);
+  stepTrade(
+    world,
+    (itemCode, matId, tileIdx, count) => {
+      const itType = requireItemTypeId(world.raws, itemCode);
+      return spawnOrMergeItemOnTile(
+        world,
+        itType,
+        matId,
+        count,
+        indexToX(world.grid, tileIdx),
+        indexToY(world.grid, tileIdx),
+        indexToZ(world.grid, tileIdx),
+      );
+    },
+    (itemId) => {
+      const cnt = getU32(world.items.columns.count, itemId);
+      consumeItem(world, itemId, cnt);
+    },
+    (uId) => exileUnit(world, uId, events, false),
+    events,
+  );
+  stepReligion(world, events);
+  stepJustice(world, events);
   stepTacticalBreaches(world, events, (w, jId) =>
     cancelJob(w, jId, "DESIGNATION_CANCELLED", events),
   );
@@ -11272,6 +11876,59 @@ export function auditWorldInvariants(world: WorldState): void {
     if (uId <= NO_UNIT || uId >= units.nextId || getU8(units.columns.alive, uId) === 0) {
       throw new Error(`Invariant failed: acousticallyWokenUnits contains invalid/dead unit ${uId}`);
     }
+  }
+
+  // Phase 11: Trade, Religion & Justice invariants.
+  if (world.religion.templeTreasury < 0) {
+    throw new Error(
+      `Invariant failed: templeTreasury is negative (${world.religion.templeTreasury})`,
+    );
+  }
+  if (world.religion.aspects.length < 3 || world.religion.aspects.length > 5) {
+    throw new Error(
+      `Invariant failed: pantheon aspect count ${world.religion.aspects.length} out of bounds (3..5)`,
+    );
+  }
+  for (const [deadId, entry] of world.religion.unburiedDead) {
+    if (deadId <= NO_UNIT || deadId >= units.nextId) {
+      throw new Error(`Invariant failed: unburiedDead contains out-of-range unit ${deadId}`);
+    }
+    if (!entry.buried && getU8(units.columns.alive, deadId) !== 0) {
+      throw new Error(`Invariant failed: unburiedDead unit ${deadId} is still alive`);
+    }
+  }
+  for (const [uId, rec] of world.justice.recordsByUnit) {
+    if (uId <= NO_UNIT || uId >= units.nextId) {
+      throw new Error(`Invariant failed: criminal record unit ${uId} out of bounds`);
+    }
+    if (rec.finePaid < 0 || rec.finePaid > rec.fineTotal) {
+      throw new Error(
+        `Invariant failed: criminal record for unit ${uId} has invalid finePaid ${rec.finePaid}/${rec.fineTotal}`,
+      );
+    }
+    if (rec.penalHaulsRemaining < 0) {
+      throw new Error(
+        `Invariant failed: criminal record for unit ${uId} has negative penalHaulsRemaining`,
+      );
+    }
+  }
+  for (const infId of world.justice.infiltrators.keys()) {
+    if (infId <= NO_UNIT || infId >= units.nextId) {
+      throw new Error(`Invariant failed: infiltrator unit ${infId} out of bounds`);
+    }
+  }
+  for (let rawZ = 1; rawZ < world.zones.nextId; rawZ++) {
+    if (getU8(world.zones.columns.alive, rawZ) === 1) {
+      const role = getU8(world.zones.columns.role, rawZ);
+      if (role < 1 || role > ZoneRole.TRADE_ZONE) {
+        throw new Error(`Invariant failed: zone ${rawZ} has invalid role ${role}`);
+      }
+    }
+  }
+  if (world.units.walletByUnit !== world.units.columns.wallet) {
+    throw new Error(
+      "Invariant failed: units.walletByUnit is out of sync with units.columns.wallet",
+    );
   }
 }
 

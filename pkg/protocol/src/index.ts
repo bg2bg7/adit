@@ -48,6 +48,7 @@ import {
   type MaterialId,
   NO_BUILDING,
   NO_STOCKPILE,
+  type NodeId,
   type RawRegistry,
   type ReactionId,
   type RegionId,
@@ -387,6 +388,79 @@ export interface ReadonlyWorldView {
   getUnitThoughts(unitId: UnitId): readonly ThoughtSnapshot[];
   getWeather(): WeatherKind;
   getStallDiagnostic(x: number, y: number, z: number): string | null;
+  getTradeLedger(): TradeLedgerSnapshot;
+  getPantheon(): PantheonSnapshot;
+}
+
+export interface TradeLedgerCaravanEntry {
+  readonly caravanId: number;
+  readonly factionId: number;
+  readonly originNodeId: NodeId;
+  readonly treatyModifierBps: number;
+  readonly coinBudget: number;
+  readonly manifestSigned: boolean;
+  readonly isPilgrim: boolean;
+  readonly settled: boolean;
+  readonly packAnimalCount: number;
+  readonly offers: readonly {
+    readonly itemCode: string;
+    readonly materialCode: string;
+    readonly count: number;
+    readonly unitQuote: number;
+    readonly isExoticLuxury: boolean;
+  }[];
+}
+
+export interface TradeLedgerExportEntry {
+  readonly itemId: ItemId;
+  readonly itemCode: string;
+  readonly count: number;
+  readonly quality: number;
+  readonly sellQuote: number;
+}
+
+export interface TradeLedgerSnapshot {
+  readonly treasury: number;
+  readonly creditBalance: number;
+  readonly brokerAppraisalSkill: number;
+  readonly activeCaravans: readonly TradeLedgerCaravanEntry[];
+  readonly exportableItems: readonly TradeLedgerExportEntry[];
+  readonly policies: readonly {
+    readonly itemClass: string;
+    readonly autoExportAbove: number;
+    readonly autoImportBelow: number;
+    readonly maxImportPrice: number;
+    readonly autoApprove: boolean;
+  }[];
+  readonly importOrders: readonly {
+    readonly orderId: number;
+    readonly itemCode: string;
+    readonly count: number;
+    readonly maxUnitPrice: number;
+    readonly bonusBps: number;
+    readonly fulfilled: boolean;
+  }[];
+  readonly autoSettledContractsCount: number;
+  readonly totalCaravanSalesTax: number;
+}
+
+export interface PantheonAspectSnapshot {
+  readonly kind: string;
+  readonly name: string;
+  readonly myth: string;
+  readonly sacredMaterialCode: string;
+  readonly devotionScore: number;
+  readonly violationsCount: number;
+}
+
+export interface PantheonSnapshot {
+  readonly name: string;
+  readonly aspects: readonly PantheonAspectSnapshot[];
+  readonly templeTreasury: number;
+  readonly altarCount: number;
+  readonly reliquaryCount: number;
+  readonly unburiedDeadCount: number;
+  readonly totalFuneralsOfficiated: number;
 }
 
 export interface AditPlugin {
@@ -535,7 +609,7 @@ function isValidDesignation(value: unknown): value is Exclude<DesignationFlag, 0
 }
 
 function isValidZoneRole(value: unknown): value is Exclude<ZoneRole, 0> {
-  return isFiniteInt(value) && value >= 1 && value <= 11;
+  return isFiniteInt(value) && value >= 1 && value <= 12;
 }
 
 function isValidPreset(value: unknown): value is StockpilePresetCode {
@@ -1704,7 +1778,7 @@ export function validateCommand(raw: unknown): Command {
     return { kind: "ArriveMigrants", count, originNodeId: asNodeId(originNodeId) };
   }
   if (kind === "ArriveTavernVisitor") {
-    const { vipId, visitorName, originNodeId } = raw;
+    const { vipId, visitorName, originNodeId, covertRole } = raw;
     if (
       !isFiniteInt(vipId) ||
       typeof visitorName !== "string" ||
@@ -1713,11 +1787,21 @@ export function validateCommand(raw: unknown): Command {
     ) {
       throw new Error("Invalid ArriveTavernVisitor command payload");
     }
+    if (
+      covertRole !== undefined &&
+      covertRole !== "NONE" &&
+      covertRole !== "SPY" &&
+      covertRole !== "THIEF" &&
+      covertRole !== "SABOTEUR"
+    ) {
+      throw new Error("Invalid ArriveTavernVisitor.covertRole");
+    }
     return {
       kind: "ArriveTavernVisitor",
       vipId,
       visitorName,
       originNodeId: asNodeId(originNodeId),
+      ...(covertRole !== undefined ? { covertRole } : {}),
     };
   }
   if (kind === "DispatchFortExpedition") {
@@ -1974,6 +2058,233 @@ export function validateCommand(raw: unknown): Command {
       throw new Error("SetCautiousExcavation.enabled must be a boolean");
     }
     return { kind: "SetCautiousExcavation", enabled };
+  }
+  if (kind === "SetStockpileFlags") {
+    const { stockpileId, flags, mode } = raw;
+    if (!isFiniteInt(stockpileId) || stockpileId <= 0 || !isFiniteInt(flags) || flags < 0) {
+      throw new Error("Invalid SetStockpileFlags command payload");
+    }
+    if (mode !== undefined && mode !== "SET" && mode !== "ADD" && mode !== "REMOVE") {
+      throw new Error("Invalid SetStockpileFlags.mode");
+    }
+    return {
+      kind: "SetStockpileFlags",
+      stockpileId: asStockpileId(stockpileId),
+      flags,
+      ...(mode !== undefined ? { mode } : {}),
+    };
+  }
+  if (kind === "SetTradePolicy") {
+    const { itemClass, autoExportAbove, autoImportBelow, maxImportPrice, autoApprove } = raw;
+    if (typeof itemClass !== "string" || itemClass.trim().length === 0) {
+      throw new Error("SetTradePolicy.itemClass must be a non-empty string");
+    }
+    if (
+      !isFiniteInt(autoExportAbove) ||
+      autoExportAbove < 0 ||
+      !isFiniteInt(autoImportBelow) ||
+      autoImportBelow < 0
+    ) {
+      throw new Error("SetTradePolicy thresholds must be non-negative integers");
+    }
+    if (maxImportPrice !== undefined && (!isFiniteInt(maxImportPrice) || maxImportPrice < 0)) {
+      throw new Error("SetTradePolicy.maxImportPrice must be a non-negative integer");
+    }
+    if (autoApprove !== undefined && typeof autoApprove !== "boolean") {
+      throw new Error("SetTradePolicy.autoApprove must be a boolean");
+    }
+    return {
+      kind: "SetTradePolicy",
+      itemClass,
+      autoExportAbove,
+      autoImportBelow,
+      ...(maxImportPrice !== undefined ? { maxImportPrice } : {}),
+      ...(autoApprove !== undefined ? { autoApprove } : {}),
+    };
+  }
+  if (kind === "ExecuteTradeManifest") {
+    const { caravanId, exportItemIds, importOffers, settleMode } = raw;
+    if (!isFiniteInt(caravanId) || caravanId < 0) {
+      throw new Error("ExecuteTradeManifest.caravanId must be a non-negative integer");
+    }
+    if (!Array.isArray(exportItemIds)) {
+      throw new Error("ExecuteTradeManifest.exportItemIds must be an array");
+    }
+    const cleanExports: ItemId[] = [];
+    for (const id of exportItemIds) {
+      if (!isFiniteInt(id) || id < 0) {
+        throw new Error("ExecuteTradeManifest.exportItemIds entries must be non-negative integers");
+      }
+      cleanExports.push(asItemId(id));
+    }
+    if (!Array.isArray(importOffers)) {
+      throw new Error("ExecuteTradeManifest.importOffers must be an array");
+    }
+    const cleanImports: {
+      readonly itemCode: string;
+      readonly count: number;
+      readonly unitPrice?: number;
+    }[] = [];
+    for (const offer of importOffers) {
+      if (!isRecord(offer)) {
+        throw new Error("ExecuteTradeManifest.importOffers entries must be objects");
+      }
+      const { itemCode, count, unitPrice } = offer;
+      if (
+        typeof itemCode !== "string" ||
+        itemCode.length === 0 ||
+        !isFiniteInt(count) ||
+        count < 0
+      ) {
+        throw new Error("Invalid ExecuteTradeManifest.importOffers entry");
+      }
+      if (unitPrice !== undefined && (!isFiniteInt(unitPrice) || unitPrice < 0)) {
+        throw new Error("Invalid ExecuteTradeManifest.importOffers.unitPrice");
+      }
+      cleanImports.push({
+        itemCode,
+        count,
+        ...(unitPrice !== undefined ? { unitPrice } : {}),
+      });
+    }
+    if (
+      settleMode !== undefined &&
+      settleMode !== "CASH" &&
+      settleMode !== "CREDIT" &&
+      settleMode !== "BARTER"
+    ) {
+      throw new Error("Invalid ExecuteTradeManifest.settleMode");
+    }
+    return {
+      kind: "ExecuteTradeManifest",
+      caravanId,
+      exportItemIds: cleanExports,
+      importOffers: cleanImports,
+      ...(settleMode !== undefined ? { settleMode } : {}),
+    };
+  }
+  if (kind === "PostImportOrder") {
+    const { itemCode, count, maxUnitPrice, bonusBps } = raw;
+    if (
+      typeof itemCode !== "string" ||
+      itemCode.trim().length === 0 ||
+      !isFiniteInt(count) ||
+      count <= 0 ||
+      !isFiniteInt(maxUnitPrice) ||
+      maxUnitPrice <= 0
+    ) {
+      throw new Error("Invalid PostImportOrder command payload");
+    }
+    if (bonusBps !== undefined && (!isFiniteInt(bonusBps) || bonusBps < 0)) {
+      throw new Error("PostImportOrder.bonusBps must be a non-negative integer");
+    }
+    return {
+      kind: "PostImportOrder",
+      itemCode,
+      count,
+      maxUnitPrice,
+      ...(bonusBps !== undefined ? { bonusBps } : {}),
+    };
+  }
+  if (kind === "IssueFine") {
+    const { unitId, amount, reason, penalHauls } = raw;
+    if (!isFiniteInt(unitId) || unitId <= 0 || !isFiniteInt(amount) || amount <= 0) {
+      throw new Error("IssueFine requires positive integer unitId and amount");
+    }
+    if (reason !== undefined && typeof reason !== "string") {
+      throw new Error("IssueFine.reason must be a string");
+    }
+    if (penalHauls !== undefined && (!isFiniteInt(penalHauls) || penalHauls < 0)) {
+      throw new Error("IssueFine.penalHauls must be a non-negative integer");
+    }
+    return {
+      kind: "IssueFine",
+      unitId: asUnitId(unitId),
+      amount,
+      ...(reason !== undefined ? { reason } : {}),
+      ...(penalHauls !== undefined ? { penalHauls } : {}),
+    };
+  }
+  if (kind === "SponsorFrontierMine") {
+    const { nodeId, picksDelivered, drinkDelivered } = raw;
+    if (
+      !isFiniteInt(nodeId) ||
+      nodeId <= 0 ||
+      !isFiniteInt(picksDelivered) ||
+      picksDelivered < 0 ||
+      !isFiniteInt(drinkDelivered) ||
+      drinkDelivered < 0
+    ) {
+      throw new Error("Invalid SponsorFrontierMine command payload");
+    }
+    return {
+      kind: "SponsorFrontierMine",
+      nodeId: asNodeId(nodeId),
+      picksDelivered,
+      drinkDelivered,
+    };
+  }
+  if (kind === "InvestCivicProject") {
+    const { nodeId, amount, targetBucket } = raw;
+    if (
+      !isFiniteInt(nodeId) ||
+      nodeId <= 0 ||
+      !isFiniteInt(amount) ||
+      amount <= 0 ||
+      (targetBucket !== "SUBSISTENCE" &&
+        targetBucket !== "INDUSTRY" &&
+        targetBucket !== "LUXURY_CULTURE" &&
+        targetBucket !== "INFRASTRUCTURE")
+    ) {
+      throw new Error("Invalid InvestCivicProject command payload");
+    }
+    return {
+      kind: "InvestCivicProject",
+      nodeId: asNodeId(nodeId),
+      amount,
+      targetBucket,
+    };
+  }
+  if (kind === "PostCivImportOrder") {
+    const { commodity, quantity, premiumPct } = raw;
+    if (
+      (commodity !== "GRAIN" &&
+        commodity !== "TIMBER" &&
+        commodity !== "IRON" &&
+        commodity !== "CRAFTS" &&
+        commodity !== "WEAPONS" &&
+        commodity !== "LUXURY") ||
+      !isFiniteInt(quantity) ||
+      quantity <= 0 ||
+      !isFiniteInt(premiumPct) ||
+      premiumPct < 0
+    ) {
+      throw new Error("Invalid PostCivImportOrder command payload");
+    }
+    return {
+      kind: "PostCivImportOrder",
+      commodity,
+      quantity,
+      premiumPct,
+    };
+  }
+  if (kind === "ReligiousStandingSignal") {
+    const { reliquaryCount, desecrationCount, hellCultActive } = raw;
+    if (
+      !isFiniteInt(reliquaryCount) ||
+      reliquaryCount < 0 ||
+      !isFiniteInt(desecrationCount) ||
+      desecrationCount < 0 ||
+      typeof hellCultActive !== "boolean"
+    ) {
+      throw new Error("Invalid ReligiousStandingSignal command payload");
+    }
+    return {
+      kind: "ReligiousStandingSignal",
+      reliquaryCount,
+      desecrationCount,
+      hellCultActive,
+    };
   }
   throw new Error(`Unknown command kind: ${String(kind)}`);
 }
@@ -3129,6 +3440,134 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
       }
 
       return null;
+    },
+    getTradeLedger(): TradeLedgerSnapshot {
+      const uc = world.units.columns;
+      let brokerAppraisalSkill = 0;
+      for (let rawId = 1; rawId < world.units.nextId; rawId++) {
+        if ((uc.alive[rawId] ?? 0) !== 1 || (uc.faction[rawId] ?? 0) !== 0) continue;
+        const role = uc.nobleRole[rawId] ?? 0;
+        if (role === 5 || role === 2 || role === 1) {
+          const bonus = role === 5 ? 10 : role === 2 ? 6 : 3;
+          const skill = bonus + Math.floor((uc.skillMasonry[rawId] ?? 0) / 3);
+          if (skill > brokerAppraisalSkill) brokerAppraisalSkill = skill;
+        }
+      }
+
+      const activeCaravans: TradeLedgerCaravanEntry[] = world.trade.activeCaravans.map((c) => {
+        const discountBps = Math.min(
+          2000,
+          brokerAppraisalSkill * 80 + (c.manifestSigned ? 400 : 0),
+        );
+        const treatyRatio =
+          c.treatyModifierBps > 0 ? Math.max(8000, 20000 - c.treatyModifierBps) : 10000;
+        const effBps = Math.max(6000, treatyRatio - discountBps);
+        return {
+          caravanId: c.caravanId,
+          factionId: c.factionId,
+          originNodeId: c.originNodeId,
+          treatyModifierBps: c.treatyModifierBps,
+          coinBudget: c.coinBudget,
+          manifestSigned: c.manifestSigned,
+          isPilgrim: c.isPilgrim,
+          settled: c.settled,
+          packAnimalCount: c.packAnimalUnitIds.length,
+          offers: c.inventory
+            .filter((o) => o.count > 0)
+            .map((o) => ({
+              itemCode: o.itemCode,
+              materialCode: o.materialCode,
+              count: o.count,
+              unitQuote: Math.max(1, Math.floor((o.baseUnitPrice * effBps) / 10000)),
+              isExoticLuxury: o.isExoticLuxury,
+            })),
+        };
+      });
+
+      const exportableItems: TradeLedgerExportEntry[] = [];
+      const ic = world.items.columns;
+      for (let rawId = 1; rawId < world.items.nextId && exportableItems.length < 64; rawId++) {
+        const itemId = asItemId(rawId);
+        if ((ic.alive[itemId] ?? 0) !== 1) continue;
+        if (
+          world.reservations.jobByResource.has(`1:${itemId}`) ||
+          world.reservations.partialItemJobs.has(itemId)
+        ) {
+          continue;
+        }
+        let isExp = ((ic.stockFlags[itemId] ?? 0) & 1) !== 0;
+        if (!isExp && (world.placement.locationKind[itemId] ?? 0) === 1) {
+          const tileIdx = asTileIndex(world.placement.locationTarget[itemId] ?? 0);
+          const spId = world.stockpiles.stockpileByTile.get(tileIdx);
+          if (spId !== undefined && ((world.stockpiles.columns.flags[spId] ?? 0) & 1) !== 0) {
+            isExp = true;
+          }
+        }
+        if (!isExp) continue;
+        const typeId = asItemTypeId(ic.itemTypeId[itemId] ?? 0);
+        const def = getItemTypeDef(world.raws, typeId);
+        const count = Math.max(1, ic.count[itemId] ?? 1);
+        const quality = ic.quality[itemId] ?? 0;
+        const sellQuote = Math.max(1, Math.round(16 * (1 + quality * 0.25)) * count);
+        exportableItems.push({
+          itemId,
+          itemCode: def.code,
+          count,
+          quality,
+          sellQuote,
+        });
+      }
+
+      const policies = [...world.trade.policiesByClass.values()].map((p) => ({
+        itemClass: p.itemClass,
+        autoExportAbove: p.autoExportAbove,
+        autoImportBelow: p.autoImportBelow,
+        maxImportPrice: p.maxImportPrice,
+        autoApprove: p.autoApprove,
+      }));
+
+      const importOrders = world.trade.importOrders.map((o) => ({
+        orderId: o.orderId,
+        itemCode: o.itemCode,
+        count: o.count,
+        maxUnitPrice: o.maxUnitPrice,
+        bonusBps: o.bonusBps,
+        fulfilled: o.fulfilled,
+      }));
+
+      return {
+        treasury: world.economy.fortressTreasury,
+        creditBalance: world.trade.creditBalance,
+        brokerAppraisalSkill,
+        activeCaravans,
+        exportableItems,
+        policies,
+        importOrders,
+        autoSettledContractsCount: world.trade.autoSettledContractsCount,
+        totalCaravanSalesTax: world.trade.totalCaravanSalesTax,
+      };
+    },
+    getPantheon(): PantheonSnapshot {
+      let unburiedDeadCount = 0;
+      for (const entry of world.religion.unburiedDead.values()) {
+        if (!entry.buried) unburiedDeadCount++;
+      }
+      return {
+        name: world.religion.pantheonName,
+        aspects: world.religion.aspects.map((a) => ({
+          kind: a.kind,
+          name: a.name,
+          myth: a.myth,
+          sacredMaterialCode: a.sacredMaterialCode,
+          devotionScore: a.devotionScore,
+          violationsCount: a.violationsCount,
+        })),
+        templeTreasury: world.religion.templeTreasury,
+        altarCount: world.religion.altarCount,
+        reliquaryCount: world.religion.reliquaryCount,
+        unburiedDeadCount,
+        totalFuneralsOfficiated: world.religion.totalFuneralsOfficiated,
+      };
     },
   });
 }

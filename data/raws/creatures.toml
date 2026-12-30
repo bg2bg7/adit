@@ -85,3 +85,11 @@ glyph = "f"
 moveTicks = 3
 defaultLabors = []
 tags = ["WILDLIFE"]
+
+[[creature]]
+id = "PACK_MULE"
+name = "Pack Mule"
+glyph = "m"
+moveTicks = 4
+defaultLabors = []
+tags = ["CARAVAN", "PACK_ANIMAL"]

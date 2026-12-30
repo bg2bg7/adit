@@ -1,7 +1,7 @@
 import type { NodeId } from "@adit/raws";
 import type { CivPrngState } from "./prng";
 
-export const CIV_SCHEMA_VERSION = 2;
+export const CIV_SCHEMA_VERSION = 3;
 
 export const CIV_DAYS_PER_SEASON = 21;
 export const CIV_SEASONS_PER_YEAR = 4;
@@ -13,6 +13,36 @@ export const CIV_PRICE_MIN = 15;
 export const CIV_PRICE_MAX = 500;
 
 export type CivSeason = "SPRING" | "SUMMER" | "AUTUMN" | "WINTER";
+
+export const CivSeasonBit = {
+  SPRING: 1 << 0,
+  SUMMER: 1 << 1,
+  AUTUMN: 1 << 2,
+  WINTER: 1 << 3,
+  ALL: 0b1111,
+} as const;
+
+export function seasonToBit(season: CivSeason): number {
+  switch (season) {
+    case "SPRING":
+      return CivSeasonBit.SPRING;
+    case "SUMMER":
+      return CivSeasonBit.SUMMER;
+    case "AUTUMN":
+      return CivSeasonBit.AUTUMN;
+    case "WINTER":
+      return CivSeasonBit.WINTER;
+  }
+}
+
+export type CivGrowthBucket = "SUBSISTENCE" | "INDUSTRY" | "LUXURY_CULTURE" | "INFRASTRUCTURE";
+
+export interface LuxuryBasketItem {
+  readonly category: string;
+  readonly value: number;
+}
+
+export type CivEspionageRole = "NONE" | "SPY" | "THIEF" | "SABOTEUR";
 
 export function getSeasonForDay(day: number): CivSeason {
   const s = Math.floor(Math.max(0, day) / CIV_DAYS_PER_SEASON) % CIV_SEASONS_PER_YEAR;
@@ -137,10 +167,17 @@ export interface CivNodeStore {
   readonly beaconLevel: Uint8Array;
   readonly intact: Uint8Array;
   readonly priceIndex: Int32Array;
+  readonly subsistenceBucket: Int32Array;
+  readonly industryBucket: Int32Array;
+  readonly luxuryCultureBucket: Int32Array;
+  readonly infrastructureBucket: Int32Array;
+  readonly nodeTier: Uint8Array;
   readonly names: string[];
 }
 
 export function createCivNodeStore(capacity: number): CivNodeStore {
+  const nodeTier = new Uint8Array(new SharedArrayBuffer(capacity));
+  nodeTier.fill(1);
   return {
     capacity,
     nextId: 1,
@@ -162,6 +199,11 @@ export function createCivNodeStore(capacity: number): CivNodeStore {
     beaconLevel: new Uint8Array(new SharedArrayBuffer(capacity)),
     intact: new Uint8Array(new SharedArrayBuffer(capacity)),
     priceIndex: new Int32Array(new SharedArrayBuffer(capacity * NUM_CIV_COMMODITIES * 4)),
+    subsistenceBucket: new Int32Array(new SharedArrayBuffer(capacity * 4)),
+    industryBucket: new Int32Array(new SharedArrayBuffer(capacity * 4)),
+    luxuryCultureBucket: new Int32Array(new SharedArrayBuffer(capacity * 4)),
+    infrastructureBucket: new Int32Array(new SharedArrayBuffer(capacity * 4)),
+    nodeTier,
     names: new Array<string>(capacity).fill(""),
   };
 }
@@ -175,6 +217,8 @@ export interface CivEdge {
   roadLevel: number;
   winterImpassable: boolean;
   bridgeCut: boolean;
+  availabilityMask: number;
+  transitCost: number;
 }
 
 export type CivVipRole =
@@ -235,6 +279,31 @@ export interface CaravanPacket {
   readonly coinBudget: number;
   readonly rumorIds: number[];
   readonly isVassalWagon: boolean;
+  readonly isPilgrim?: boolean;
+}
+
+export interface MineSponsorshipContract {
+  readonly id: number;
+  readonly nodeId: NodeId;
+  picksRemaining: number;
+  drinkRemaining: number;
+  expiresDay: number;
+  bonusIronProduced: number;
+}
+
+export interface CivImportOrder {
+  readonly id: number;
+  readonly commodity: CivCommodityCode;
+  quantityRemaining: number;
+  readonly premiumPct: number;
+  readonly expiresDay: number;
+}
+
+export interface ReligiousStandingState {
+  reliquaryCount: number;
+  desecrationCount: number;
+  hellCultActive: boolean;
+  embargoActive: boolean;
 }
 
 export type VassalOutpostKind = "LOGGING" | "GRANGE" | "SALTWORKS" | "WATCHTOWER";
@@ -420,6 +489,30 @@ export type CivCommand =
       readonly totalCitizenWealth: number;
       readonly fortressRenown: number;
       readonly vaultCoinCount: number;
+    }
+  | {
+      readonly kind: "SponsorFrontierMine";
+      readonly nodeId: NodeId;
+      readonly picksDelivered: number;
+      readonly drinkDelivered: number;
+    }
+  | {
+      readonly kind: "InvestCivicProject";
+      readonly nodeId: NodeId;
+      readonly amount: number;
+      readonly targetBucket: CivGrowthBucket;
+    }
+  | {
+      readonly kind: "PostCivImportOrder";
+      readonly commodity: CivCommodityCode;
+      readonly quantity: number;
+      readonly premiumPct: number;
+    }
+  | {
+      readonly kind: "ReligiousStandingSignal";
+      readonly reliquaryCount: number;
+      readonly desecrationCount: number;
+      readonly hellCultActive: boolean;
     };
 
 export type CivEvent =
@@ -437,6 +530,7 @@ export type CivEvent =
       readonly manifest: CommodityBundle;
       readonly coinBudget: number;
       readonly isVassalWagon: boolean;
+      readonly isPilgrim?: boolean;
     }
   | {
       readonly kind: "SiegeSpawned";
@@ -460,6 +554,8 @@ export type CivEvent =
       readonly count: number;
       readonly originNodeId: NodeId;
       readonly reason: "RENOWN" | "REFUGEE_FAMINE";
+      readonly startingCoin?: number;
+      readonly avgSkillBonus?: number;
     }
   | {
       readonly kind: "ExpeditionReturned";
@@ -488,6 +584,8 @@ export type CivEvent =
       readonly visitorName: string;
       readonly role: string;
       readonly originNodeId: NodeId;
+      readonly espionageRole?: CivEspionageRole;
+      readonly hostileFactionId?: number;
     }
   | {
       readonly kind: "RumorPacketDelivered";
@@ -505,6 +603,21 @@ export type CivEvent =
       readonly etaDays: number;
       readonly troopCount: number;
       readonly equipment: EquipmentVector;
+    }
+  | {
+      readonly kind: "TransitTollCollected";
+      readonly day: number;
+      readonly caravanId: number;
+      readonly edgeId: number;
+      readonly amount: number;
+    }
+  | {
+      readonly kind: "AlliedReliefDispatched";
+      readonly day: number;
+      readonly allyNodeId: NodeId;
+      readonly allyFactionId: number;
+      readonly targetArmyId: number;
+      readonly hostileTroopsRemoved: number;
     };
 
 export interface CivWorldState {
@@ -527,6 +640,10 @@ export interface CivWorldState {
   readonly history: WorldHistoryEntry[];
   readonly beaconWarnings: BeaconWarningRecord[];
   readonly domesticDemand: DomesticDemandState;
+  readonly mineSponsorships: MineSponsorshipContract[];
+  readonly importOrders: CivImportOrder[];
+  readonly religiousStanding: ReligiousStandingState;
+  transitTollRevenue: number;
   nextEdgeId: number;
   nextPacketId: number;
   nextTreatyId: number;
@@ -534,6 +651,8 @@ export interface CivWorldState {
   nextProposalId: number;
   nextRumorId: number;
   nextHistoryId: number;
+  nextSponsorshipId: number;
+  nextImportOrderId: number;
 }
 
 export interface ReadonlyCivWorldState {
@@ -554,6 +673,10 @@ export interface ReadonlyCivWorldState {
   readonly history: readonly WorldHistoryEntry[];
   readonly beaconWarnings: readonly BeaconWarningRecord[];
   readonly domesticDemand: DomesticDemandState;
+  readonly mineSponsorships: readonly MineSponsorshipContract[];
+  readonly importOrders: readonly CivImportOrder[];
+  readonly religiousStanding: ReligiousStandingState;
+  readonly transitTollRevenue: number;
 }
 
 export type EmbarkBiome =

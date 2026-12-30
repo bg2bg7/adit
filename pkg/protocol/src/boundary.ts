@@ -82,6 +82,10 @@ export const CIV_COMMAND_KINDS: ReadonlySet<CivCommand["kind"]> = new Set<CivCom
   "OutpostFounded",
   "TreatyDecision",
   "DomesticDemandSignal",
+  "SponsorFrontierMine",
+  "InvestCivicProject",
+  "PostCivImportOrder",
+  "ReligiousStandingSignal",
 ]);
 
 export function isCivCommand(cmd: Command): cmd is CivCommand {
@@ -136,6 +140,7 @@ export function translateCivEventsToSimCommands(events: readonly CivEvent[]): Si
           weapons: ev.manifest.WEAPONS,
           coinBudget: ev.coinBudget,
           isVassalWagon: ev.isVassalWagon,
+          ...(ev.isPilgrim !== undefined ? { isPilgrim: ev.isPilgrim } : {}),
         });
         break;
       case "SiegeSpawned":
@@ -169,6 +174,7 @@ export function translateCivEventsToSimCommands(events: readonly CivEvent[]): Si
           vipId: ev.vipId,
           visitorName: ev.visitorName,
           originNodeId: ev.originNodeId,
+          ...(ev.espionageRole !== undefined ? { covertRole: ev.espionageRole } : {}),
         });
         break;
       case "ExpeditionReturned":
@@ -189,6 +195,8 @@ export function translateCivEventsToSimCommands(events: readonly CivEvent[]): Si
       case "EnvoyTreatyProposed":
       case "RumorPacketDelivered":
       case "BeaconEarlyWarning":
+      case "TransitTollCollected":
+      case "AlliedReliefDispatched":
         break;
     }
   }
@@ -246,6 +254,43 @@ export function translateSimEventsToCivCommands(
         if (ev.faction === 1) raidersKilled += 1;
         else if (ev.faction === 0) citizensLost += 1;
         break;
+      case "ImportOrderPosted": {
+        const commodity =
+          ev.itemCode === "BAR"
+            ? "IRON"
+            : ev.itemCode === "LOG"
+              ? "TIMBER"
+              : ev.itemCode === "PLANT" || ev.itemCode === "MEAL"
+                ? "GRAIN"
+                : ev.itemCode === "SWORD" || ev.itemCode === "WAR_HAMMER"
+                  ? "WEAPONS"
+                  : ev.itemCode === "FINE_TUNIC" || ev.itemCode === "CUT_GEM"
+                    ? "LUXURY"
+                    : "CRAFTS";
+        out.push({
+          kind: "PostCivImportOrder",
+          commodity,
+          quantity: ev.count,
+          premiumPct: Math.max(0, Math.round(ev.bonusBps / 100)),
+        });
+        break;
+      }
+      case "ReliquaryRenown":
+        out.push({
+          kind: "ReligiousStandingSignal",
+          reliquaryCount: ev.reliquaryCount,
+          desecrationCount: 0,
+          hellCultActive: false,
+        });
+        break;
+      case "ReligiousCrisis":
+        out.push({
+          kind: "ReligiousStandingSignal",
+          reliquaryCount: 0,
+          desecrationCount: ev.crisisKind === "DESECRATION" ? ev.severity : 0,
+          hellCultActive: ev.crisisKind === "HELL_CULT",
+        });
+        break;
       default:
         break;
     }
@@ -297,6 +342,11 @@ export interface CivNodeUiEntry {
   readonly stalenessTag: string;
   readonly lastHeadline: string;
   readonly beaconLevel: number;
+  readonly nodeTier: number;
+  readonly subsistenceBucket: number;
+  readonly industryBucket: number;
+  readonly luxuryCultureBucket: number;
+  readonly infrastructureBucket: number;
   readonly prices: Readonly<Record<CivCommodityCode, number>>;
 }
 
@@ -308,6 +358,8 @@ export interface CivEdgeUiEntry {
   readonly roadLevel: number;
   readonly winterImpassable: boolean;
   readonly bridgeCut: boolean;
+  readonly availabilityMask: number;
+  readonly transitCost: number;
 }
 
 export interface CivActiveTreatyUi {
@@ -455,6 +507,11 @@ export interface CivNodeSnapshot {
   readonly unrest: number;
   readonly beaconLevel: number;
   readonly intact: boolean;
+  readonly nodeTier: number;
+  readonly subsistenceBucket: number;
+  readonly industryBucket: number;
+  readonly luxuryCultureBucket: number;
+  readonly infrastructureBucket: number;
   readonly prices: Readonly<Record<CivCommodityCode, number>>;
 }
 
@@ -513,6 +570,11 @@ export function createReadonlyCivView(civ: ReadonlyCivWorldState): ReadonlyCivVi
       unrest: n.unrest[id] ?? 0,
       beaconLevel: n.beaconLevel[id] ?? 0,
       intact: (n.intact[id] ?? 1) === 1,
+      nodeTier: n.nodeTier[id] ?? 1,
+      subsistenceBucket: n.subsistenceBucket[id] ?? 0,
+      industryBucket: n.industryBucket[id] ?? 0,
+      luxuryCultureBucket: n.luxuryCultureBucket[id] ?? 0,
+      infrastructureBucket: n.infrastructureBucket[id] ?? 0,
       prices: Object.freeze(prices),
     });
   };
@@ -676,6 +738,11 @@ export function buildCivUiSnapshot(civView: ReadonlyCivView): CivUiSnapshot {
           ? "Fortress operational."
           : (knowledge?.lastHeadline ?? "No recent report."),
         beaconLevel: n.beaconLevel,
+        nodeTier: n.nodeTier,
+        subsistenceBucket: n.subsistenceBucket,
+        industryBucket: n.industryBucket,
+        luxuryCultureBucket: n.luxuryCultureBucket,
+        infrastructureBucket: n.infrastructureBucket,
         prices: Object.freeze(prices),
       }),
     );
@@ -690,6 +757,8 @@ export function buildCivUiSnapshot(civView: ReadonlyCivView): CivUiSnapshot {
       roadLevel: e.roadLevel,
       winterImpassable: e.winterImpassable,
       bridgeCut: e.bridgeCut,
+      availabilityMask: e.availabilityMask,
+      transitCost: e.transitCost,
     }),
   );
 

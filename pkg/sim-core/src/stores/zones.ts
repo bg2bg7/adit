@@ -21,6 +21,7 @@ export const ZoneRole = {
   TEMPLE: 9,
   GUILDHALL: 10,
   PASTURE: 11,
+  TRADE_ZONE: 12,
 } as const;
 export type ZoneRole = (typeof ZoneRole)[keyof typeof ZoneRole];
 

@@ -377,3 +377,17 @@ stackable = false
 maxStack = 1
 tags = ["TOOL", "CART"]
 cartCapacity = 25
+
+[[item]]
+id = "ALTAR"
+name = "Altar"
+stackable = false
+maxStack = 1
+tags = ["FURNITURE", "ALTAR", "RELIGIOUS"]
+
+[[item]]
+id = "RELIQUARY"
+name = "Reliquary"
+stackable = false
+maxStack = 1
+tags = ["FURNITURE", "RELIQUARY", "RELIGIOUS"]

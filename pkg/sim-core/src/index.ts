@@ -169,6 +169,18 @@ export {
   recomputeSparseInfluenceMaps,
 } from "./influence";
 export {
+  applyIssueFine,
+  type CovertRole,
+  type CriminalRecord,
+  createJusticeState,
+  decrementPenalHaul,
+  garnishWageForFines,
+  type InfiltratorEntry,
+  type JusticeState,
+  registerInfiltrator,
+  stepJustice,
+} from "./justice";
+export {
   type ArtifactEntry,
   createMoodAndArtifactStore,
   createThoughtStore,
@@ -207,6 +219,23 @@ export {
   rebuildAllRegions,
   updateRegionsForChangedTiles,
 } from "./regions";
+export {
+  type AspectKind,
+  collectCitizenTithe,
+  completeBlessSquad,
+  completeCounselCitizen,
+  completeOfficiateFuneral,
+  createReligionState,
+  getPantheonAspect,
+  getTempleSummary,
+  type PantheonAspect,
+  type ReligionState,
+  recountTempleFurniture,
+  registerUnburiedCitizen,
+  stepReligion,
+  UNBURIED_GRIEF_DELAY_TICKS,
+  type UnburiedDeadEntry,
+} from "./religion";
 export {
   applyTileGeometryAndUpdateRegions,
   auditWorldInvariants,
@@ -304,14 +333,18 @@ export {
 export {
   getStockpileAtTile,
   getStockpileDesiredCount,
+  getStockpileFlags,
   isStockpileAlive,
+  isStockpileForExport,
   itemMatchesStockpile,
   MAX_STOCKPILE_DESIRED_COUNT,
   STOCKPILE_COLUMN_SPECS,
   type StockpileFilter,
+  StockpileFlag,
   type StockpilePresetCode,
   type StockpileStore,
   setStockpileDesiredCount,
+  setStockpileFlags,
 } from "./stores/stockpiles";
 export type {
   WorkOrderCondition,
@@ -396,3 +429,22 @@ export {
   unitHasWarhorn,
   yieldBreachGuardForMason,
 } from "./tactics";
+export {
+  applyPostImportOrder,
+  applySetTradePolicy,
+  type CaravanOfferItem,
+  computeExportQuote,
+  computeImportUnitQuote,
+  countFortressItemsByClass,
+  createTradeState,
+  findTradeZoneAnchorTile,
+  getBrokerAppraisalSkill,
+  getItemTradeBaseValue,
+  type ImportOrderEntry,
+  isItemExportEligible,
+  listExportEligibleItems,
+  type StandingTradePolicyEntry,
+  type TradeSettleMode,
+  type TradeState,
+  type VisitingCaravan,
+} from "./trade";
