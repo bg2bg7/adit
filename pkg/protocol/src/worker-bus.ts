@@ -119,9 +119,9 @@ export const CELL_STRIDE_U32 = 8;
 // 2: cliffMask | (stockpileId << 8) | (zoneRole << 24)
 // 3: buildingId | (workshopTypeId << 16) | (buildingStatus << 28)
 // 4: topItemTypeId | (topItemMatId << 16)
-// 5: topItemCount | (topItemReserved << 24) | ((surfacePlantKind & 0x3) << 25)
+// 5: topItemCount | (topItemReserved << 24) | ((surfacePlantKind & 0x3) << 25) | ((gasType & 0x7) << 27) | ((gasDensityLevel & 0x3) << 30)
 // 6: topUnitId | (creatureTypeId << 20) | (unitFaction << 28) | (unitStatus << 30)
-// 7: unitHpPct | (buildingFlags << 8) | ((visibleZ & 0xff) << 16) | ((tileMeta & 0xff) << 24)
+// 7: unitHpPct | (buildingFlags << 8) | ((hazardFlags & 0x3f) << 10) | ((visibleZ & 0xff) << 16) | ((tileMeta & 0xff) << 24)
 
 export const SNAPSHOT_META_BYTES = 262144; // 256 KiB UTF-8 JSON UI metadata per slot (with progressive overflow compaction)
 
@@ -159,6 +159,9 @@ export interface SnapshotCellView {
   readonly topItemCount: number;
   readonly topItemReserved: boolean;
   readonly surfacePlantKind: number;
+  readonly gasType: number;
+  readonly gasDensityLevel: number;
+  readonly hazardFlags: number;
   readonly topUnitId: number;
   readonly topUnitCreatureTypeId: number;
   readonly topUnitFaction: number;
@@ -211,6 +214,13 @@ export interface SnapshotMetadata {
   readonly speedMultiplier?: number;
   readonly combatSlowdownActive?: boolean;
   readonly autoPausedReason?: string;
+  readonly hazardSummary?: {
+    readonly activeGasTiles: number;
+    readonly stressedRoofTiles: number;
+    readonly seepingTiles: number;
+    readonly foulLiquidTiles: number;
+    readonly activeHazardChunks: number;
+  };
   readonly camX: number;
   readonly camY: number;
   readonly camZ: number;
@@ -598,10 +608,22 @@ export function publishSnapshot(
       cells[base + 4] =
         ((topItem?.itemTypeId ?? 0) & 0xffff) | (((topItem?.materialId ?? 0) & 0xffff) << 16);
       const surfacePlantKind = view.getTileSurfacePlant(wx, wy, visibleZ);
+      const gasType = view.getTileGasType(wx, wy, visibleZ);
+      const gasDensity = view.getTileGasDensity(wx, wy, visibleZ);
+      const gasDensityLevel = gasDensity === 0 ? 0 : gasDensity < 40 ? 1 : gasDensity < 100 ? 2 : 3;
+      const tileTemp = view.getTileTemperature(wx, wy, visibleZ);
+      const hazardFlags =
+        (view.getTileRoofStress(wx, wy, visibleZ) > 0 ? 0x01 : 0) |
+        (view.isTileSeeping(wx, wy, visibleZ) ? 0x02 : 0) |
+        (view.isTileFoulLiquid(wx, wy, visibleZ) ? 0x04 : 0) |
+        (tileTemp >= 1400 ? 0x08 : tileTemp >= 1100 ? 0x10 : 0);
       cells[base + 5] =
-        (topItemCount & 0xffffff) |
-        ((topItemReserved & 1) << 24) |
-        ((surfacePlantKind & 0x3) << 25);
+        ((topItemCount & 0xffffff) |
+          ((topItemReserved & 1) << 24) |
+          ((surfacePlantKind & 0x3) << 25) |
+          ((gasType & 0x7) << 27) |
+          ((gasDensityLevel & 0x3) << 30)) >>>
+        0;
       cells[base + 6] =
         topUnit !== undefined
           ? (topUnit.id & 0xfffff) |
@@ -610,10 +632,12 @@ export function publishSnapshot(
             ((topUnit.status & 0x3) << 30)
           : 0;
       cells[base + 7] =
-        (hpPct & 0xff) |
-        ((bFlags & 0xff) << 8) |
-        ((visibleZ & 0xff) << 16) |
-        ((tileMeta & 0xff) << 24);
+        ((hpPct & 0xff) |
+          ((bFlags & 0x3) << 8) |
+          ((hazardFlags & 0x3f) << 10) |
+          ((visibleZ & 0xff) << 16) |
+          ((tileMeta & 0xff) << 24)) >>>
+        0;
     }
   }
 
@@ -827,6 +851,7 @@ export function publishSnapshot(
         active: b.active,
       })),
     economy: view.getEconomySummary(),
+    hazardSummary: view.getHazardSummary(),
     artifactCount: view.listArtifacts().length,
     ...(options.civ !== undefined ? { civ: options.civ } : {}),
   };
@@ -931,7 +956,8 @@ export function decodeSnapshotCell(
   const w5 = frame.cells[base + 5] ?? 0;
   const w6 = frame.cells[base + 6] ?? 0;
   const w7 = frame.cells[base + 7] ?? 0;
-  const bFlags = (w7 >>> 8) & 0xff;
+  const bFlags = (w7 >>> 8) & 0x3;
+  const hazardFlags = (w7 >>> 10) & 0x3f;
   return {
     shape: w0 & 0xff,
     materialId: (w0 >>> 8) & 0xffff,
@@ -954,6 +980,9 @@ export function decodeSnapshotCell(
     topItemCount: w5 & 0xffffff,
     topItemReserved: ((w5 >>> 24) & 1) !== 0,
     surfacePlantKind: (w5 >>> 25) & 0x3,
+    gasType: (w5 >>> 27) & 0x7,
+    gasDensityLevel: (w5 >>> 30) & 0x3,
+    hazardFlags,
     topUnitId: w6 & 0xfffff,
     topUnitCreatureTypeId: (w6 >>> 20) & 0xff,
     topUnitFaction: (w6 >>> 28) & 0x3,

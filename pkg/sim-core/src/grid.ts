@@ -82,6 +82,7 @@ export type LiquidKind = (typeof LiquidKind)[keyof typeof LiquidKind];
 
 export const TEMP_FREEZE = 900;
 export const TEMP_AMBIENT = 1000;
+export const TEMP_BOIL = 1200;
 export const TEMP_IGNITE = 1600;
 export const TEMP_FIRE = 1800;
 export const TEMP_MAGMA = 2500;

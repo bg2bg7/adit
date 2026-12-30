@@ -47,6 +47,7 @@ import {
   NO_STOCKPILE,
   NO_UNIT,
   NO_WORK_ORDER,
+  NO_WORKSHOP_TYPE,
   type NodeId,
   type RawRegistry,
   type ReactionId,
@@ -142,6 +143,20 @@ import {
   TileShape,
   type VoxelGrid,
 } from "./grid";
+import {
+  addTileGas,
+  checkRoofStressAround,
+  createHazardState,
+  emitAcousticPulse,
+  GasType,
+  type HazardCallbacks,
+  type HazardState,
+  markWaterPoolFoul,
+  purifyWaterTile,
+  releaseCavernSpores,
+  stepHazards,
+  wakeGasAt,
+} from "./hazards";
 import {
   getFactionHazardAt,
   hasLineOfSight,
@@ -340,7 +355,7 @@ import {
   yieldBreachGuardForMason,
 } from "./tactics";
 
-export const SIM_SCHEMA_VERSION = 9;
+export const SIM_SCHEMA_VERSION = 10;
 export type WeatherKind = "CLEAR" | "RAIN" | "SNOW";
 export const HAUL_BATCH_SIZE = 10;
 export const CART_HAUL_DISTANCE_THRESHOLD = 15;
@@ -548,6 +563,12 @@ export interface TickDiagnostics {
   hellAiTicks: number;
   hellFluidTicks: number;
   hellTempTicks: number;
+  hazardChunksTicked: number;
+  gasTilesUpdated: number;
+  acousticPulsesEmitted: number;
+  roofStressChecks: number;
+  seepingBarriersTicked: number;
+  thermalConductionUpdates: number;
 }
 
 export interface WorldState {
@@ -574,6 +595,7 @@ export interface WorldState {
   readonly thoughts: ThoughtStore;
   readonly moods: MoodAndArtifactStore;
   readonly social: SocialStore;
+  readonly hazards: HazardState;
   fortressRenown: number;
   festivalTicksRemaining: number;
   weather: WeatherKind;
@@ -640,6 +662,8 @@ export interface WorldState {
   readonly eggMaterialId: MaterialId;
   readonly silverMaterialId: MaterialId;
   readonly goldMaterialId: MaterialId;
+  readonly timberPropWorkshopTypeId: WorkshopTypeId;
+  readonly masonryPillarWorkshopTypeId: WorkshopTypeId;
 }
 
 export interface ConstructionStagingTile {
@@ -672,6 +696,7 @@ export type ReadonlyWorldState = {
   readonly thoughts: ThoughtStore;
   readonly moods: MoodAndArtifactStore;
   readonly social: SocialStore;
+  readonly hazards: HazardState;
   readonly fortressRenown: number;
   readonly festivalTicksRemaining: number;
   readonly weather: WeatherKind;
@@ -1464,6 +1489,98 @@ export type SimEvent =
       readonly tick: number;
       readonly weather: WeatherKind;
       readonly season: CalendarSeason;
+    }
+  | {
+      readonly kind: "GasExplosion";
+      readonly tick: number;
+      readonly tileIndex: TileIndex;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly affectedUnits: number;
+    }
+  | {
+      readonly kind: "FireSmothered";
+      readonly tick: number;
+      readonly tileIndex: TileIndex;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+    }
+  | {
+      readonly kind: "RoofStressWarning";
+      readonly tick: number;
+      readonly tileIndex: TileIndex;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly ticksRemaining: number;
+    }
+  | {
+      readonly kind: "RoofCollapsed";
+      readonly tick: number;
+      readonly tileIndex: TileIndex;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly injuredUnits: number;
+    }
+  | {
+      readonly kind: "AcousticAlert";
+      readonly tick: number;
+      readonly originTile: TileIndex;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly radius: number;
+      readonly sourceKind: "MINING" | "BLAST" | "PUMP";
+      readonly wokenUnitIds: readonly UnitId[];
+    }
+  | {
+      readonly kind: "BarrierSeeping";
+      readonly tick: number;
+      readonly tileIndex: TileIndex;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly headPressure: number;
+      readonly ticksRemaining: number;
+    }
+  | {
+      readonly kind: "BarrierRuptured";
+      readonly tick: number;
+      readonly tileIndex: TileIndex;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly liquidKind: LiquidKind;
+    }
+  | {
+      readonly kind: "SporesReleased";
+      readonly tick: number;
+      readonly tileIndex: TileIndex;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly layer: StratumLayer;
+    }
+  | {
+      readonly kind: "PoolFouled";
+      readonly tick: number;
+      readonly tileIndex: TileIndex;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly tileCount: number;
+    }
+  | {
+      readonly kind: "PoolPurified";
+      readonly tick: number;
+      readonly tileIndex: TileIndex;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly method: "BOILED" | "BREWED" | "PUMPED";
     };
 
 export function createWorld(options: {
@@ -1546,6 +1663,7 @@ export function createWorld(options: {
     thoughts: createThoughtStore(initialUnitCap),
     moods: createMoodAndArtifactStore(),
     social: createSocialStore(initialUnitCap),
+    hazards: createHazardState(),
     fortressRenown: 0,
     festivalTicksRemaining: 0,
     weather: "CLEAR",
@@ -1559,7 +1677,17 @@ export function createWorld(options: {
     surfacePlants: new Map<TileIndex, SurfacePlantEntry>(),
     stagingTiles: new Map<TileIndex, ConstructionStagingTile>(),
     pathScratch: createPathScratch(grid.tileCount),
-    tickDiagnostics: { hellAiTicks: 0, hellFluidTicks: 0, hellTempTicks: 0 },
+    tickDiagnostics: {
+      hellAiTicks: 0,
+      hellFluidTicks: 0,
+      hellTempTicks: 0,
+      hazardChunksTicked: 0,
+      gasTilesUpdated: 0,
+      acousticPulsesEmitted: 0,
+      roofStressChecks: 0,
+      seepingBarriersTicked: 0,
+      thermalConductionUpdates: 0,
+    },
     pickItemTypeId: requireItemTypeId(raws, "PICK"),
     axeItemTypeId: requireItemTypeId(raws, "AXE"),
     logItemTypeId: requireItemTypeId(raws, "LOG"),
@@ -1605,6 +1733,8 @@ export function createWorld(options: {
     eggMaterialId: requireMaterialId(raws, "EGG_MAT"),
     silverMaterialId: requireMaterialId(raws, "SILVER"),
     goldMaterialId: requireMaterialId(raws, "GOLD"),
+    timberPropWorkshopTypeId: raws.workshopTypeIdByCode["TIMBER_PROP"] ?? NO_WORKSHOP_TYPE,
+    masonryPillarWorkshopTypeId: raws.workshopTypeIdByCode["MASONRY_PILLAR"] ?? NO_WORKSHOP_TYPE,
   };
 }
 
@@ -2462,6 +2592,7 @@ function killUnit(world: WorldState, unitId: UnitId, events: SimEvent[]): void {
   }
 
   const unitTile = asTileIndex(getU32(uc.tileIndex, unitId));
+  world.hazards.acousticallyWokenUnits.delete(unitId);
   registerLostScoutContact(world, unitId, unitTile);
   removeUnitFromSieges(world, unitId, true);
   cleanupRelationsForUnit(world.relations, unitId);
@@ -2470,6 +2601,33 @@ function killUnit(world: WorldState, unitId: UnitId, events: SimEvent[]): void {
   for (const itemId of equipped) {
     if (getU8(world.items.columns.alive, itemId) === 0) continue;
     mergeOrPlaceItemOnTile(world, itemId, unitTile, NO_REGION, false);
+  }
+  // Phase 10 (#27): corpse in or beside stagnant water fouls the connected pool.
+  if (
+    getTileLiquidKindAt(world.grid, unitTile) === LiquidKind.WATER &&
+    getTileLiquidAt(world.grid, unitTile) > 0
+  ) {
+    markWaterPoolFoul(world, unitTile, events);
+  } else {
+    const ux = indexToX(world.grid, unitTile);
+    const uy = indexToY(world.grid, unitTile);
+    const uz = indexToZ(world.grid, unitTile);
+    const adjOffsets: readonly (readonly [number, number])[] = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+    for (const [dx, dy] of adjOffsets) {
+      if (!inBounds(world.grid, ux + dx, uy + dy, uz)) continue;
+      const nIdx = coordsToIndex(world.grid, ux + dx, uy + dy, uz);
+      if (
+        getTileLiquidKindAt(world.grid, nIdx) === LiquidKind.WATER &&
+        getTileLiquidAt(world.grid, nIdx) > 0
+      ) {
+        markWaterPoolFoul(world, nIdx, events);
+      }
+    }
   }
 
   const faction = getU8(uc.faction, unitId) as UnitFaction;
@@ -3442,6 +3600,15 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
           getU16(world.buildings.columns.workshopTypeId, cmd.buildingId),
         );
         const status = getU8(world.buildings.columns.status, cmd.buildingId) as BuildingStatus;
+        const bOx = getU16(world.buildings.columns.originX, cmd.buildingId);
+        const bOy = getU16(world.buildings.columns.originY, cmd.buildingId);
+        const bOz = getU16(world.buildings.columns.originZ, cmd.buildingId);
+        const wasSupport =
+          status === BuildingStatus.COMPLETE &&
+          ((world.timberPropWorkshopTypeId !== NO_WORKSHOP_TYPE &&
+            wsTypeId === world.timberPropWorkshopTypeId) ||
+            (world.masonryPillarWorkshopTypeId !== NO_WORKSHOP_TYPE &&
+              wsTypeId === world.masonryPillarWorkshopTypeId));
         if (wsTypeId === world.embarkWagonWorkshopTypeId && status === BuildingStatus.COMPLETE) {
           const center = getBuildingCenterTile(world.buildings, world.grid, cmd.buildingId);
           const rawMat = asMaterialId(getU16(world.buildings.columns.materialId, cmd.buildingId));
@@ -3456,6 +3623,12 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
             indexToZ(world.grid, center),
           );
         }
+        removeBuildingRecord(world.buildings, world.grid, cmd.buildingId);
+        wakeGasAt(world, bOx, bOy, bOz);
+        if (wasSupport) {
+          checkRoofStressAround(world, bOx, bOy, bOz, events);
+        }
+        break;
       }
       removeBuildingRecord(world.buildings, world.grid, cmd.buildingId);
       break;
@@ -6788,8 +6961,14 @@ function assignJobs(world: WorldState): void {
     const uId = asUnitId(rawId);
     if (getU8(uc.alive, uId) === 0) continue;
     const uTile = asTileIndex(getU32(uc.tileIndex, uId));
-    if (!isTileRevealedAt(world.grid, uTile)) continue;
+    const revealed = isTileRevealedAt(world.grid, uTile);
     const faction = getU8(uc.faction, uId);
+    const acousticallyWoken =
+      !revealed &&
+      faction === UnitFaction.HOSTILE &&
+      getTileStratumLayerAt(world.grid, uTile) !== StratumLayer.HELL &&
+      world.hazards.acousticallyWokenUnits.has(uId);
+    if (!revealed && !acousticallyWoken) continue;
     if (faction === UnitFaction.LIVESTOCK || faction === UnitFaction.WILDLIFE) continue;
     if (faction === UnitFaction.HOSTILE) {
       hostiles.push(uId);
@@ -6822,6 +7001,50 @@ function assignJobs(world: WorldState): void {
       world.tickDiagnostics !== undefined
     ) {
       world.tickDiagnostics.hellAiTicks++;
+    }
+    const wokenEntry = world.hazards.acousticallyWokenUnits.get(hId);
+    if (wokenEntry !== undefined && !isTileRevealedAt(world.grid, hTile)) {
+      // Move unrevealed woken predator toward the walkable tile in its cave closest to the acoustic origin.
+      const hRegion = getTileRegion(world.regions, hTile);
+      const tx = indexToX(world.grid, wokenEntry.targetTile);
+      const ty = indexToY(world.grid, wokenEntry.targetTile);
+      const tz = indexToZ(world.grid, wokenEntry.targetTile);
+      const hx = indexToX(world.grid, hTile);
+      const hy = indexToY(world.grid, hTile);
+      const hz = indexToZ(world.grid, hTile);
+      let bestTile: TileIndex = hTile;
+      let bestDist = Math.abs(hx - tx) + Math.abs(hy - ty) + Math.abs(hz - tz);
+      for (let dy = -4; dy <= 4; dy++) {
+        for (let dx = -4; dx <= 4; dx++) {
+          const cx = hx + dx;
+          const cy = hy + dy;
+          if (!inBounds(world.grid, cx, cy, hz)) continue;
+          const cIdx = coordsToIndex(world.grid, cx, cy, hz);
+          if (getTileRegion(world.regions, cIdx) !== hRegion) continue;
+          const d = Math.abs(cx - tx) + Math.abs(cy - ty) + Math.abs(hz - tz);
+          if (d < bestDist) {
+            bestDist = d;
+            bestTile = cIdx;
+          }
+        }
+      }
+      if (bestTile !== hTile) {
+        const path = findPath3D(world.grid, world.regions, hTile, bestTile, world.pathScratch);
+        if (path !== null && path.length > 0) {
+          const jobId = allocateJob(world);
+          const jc = world.jobs.columns;
+          jc.kind[jobId] = JobKind.SQUAD_STATION;
+          jc.step[jobId] = JobStep.MOVE_TO_WORK;
+          jc.unitId[jobId] = hId;
+          jc.targetTile[jobId] = bestTile;
+          jc.workTile[jobId] = bestTile;
+          jc.ticksRemaining[jobId] = 1;
+          world.units.columns.status[hId] = UnitStatus.WORKING;
+          world.units.columns.activeJobId[hId] = jobId;
+          world.units.paths.set(hId, path);
+        }
+      }
+      continue;
     }
     tryAssignHostileTacticalJob(world, hId, citizens, tacCb);
   }
@@ -8123,6 +8346,9 @@ function revealCavityOnBreach(
     hostilesSpotted,
   });
 
+  // Phase 10 (#27): Breaching Cavern 1 or Cavern 2 releases buoyant fungal spores.
+  releaseCavernSpores(world, breachTile, layer, events);
+
   // Safety interlock: auto-suspend adjacent mining designations on the breach Z level.
   if (hostilesSpotted > 0 || world.tactical.cautiousExcavation) {
     const toSuspend: TileIndex[] = [];
@@ -8371,12 +8597,25 @@ function executeMiningCompletion(
   );
   wakeFluidAt(world, tx, ty, tz);
   wakeAdjacentAquifers(world, tx, ty, tz);
+  wakeGasAt(world, tx, ty, tz);
   if (tz > 0) {
     wakeFluidAt(world, tx, ty, tz - 1);
     if (designation === DesignationFlag.CHANNEL) {
       wakeAdjacentAquifers(world, tx, ty, tz - 1);
     }
   }
+
+  // Phase 10 (#23): Mining subterranean coal seams releases buoyant firedamp (methane).
+  if (dropMat !== MAT_AIR && (getTileFlagsAt(world.grid, targetTile) & TileFlag.OUTSIDE) === 0) {
+    const dropMatDef = getMaterialDef(world.raws, dropMat);
+    if (dropMatDef.materialClass === "COAL") {
+      addTileGas(world, tx, ty, tz, GasType.FIREDAMP, 45);
+    }
+  }
+
+  // Phase 10 (#24 & #25): Event-driven roof stress BFS & bounded mining acoustic pulse.
+  checkRoofStressAround(world, tx, ty, tz, events);
+  emitAcousticPulse(world, tx, ty, tz, 12, "MINING", events);
 
   if (designation === DesignationFlag.CHANNEL) {
     dropLooseItemsFromOpenSpace(world, tx, ty, tz);
@@ -8525,7 +8764,13 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
     const unitId = asUnitId(rawUnitId);
     if (getU8(uc.alive, unitId) === 0) continue;
     const unitTile = asTileIndex(getU32(uc.tileIndex, unitId));
-    if (!isTileRevealedAt(world.grid, unitTile)) continue;
+    const unitRevealed = isTileRevealedAt(world.grid, unitTile);
+    const unitWoken =
+      !unitRevealed &&
+      getU8(uc.faction, unitId) === UnitFaction.HOSTILE &&
+      getTileStratumLayerAt(world.grid, unitTile) !== StratumLayer.HELL &&
+      world.hazards.acousticallyWokenUnits.has(unitId);
+    if (!unitRevealed && !unitWoken) continue;
     if (
       getTileStratumLayerAt(world.grid, unitTile) === StratumLayer.HELL &&
       world.tickDiagnostics !== undefined
@@ -9192,6 +9437,15 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
             world.buildings.columns.activeState[bId] = 1;
           }
           syncBarrierTileFlagsAndRegions(world, bId, events);
+          wakeGasAt(world, bOx, bOy, bOz);
+          if (
+            (world.timberPropWorkshopTypeId !== NO_WORKSHOP_TYPE &&
+              wsTypeId === world.timberPropWorkshopTypeId) ||
+            (world.masonryPillarWorkshopTypeId !== NO_WORKSHOP_TYPE &&
+              wsTypeId === world.masonryPillarWorkshopTypeId)
+          ) {
+            checkRoofStressAround(world, bOx, bOy, bOz, events);
+          }
           completeJobCleanup(world, jobId, unitId);
           events.push({
             kind: "BuildingCompleted",
@@ -9286,6 +9540,10 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
           if (tz > 0) wakeFluidAt(world, tx, ty, tz - 1);
           wakeTempAround(world, tx, ty, tz);
           wakeAdjacentAquifers(world, tx, ty, tz);
+          wakeGasAt(world, tx, ty, tz);
+          if (plan.kind === "WALL") {
+            checkRoofStressAround(world, tx, ty, tz, events);
+          }
 
           completeJobCleanup(world, jobId, unitId);
           events.push({
@@ -9434,16 +9692,35 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
             world.buildings.columns.cropTicksRemaining[bId] = rDef.growTicks;
             world.buildings.columns.cropReady[bId] = 0;
           } else {
+            const rx = indexToX(world.grid, targetTile);
+            const ry = indexToY(world.grid, targetTile);
+            const rz = indexToZ(world.grid, targetTile);
             const skill = getUnitSkillForLabor(world, unitId, rDef.laborBit);
-            completeReactionOutputs(
-              world,
-              reactionId,
-              inputMat,
-              indexToX(world.grid, targetTile),
-              indexToY(world.grid, targetTile),
-              indexToZ(world.grid, targetTile),
-              skill,
-            );
+            completeReactionOutputs(world, reactionId, inputMat, rx, ry, rz, skill);
+            // Phase 10 (#27): Brewing at a Still purifies adjacent foul water.
+            if (rDef.code === "BREW_DRINK" && world.hazards.foulWaterTiles.size > 0) {
+              for (let dy = -2; dy <= 2; dy++) {
+                for (let dx = -2; dx <= 2; dx++) {
+                  if (!inBounds(world.grid, rx + dx, ry + dy, rz)) continue;
+                  const fIdx = coordsToIndex(world.grid, rx + dx, ry + dy, rz);
+                  if (world.hazards.foulWaterTiles.has(fIdx)) {
+                    purifyWaterTile(world, fIdx, "BREWED", events);
+                  }
+                }
+              }
+            }
+            // Phase 10 (#23): Unvented underground furnaces/smelters emit heavy fumes.
+            const wsCode = getWorkshopTypeDef(world.raws, rDef.workshopTypeId).code;
+            if (
+              (wsCode === "SMELTER" ||
+                wsCode === "METALS_FORGE" ||
+                wsCode === "WOOD_FURNACE" ||
+                wsCode === "GLASS_FURNACE") &&
+              (getTileFlagsAt(world.grid, targetTile) & TileFlag.OUTSIDE) === 0
+            ) {
+              const fumeKind = wsCode === "SMELTER" ? GasType.MAGMA_FUME : GasType.CHOKEDAMP;
+              addTileGas(world, rx, ry, rz, fumeKind, 14);
+            }
           }
           completeJobCleanup(world, jobId, unitId);
           events.push({
@@ -9754,6 +10031,9 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
             wakeAdjacentAquifers(world, bx, by, bz);
           }
           const siege = findSiegeForUnit(world, unitId);
+          wakeGasAt(world, bx, by, bz);
+          checkRoofStressAround(world, bx, by, bz, events);
+          emitAcousticPulse(world, bx, by, bz, 20, "BLAST", events);
           events.push({
             kind: "SapperBreached",
             tick: world.tick,
@@ -9841,6 +10121,10 @@ function applySpringSnowmeltPulse(world: WorldState): number {
       const nKind = getTileLiquidKindAt(world.grid, nIdx);
       if (nKind === LiquidKind.WATER && nDepth >= 1 && nDepth < 7) {
         setWorldLiquid(world, nx, ny, z, Math.min(7, nDepth + 2), LiquidKind.WATER);
+        boostedTiles++;
+      } else if (nDepth === 0 && (getTileFlagsAt(world.grid, nIdx) & TileFlag.OUTSIDE) !== 0) {
+        // Phase 10 (#26): Spring snowmelt runoff surges into unsealed hillside/entrance tiles.
+        setWorldLiquid(world, nx, ny, z, 3, LiquidKind.WATER);
         boostedTiles++;
       }
     }
@@ -10027,26 +10311,82 @@ function stepSurfaceWildlife(world: WorldState): void {
   }
 }
 
+function makeHazardCallbacks(): HazardCallbacks {
+  return {
+    killUnit,
+    spawnRubbleOnTile: (world, materialId, x, y, z) => {
+      const matDef = getMaterialDef(world.raws, materialId);
+      if (matDef.mineDropItemTypeId !== NO_ITEM_TYPE) {
+        spawnOrMergeItemOnTile(world, matDef.mineDropItemTypeId, materialId, 1, x, y, z);
+      }
+    },
+    ruptureWallToFloor: (world, x, y, z) => {
+      const tileIdx = coordsToIndex(world.grid, x, y, z);
+      setTileAquiferAt(world.grid, tileIdx, AquiferKind.NONE);
+      world.activeAquiferTiles.delete(tileIdx);
+      applyTileGeometryAndUpdateRegions(world, [
+        {
+          x,
+          y,
+          z,
+          shape: TileShape.FLOOR,
+          materialId: getTileMaterialAt(world.grid, tileIdx),
+          naturalFlag: false,
+        },
+      ]);
+    },
+    destroyBarrierBuilding: (world, buildingId, events) => {
+      const jobId = getReservingJob(world.reservations, ResourceKind.BUILDING, buildingId);
+      if (jobId !== NO_JOB) {
+        cancelJob(world, jobId, "INVALID_TARGET", events);
+      }
+      if (isBuildingAlive(world.buildings, buildingId)) {
+        syncBarrierTileFlagsAndRegions(world, buildingId, events, true);
+        removeLinksForBuilding(world.links, buildingId);
+        removeBuildingRecord(world.buildings, world.grid, buildingId);
+      }
+    },
+  };
+}
+
 export function stepWorld(world: WorldState, commands: readonly SimCommand[]): SimEvent[] {
   const diag = world.tickDiagnostics;
   if (diag !== undefined) {
     diag.hellAiTicks = 0;
     diag.hellFluidTicks = 0;
     diag.hellTempTicks = 0;
+    diag.hazardChunksTicked = 0;
+    diag.gasTilesUpdated = 0;
+    diag.acousticPulsesEmitted = 0;
+    diag.roofStressChecks = 0;
+    diag.seepingBarriersTicked = 0;
+    diag.thermalConductionUpdates = 0;
   } else {
-    world.tickDiagnostics = { hellAiTicks: 0, hellFluidTicks: 0, hellTempTicks: 0 };
+    world.tickDiagnostics = {
+      hellAiTicks: 0,
+      hellFluidTicks: 0,
+      hellTempTicks: 0,
+      hazardChunksTicked: 0,
+      gasTilesUpdated: 0,
+      acousticPulsesEmitted: 0,
+      roofStressChecks: 0,
+      seepingBarriersTicked: 0,
+      thermalConductionUpdates: 0,
+    };
   }
   const events: SimEvent[] = [];
   for (const cmd of commands) {
     applyCommand(world, cmd, events);
   }
   const fluidCallbacks = makeFluidCallbacks();
+  const hazardCallbacks = makeHazardCallbacks();
   stepMechanicalLinks(world, events);
   stepPressurePlatesAndTraps(world, events);
   stepVerticalLogistics(world);
   stepAquifers(world);
   stepFluids(world, events, fluidCallbacks);
   stepTemperatures(world, events, fluidCallbacks);
+  stepHazards(world, events, hazardCallbacks);
   stepFarmCropGrowth(world);
   if (world.tick % 5 === 0 || commands.length > 0) {
     evaluateBuildingPlans(world, events);
@@ -10871,6 +11211,66 @@ export function auditWorldInvariants(world: WorldState): void {
       if (friendSet.has(target)) {
         throw new Error(`Invariant failed: unit ${uId} has ${target} as both friend and rival`);
       }
+    }
+  }
+
+  // Phase 10: Sparse hazard store invariants.
+  const { hazards } = world;
+  for (const ci of hazards.activeGasChunks) {
+    if (ci < 0 || ci >= grid.chunks.length) {
+      throw new Error(`Invariant failed: activeGasChunks contains out-of-bounds chunk ${ci}`);
+    }
+  }
+  for (const [ci, buf] of hazards.gasChunks) {
+    if (ci < 0 || ci >= grid.chunks.length) {
+      throw new Error(`Invariant failed: gasChunks contains out-of-bounds chunk ${ci}`);
+    }
+    let nonZero = 0;
+    for (let i = 0; i < buf.gasDensity.length; i++) {
+      const d = buf.gasDensity[i] ?? 0;
+      const t = buf.gasType[i] ?? 0;
+      if (d > 0) {
+        nonZero++;
+        if (t === GasType.NONE) {
+          throw new Error(
+            `Invariant failed: gasChunk ${ci} offset ${i} has density ${d} with GasType.NONE`,
+          );
+        }
+      }
+    }
+    if (nonZero === 0 && !hazards.activeGasChunks.has(ci)) {
+      throw new Error(`Invariant failed: gasChunk ${ci} is empty and dormant (should be pruned)`);
+    }
+  }
+  for (const tileIdx of hazards.foulWaterTiles) {
+    if (tileIdx < 0 || tileIdx >= grid.tileCount) {
+      throw new Error(`Invariant failed: foulWaterTiles contains out-of-bounds tile ${tileIdx}`);
+    }
+    if (
+      getTileLiquidKindAt(grid, tileIdx) !== LiquidKind.WATER ||
+      getTileLiquidAt(grid, tileIdx) === 0
+    ) {
+      throw new Error(`Invariant failed: foulWaterTiles tile ${tileIdx} has no water`);
+    }
+  }
+  for (const tileIdx of hazards.stressedRoofs.keys()) {
+    if (tileIdx < 0 || tileIdx >= grid.tileCount) {
+      throw new Error(`Invariant failed: stressedRoofs contains out-of-bounds tile ${tileIdx}`);
+    }
+  }
+  for (const tileIdx of hazards.seepingBarriers.keys()) {
+    if (tileIdx < 0 || tileIdx >= grid.tileCount) {
+      throw new Error(`Invariant failed: seepingBarriers contains out-of-bounds tile ${tileIdx}`);
+    }
+  }
+  for (const tileIdx of hazards.activeFires.keys()) {
+    if (tileIdx < 0 || tileIdx >= grid.tileCount) {
+      throw new Error(`Invariant failed: activeFires contains out-of-bounds tile ${tileIdx}`);
+    }
+  }
+  for (const uId of hazards.acousticallyWokenUnits.keys()) {
+    if (uId <= NO_UNIT || uId >= units.nextId || getU8(units.columns.alive, uId) === 0) {
+      throw new Error(`Invariant failed: acousticallyWokenUnits contains invalid/dead unit ${uId}`);
     }
   }
 }

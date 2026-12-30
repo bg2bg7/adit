@@ -754,6 +754,15 @@ export function inspectCursorTile(
     if (aquiferKind === 1) parts.push("AQUIFER:LIGHT");
     else if (aquiferKind === 2) parts.push("AQUIFER:HEAVY");
     if (prioritySeal) parts.push("PRIORITY_SEAL");
+    if (cell.gasType === 1) parts.push("GAS:FIREDAMP");
+    else if (cell.gasType === 2) parts.push("GAS:CHOKEDAMP");
+    else if (cell.gasType === 3) parts.push("GAS:MAGMA_FUME");
+    else if (cell.gasType === 4) parts.push("SPORES");
+    if ((cell.hazardFlags & 0x01) !== 0) parts.push("ROOF:STRESSED");
+    if ((cell.hazardFlags & 0x02) !== 0) parts.push("SEEPING");
+    if ((cell.hazardFlags & 0x04) !== 0) parts.push("FOUL");
+    if ((cell.hazardFlags & 0x08) !== 0) parts.push("HOT");
+    else if ((cell.hazardFlags & 0x10) !== 0) parts.push("WARM");
     parts.push(`STRATUM:${stratumName}`);
   }
   return {

@@ -412,7 +412,10 @@ export function buildFrameGeometry(
       if (cell.liquidDepth > 0) {
         const fillH = Math.max(2, Math.round((th * Math.min(7, cell.liquidDepth)) / 7));
         const isMagma = cell.liquidKind === 2;
-        const fluidColor = dimColor(pal(tileset, isMagma ? 12 : 9), cell.depthOffset);
+        const isFoul = !isMagma && (cell.hazardFlags & 0x04) !== 0;
+        const fluidColor: RgbaColor = isFoul
+          ? dimColor([92, 138, 52, 200], cell.depthOffset)
+          : dimColor(pal(tileset, isMagma ? 12 : 9), cell.depthOffset);
         pushSolidRect(
           mapBatch,
           px,
@@ -422,7 +425,7 @@ export function buildFrameGeometry(
           fluidColor[0],
           fluidColor[1],
           fluidColor[2],
-          isMagma ? 215 : 190,
+          isMagma ? 215 : isFoul ? 205 : 190,
         );
         layerCounts.fluid += 1;
       }
@@ -697,6 +700,50 @@ export function buildFrameGeometry(
           }
           layerCounts.overlays += 1;
         }
+      }
+    }
+  }
+
+  // Phase 10: Revealed-only environmental & physical hazard overlays (gas, spores, roof stress, seeping, thermal bleed).
+  for (let row = 0; row < snapshot.viewRows; row++) {
+    for (let col = 0; col < snapshot.viewCols; col++) {
+      const cell = decodeSnapshotCell(snapshot, col, row);
+      if ((cell.tileMeta & 0x01) === 0) continue;
+      if (cell.gasType === 0 && cell.hazardFlags === 0) continue;
+      const px = col * tw;
+      const py = row * th;
+
+      if (cell.gasType > 0) {
+        const alpha = 60 + Math.min(3, cell.gasDensityLevel) * 25;
+        const gc: RgbaColor =
+          cell.gasType === 1
+            ? [235, 195, 65, alpha] // FIREDAMP
+            : cell.gasType === 2
+              ? [125, 110, 145, alpha] // CHOKEDAMP
+              : cell.gasType === 3
+                ? [230, 95, 50, alpha] // MAGMA_FUME
+                : [165, 95, 225, alpha]; // SPORES
+        pushQuad(mapBatch, px, py, tw, th, 0x7e, gc[0], gc[1], gc[2], gc[3]);
+        layerCounts.overlays += 1;
+      }
+      if ((cell.hazardFlags & 0x01) !== 0) {
+        // ROOF_STRESSED warning dust/crack overlay
+        pushQuad(mapBatch, px, py, tw, th, 0x21, 235, 185, 75, 190);
+        layerCounts.overlays += 1;
+      }
+      if ((cell.hazardFlags & 0x02) !== 0) {
+        // BARRIER_SEEPING overlay
+        pushQuad(mapBatch, px, py, tw, th, 0xf7, 80, 180, 255, 200);
+        layerCounts.overlays += 1;
+      }
+      if ((cell.hazardFlags & 0x08) !== 0) {
+        // THERMAL_HOT conductive bleed
+        pushSolidRect(mapBatch, px, py, tw, th, 245, 96, 48, 72);
+        layerCounts.overlays += 1;
+      } else if ((cell.hazardFlags & 0x10) !== 0) {
+        // THERMAL_WARM geothermal heating
+        pushSolidRect(mapBatch, px, py, tw, th, 235, 160, 72, 42);
+        layerCounts.overlays += 1;
       }
     }
   }
@@ -1360,6 +1407,19 @@ export function buildFrameGeometry(
     line(`Mode:${ui.mode}  Desig:${snapshot.meta.designatedCount}`, cyan);
     if (activeBreaches.length > 0) {
       line(`Breaches: ${activeBreaches.length} ACTIVE`, [255, 96, 64, 255]);
+    }
+    const haz = snapshot.meta.hazardSummary;
+    if (
+      haz !== undefined &&
+      (haz.activeGasTiles > 0 ||
+        haz.stressedRoofTiles > 0 ||
+        haz.seepingTiles > 0 ||
+        haz.foulLiquidTiles > 0)
+    ) {
+      line(
+        `Hazards: Gas:${haz.activeGasTiles} Str:${haz.stressedRoofTiles} Seep:${haz.seepingTiles} Foul:${haz.foulLiquidTiles}`,
+        [255, 148, 64, 255],
+      );
     }
 
     const insp = inspectCursorTile(snapshot, ui.cursorX, ui.cursorY, raws);

@@ -603,6 +603,116 @@ export function appendSimEventAnnouncements(
         });
         break;
       }
+      case "GasExplosion":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "ALERT",
+          category: "HAZARD",
+          text: `Firedamp blast at (${ev.x},${ev.y},${ev.z})! ${ev.affectedUnits} unit(s) caught in shockwave`,
+          x: ev.x,
+          y: ev.y,
+          z: ev.z,
+        });
+        break;
+      case "FireSmothered":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "INFO",
+          category: "HAZARD",
+          text: `Fire smothered by oxygen starvation at (${ev.x},${ev.y},${ev.z})`,
+          x: ev.x,
+          y: ev.y,
+          z: ev.z,
+        });
+        break;
+      case "RoofStressWarning":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "WARN",
+          category: "HAZARD",
+          text: `Ceiling creaking and shedding dust at (${ev.x},${ev.y},${ev.z}) (~${ev.ticksRemaining} ticks)`,
+          x: ev.x,
+          y: ev.y,
+          z: ev.z,
+        });
+        break;
+      case "RoofCollapsed":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "ALERT",
+          category: "HAZARD",
+          text: `Localized cave-in at (${ev.x},${ev.y},${ev.z})! ${ev.injuredUnits} unit(s) struck`,
+          x: ev.x,
+          y: ev.y,
+          z: ev.z,
+        });
+        break;
+      case "AcousticAlert":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "WARN",
+          category: "HAZARD",
+          text: `Echoes from ${ev.sourceKind.toLowerCase()} woke ${ev.wokenUnitIds.length} creature(s) near (${ev.x},${ev.y},${ev.z})`,
+          x: ev.x,
+          y: ev.y,
+          z: ev.z,
+        });
+        break;
+      case "BarrierSeeping":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "WARN",
+          category: "HAZARD",
+          text: `Barrier seeping under head pressure ${ev.headPressure} at (${ev.x},${ev.y},${ev.z})!`,
+          x: ev.x,
+          y: ev.y,
+          z: ev.z,
+        });
+        break;
+      case "BarrierRuptured":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "ALERT",
+          category: "HAZARD",
+          text: `Hydrostatic pressure ruptured barrier at (${ev.x},${ev.y},${ev.z})!`,
+          x: ev.x,
+          y: ev.y,
+          z: ev.z,
+        });
+        break;
+      case "SporesReleased":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "WARN",
+          category: "HAZARD",
+          text: `Cavern fungal spores drifting from breach at (${ev.x},${ev.y},${ev.z})`,
+          x: ev.x,
+          y: ev.y,
+          z: ev.z,
+        });
+        break;
+      case "PoolFouled":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "WARN",
+          category: "HAZARD",
+          text: `Stagnant pool fouled (${ev.tileCount} tiles) at (${ev.x},${ev.y},${ev.z})`,
+          x: ev.x,
+          y: ev.y,
+          z: ev.z,
+        });
+        break;
+      case "PoolPurified":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "INFO",
+          category: "HAZARD",
+          text: `Foul water purified (${ev.method.toLowerCase()}) at (${ev.x},${ev.y},${ev.z})`,
+          x: ev.x,
+          y: ev.y,
+          z: ev.z,
+        });
+        break;
       case "TileMined":
       case "TileSmoothed":
       case "TerrainConstructed":

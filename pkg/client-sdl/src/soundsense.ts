@@ -144,6 +144,20 @@ export function formatTickEventForSoundSense(event: TickEvent): string | null {
       return `Fortress coin economy activated for ${event.citizenCount} citizens.`;
     case "CavernBreached":
       return `Cavern breached! ${event.exposedTiles} tiles exposed (${event.hostilesSpotted} hostiles spotted).`;
+    case "GasExplosion":
+      return `Firedamp explosion rocked (${event.x},${event.y},${event.z})!`;
+    case "RoofStressWarning":
+      return `Ceiling creaking with dust at (${event.x},${event.y},${event.z}).`;
+    case "RoofCollapsed":
+      return `Cave-in collapsed at (${event.x},${event.y},${event.z})!`;
+    case "BarrierSeeping":
+      return `Barrier seeping under pressure at (${event.x},${event.y},${event.z}).`;
+    case "BarrierRuptured":
+      return `Floodgate or wall ruptured under pressure at (${event.x},${event.y},${event.z})!`;
+    case "AcousticAlert":
+      return `Subterranean predators stirred by ${event.sourceKind} noise.`;
+    case "SporesReleased":
+      return `Cavern spores released at (${event.x},${event.y},${event.z}).`;
     default:
       return null;
   }

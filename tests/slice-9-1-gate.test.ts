@@ -279,8 +279,8 @@ describe("Phase 9 Slice 9.1 — Bulk Material Logistics Exit Gate", () => {
     // Staging tile cleans up automatically upon blueprint completion.
     expect(bulkWorld.stagingTiles.size).toBe(0);
 
-    // Verify V9 mid-run save/reload parity and determinism.
-    expect(SIM_SCHEMA_VERSION).toBe(9);
+    // Verify V10 mid-run save/reload parity and determinism.
+    expect(SIM_SCHEMA_VERSION).toBe(10);
     expect(midSaveBytes).not.toBeNull();
     if (midSaveBytes !== null) {
       const reloaded = deserializeWorld(midSaveBytes, createStarterRawRegistry());

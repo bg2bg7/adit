@@ -1412,13 +1412,18 @@ function findSapperBreachTarget(
         world.raws,
         asWorkshopTypeId(getU16(world.buildings.columns.workshopTypeId, bId)),
       );
-      if (ws.kind !== "BARRIER" && !ws.isDoor) continue;
+      const isSupportProp = ws.code === "TIMBER_PROP" || ws.code === "MASONRY_PILLAR";
+      if (ws.kind !== "BARRIER" && !ws.isDoor && !isSupportProp) continue;
       const bx = getU16(world.buildings.columns.originX, bId);
       const by = getU16(world.buildings.columns.originY, bId);
       const bz = getU16(world.buildings.columns.originZ, bId);
       if (bz !== hz) continue;
       const bt = coordsToIndex(world.grid, bx, by, bz);
-      if ((getTileFlags(world.grid, bx, by, bz) & TileFlag.BARRIER_BLOCKS_MOVE) === 0) continue;
+      if (
+        !isSupportProp &&
+        (getTileFlags(world.grid, bx, by, bz) & TileFlag.BARRIER_BLOCKS_MOVE) === 0
+      )
+        continue;
       const d = Math.abs(bx - hx) + Math.abs(by - hy);
       if (d > 24) continue;
       for (const [dx, dy] of [

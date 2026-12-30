@@ -589,3 +589,35 @@ requiresSmoothedFloor = false
 blocksMovement = false
 isDoor = false
 labor = "MECHANICS"
+
+[[workshop]]
+id = "TIMBER_PROP"
+name = "Timber Prop"
+kind = "FURNITURE"
+width = 1
+height = 1
+glyph = "I"
+buildTicks = 5
+buildItemCodes = ["LOG"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "CARPENTRY"
+
+[[workshop]]
+id = "MASONRY_PILLAR"
+name = "Masonry Pillar"
+kind = "FURNITURE"
+width = 1
+height = 1
+glyph = "O"
+buildTicks = 8
+buildItemCodes = ["BLOCK", "BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = true
+isDoor = false
+labor = "MASONRY"

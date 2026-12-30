@@ -46,6 +46,10 @@ export const ThoughtKind = {
   RESCUED_ALLY: 23,
   SEASONAL_FESTIVAL: 24,
   BONDED_FRIEND: 25,
+  SPORE_SICKNESS: 26,
+  DRANK_FOUL_WATER: 27,
+  CAVE_IN_SHOCK: 28,
+  SUFFOCATING: 29,
 } as const;
 export type ThoughtKind = (typeof ThoughtKind)[keyof typeof ThoughtKind];
 

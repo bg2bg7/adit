@@ -71,6 +71,8 @@ import type {
   EconomyPolicy,
   EngagementLeash,
   FormationKind,
+  GasType,
+  HazardSummary,
   HitZone,
   JobKind,
   LiquidKind,
@@ -349,6 +351,13 @@ export interface ReadonlyWorldView {
   getActiveFluidChunkCount(): number;
   getActiveTempTileCount(): number;
   getActiveAquiferTileCount(): number;
+  getActiveHazardChunkCount(): number;
+  getTileGasType(x: number, y: number, z: number): GasType;
+  getTileGasDensity(x: number, y: number, z: number): number;
+  getTileRoofStress(x: number, y: number, z: number): number;
+  isTileSeeping(x: number, y: number, z: number): boolean;
+  isTileFoulLiquid(x: number, y: number, z: number): boolean;
+  getHazardSummary(): HazardSummary;
   getConstructionPlanCount(): number;
   listIdleUnits(): readonly UnitId[];
   listUnits(): readonly UnitSnapshot[];
@@ -2260,6 +2269,66 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
     getActiveAquiferTileCount(): number {
       return world.activeAquiferTiles.size;
     },
+    getActiveHazardChunkCount(): number {
+      return world.hazards.activeGasChunks.size;
+    },
+    getTileGasType(x: number, y: number, z: number): GasType {
+      if (x < 0 || y < 0 || z < 0 || x >= width || y >= height || z >= depth) {
+        return 0 as GasType;
+      }
+      const cx = x >> 4;
+      const cy = y >> 4;
+      const cz = z >> 4;
+      const ci = cx + cy * world.grid.chunksX + cz * world.grid.chunksX * world.grid.chunksY;
+      const buf = world.hazards.gasChunks.get(ci);
+      if (buf === undefined) return 0 as GasType;
+      const off = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+      if ((buf.gasDensity[off] ?? 0) === 0) return 0 as GasType;
+      return (buf.gasType[off] ?? 0) as GasType;
+    },
+    getTileGasDensity(x: number, y: number, z: number): number {
+      if (x < 0 || y < 0 || z < 0 || x >= width || y >= height || z >= depth) return 0;
+      const cx = x >> 4;
+      const cy = y >> 4;
+      const cz = z >> 4;
+      const ci = cx + cy * world.grid.chunksX + cz * world.grid.chunksX * world.grid.chunksY;
+      const buf = world.hazards.gasChunks.get(ci);
+      if (buf === undefined) return 0;
+      const off = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+      return buf.gasDensity[off] ?? 0;
+    },
+    getTileRoofStress(x: number, y: number, z: number): number {
+      if (x < 0 || y < 0 || z < 0 || x >= width || y >= height || z >= depth) return 0;
+      const idx = asTileIndex(x + y * width + z * width * height);
+      const entry = world.hazards.stressedRoofs.get(idx);
+      if (entry === undefined) return 0;
+      return Math.max(1, entry.collapseAtTick - world.tick);
+    },
+    isTileSeeping(x: number, y: number, z: number): boolean {
+      if (x < 0 || y < 0 || z < 0 || x >= width || y >= height || z >= depth) return false;
+      const idx = asTileIndex(x + y * width + z * width * height);
+      return world.hazards.seepingBarriers.has(idx);
+    },
+    isTileFoulLiquid(x: number, y: number, z: number): boolean {
+      if (x < 0 || y < 0 || z < 0 || x >= width || y >= height || z >= depth) return false;
+      const idx = asTileIndex(x + y * width + z * width * height);
+      return world.hazards.foulWaterTiles.has(idx);
+    },
+    getHazardSummary(): HazardSummary {
+      let activeGasTiles = 0;
+      for (const buf of world.hazards.gasChunks.values()) {
+        for (let i = 0; i < buf.gasDensity.length; i++) {
+          if ((buf.gasDensity[i] ?? 0) > 0) activeGasTiles++;
+        }
+      }
+      return Object.freeze({
+        activeGasTiles,
+        stressedRoofTiles: world.hazards.stressedRoofs.size,
+        seepingTiles: world.hazards.seepingBarriers.size,
+        foulLiquidTiles: world.hazards.foulWaterTiles.size,
+        activeHazardChunks: world.hazards.activeGasChunks.size,
+      });
+    },
     getConstructionPlanCount(): number {
       return world.constructions.size;
     },
@@ -3081,6 +3150,8 @@ export type {
   EconomyPolicy,
   EngagementLeash,
   FormationKind,
+  GasType,
+  HazardSummary,
   HitZone,
   JobKind,
   LiquidKind,

@@ -28,6 +28,7 @@ import {
   getTileShapeAt,
   getTileStratumLayer,
   getTileStratumLayerAt,
+  getTileTemperature,
   getTileTemperatureAt,
   inBounds,
   indexToX,
@@ -40,6 +41,8 @@ import {
   setTileLiquid,
   setTileTemperatureAt,
   TEMP_AMBIENT,
+  TEMP_BOIL,
+  TEMP_FIRE,
   TEMP_FREEZE,
   TEMP_IGNITE,
   TEMP_MAGMA,
@@ -47,6 +50,16 @@ import {
   TileShape,
   type VoxelGrid,
 } from "./grid";
+import {
+  addTileGas,
+  emitAcousticPulse,
+  evaluateHydrostaticPressureAt,
+  GasType,
+  getTileGasDensity,
+  getTileGasType,
+  purifyWaterTile,
+  setTileGas,
+} from "./hazards";
 import type { SimEvent, WorldState } from "./sim";
 import { getU8, getU16 } from "./soa/access";
 import { BuildingStatus, getBuildingAtTile } from "./stores/buildings";
@@ -297,9 +310,12 @@ export function setWorldLiquid(
   const nextDepth = getTileLiquid(world.grid, x, y, z);
   const nextKind = getTileLiquidKind(world.grid, x, y, z);
   if (prevDepth !== nextDepth || prevKind !== nextKind) {
+    const idx = coordsToIndex(world.grid, x, y, z);
+    if (nextDepth === 0 || nextKind !== LiquidKind.WATER) {
+      world.hazards.foulWaterTiles.delete(idx);
+    }
     wakeFluidAt(world, x, y, z);
     if (nextKind === LiquidKind.MAGMA || prevKind === LiquidKind.MAGMA) {
-      const idx = coordsToIndex(world.grid, x, y, z);
       if (nextKind === LiquidKind.MAGMA && nextDepth > 0) {
         setTileTemperatureAt(world.grid, idx, TEMP_MAGMA);
       }
@@ -574,6 +590,25 @@ function stepScrewPumps(world: WorldState, events: SimEvent[], callbacks: FluidC
     const outZ = oz;
     if (!canTileHoldFluid(world, outX, outY, outZ)) continue;
 
+    // Phase 10 (#25): active screw pumps emit periodic acoustic pulses.
+    if (world.tick % 20 === 0) {
+      emitAcousticPulse(world, ox, oy, oz, 14, "PUMP", events);
+    }
+
+    // Phase 10 (#23): screw pump acts as a ventilation blower, pushing gas from intake/origin to output.
+    const blowGasFrom = (sx: number, sy: number, sz: number): void => {
+      const gType = getTileGasType(world, sx, sy, sz);
+      const gDensity = getTileGasDensity(world, sx, sy, sz);
+      if (gType === GasType.NONE || gDensity <= 0) return;
+      const push = Math.min(gDensity, 24);
+      setTileGas(world, sx, sy, sz, gType, gDensity - push);
+      if ((getTileFlags(world.grid, outX, outY, outZ) & TileFlag.OUTSIDE) === 0) {
+        addTileGas(world, outX, outY, outZ, gType, push);
+      }
+    };
+    blowGasFrom(ox, oy, oz - 1);
+    blowGasFrom(ox, oy, oz);
+
     const inDepth = getTileLiquid(world.grid, ox, oy, oz - 1);
     const inKind = getTileLiquidKind(world.grid, ox, oy, oz - 1);
     if (inDepth <= 0 || inKind === LiquidKind.NONE) continue;
@@ -591,9 +626,30 @@ function stepScrewPumps(world: WorldState, events: SimEvent[], callbacks: FluidC
     }
 
     if (outDepth >= 7) continue;
+    const inTileIdx = coordsToIndex(world.grid, ox, oy, oz - 1);
+    const outTileIdx = coordsToIndex(world.grid, outX, outY, outZ);
+    const intakeWasFoul = world.hazards.foulWaterTiles.has(inTileIdx);
     const transfer = Math.min(2, inDepth, 7 - outDepth);
     setWorldLiquid(world, ox, oy, oz - 1, inDepth - transfer, inKind);
     setWorldLiquid(world, outX, outY, outZ, outDepth + transfer, inKind);
+    // Phase 10 (#27): screw pump filters foul water into clean output.
+    if (
+      inKind === LiquidKind.WATER &&
+      (intakeWasFoul || world.hazards.foulWaterTiles.has(outTileIdx))
+    ) {
+      world.hazards.foulWaterTiles.delete(outTileIdx);
+      if (intakeWasFoul) {
+        events.push({
+          kind: "PoolPurified",
+          tick: world.tick,
+          tileIndex: outTileIdx,
+          x: outX,
+          y: outY,
+          z: outZ,
+          method: "PUMPED",
+        });
+      }
+    }
   }
 }
 
@@ -725,6 +781,16 @@ export function stepFluids(world: WorldState, events: SimEvent[], callbacks: Flu
             if (depth === 0) continue;
           }
 
+          // 5.5 Phase 10 (#26): Hydrostatic head pressure check on full vertical columns (head >= 3).
+          if (
+            depth === 7 &&
+            z + 2 < grid.depth &&
+            getTileLiquid(grid, x, y, z + 1) === 7 &&
+            getTileLiquid(grid, x, y, z + 2) === 7
+          ) {
+            evaluateHydrostaticPressureAt(world, x, y, z, kind, events);
+          }
+
           // 6. Depth-1 water evaporation (stays awake until evaporated; skipped beside active aquifers).
           if (kind === LiquidKind.WATER && depth === 1) {
             if (!isAdjacentToActiveAquifer(world, x, y, z)) {
@@ -774,23 +840,48 @@ export function stepTemperatures(
     const liquid = getTileLiquidAt(grid, tileIdx);
     const lKind = getTileLiquidKindAt(grid, tileIdx);
 
+    const CONDUCTION_DROP_WALL = 450;
+    const CONDUCTION_DROP_OPEN = 550;
+    const selfIsWall = getTileShapeAt(grid, tileIdx) === TileShape.SOLID_WALL;
+    const hasActiveFire = world.hazards.activeFires.has(tileIdx);
+
     let target = TEMP_AMBIENT;
     if (lKind === LiquidKind.MAGMA && liquid > 0) {
       target = TEMP_MAGMA;
-    } else if (world.surfaceFreezeActive && (flags & TileFlag.OUTSIDE) !== 0) {
-      target = TEMP_FREEZE;
+    } else if (hasActiveFire) {
+      target = TEMP_FIRE;
     } else {
+      if (world.surfaceFreezeActive && (flags & TileFlag.OUTSIDE) !== 0) {
+        target = TEMP_FREEZE;
+      }
+      // Phase 10 (#28): 1-3 tile solid-wall conductive thermal gradient.
+      // From TEMP_MAGMA (2500): dist 1 -> 2050, dist 2 -> 1600, dist 3 -> 1150, dist 4 -> 700 <= 1000 (stops).
       for (const [dx, dy, dz] of DIRS_6) {
         const nx = x + dx;
         const ny = y + dy;
         const nz = z + dz;
         if (!inBounds(grid, nx, ny, nz)) continue;
+        if (!isTileRevealed(grid, nx, ny, nz)) continue;
         if (
           getTileLiquid(grid, nx, ny, nz) > 0 &&
           getTileLiquidKind(grid, nx, ny, nz) === LiquidKind.MAGMA
         ) {
-          target = TEMP_IGNITE;
-          break;
+          const magmaConduct = selfIsWall ? TEMP_MAGMA - CONDUCTION_DROP_WALL : TEMP_IGNITE;
+          if (magmaConduct > target) {
+            target = magmaConduct;
+          }
+          continue;
+        }
+        const nTemp = getTileTemperature(grid, nx, ny, nz);
+        if (nTemp > TEMP_AMBIENT) {
+          const drop =
+            selfIsWall || getTileShape(grid, nx, ny, nz) === TileShape.SOLID_WALL
+              ? CONDUCTION_DROP_WALL
+              : CONDUCTION_DROP_OPEN;
+          const cand = nTemp - drop;
+          if (cand > target) {
+            target = cand;
+          }
         }
       }
     }
@@ -803,6 +894,32 @@ export function stepTemperatures(
     } else if (cur > target) {
       next = Math.max(target, cur - 100);
       setTileTemperatureAt(grid, tileIdx, next);
+    }
+
+    if (next !== cur) {
+      if (world.tickDiagnostics !== undefined) {
+        world.tickDiagnostics.thermalConductionUpdates++;
+      }
+      for (const [dx, dy, dz] of DIRS_6) {
+        const nx = x + dx;
+        const ny = y + dy;
+        const nz = z + dz;
+        if (!inBounds(grid, nx, ny, nz)) continue;
+        if (!isTileRevealed(grid, nx, ny, nz)) continue;
+        const nTemp = getTileTemperature(grid, nx, ny, nz);
+        const drop =
+          selfIsWall || getTileShape(grid, nx, ny, nz) === TileShape.SOLID_WALL
+            ? CONDUCTION_DROP_WALL
+            : CONDUCTION_DROP_OPEN;
+        if (next - drop > nTemp || (cur > next && nTemp > TEMP_AMBIENT)) {
+          world.activeTempTiles.add(coordsToIndex(grid, nx, ny, nz));
+        }
+      }
+    }
+
+    // Phase 10 (#27): Boiling purifies foul water.
+    if (next >= TEMP_BOIL && world.hazards.foulWaterTiles.has(tileIdx)) {
+      purifyWaterTile(world, tileIdx, "BOILED", events);
     }
 
     let burningItemRemains = false;
@@ -827,10 +944,19 @@ export function stepTemperatures(
             callbacks.damageUnitFromHeat(world, asUnitId(rawId), 10, events);
           }
         }
+      } else if (world.tick % 10 === 0) {
+        // Non-magma thermal-bleed heat hazard.
+        const uc = world.units.columns;
+        for (let rawId = 1; rawId < world.units.nextId; rawId++) {
+          if (getU8(uc.alive, rawId) === 0) continue;
+          if (uc.tileIndex[rawId] === tileIdx) {
+            callbacks.damageUnitFromHeat(world, asUnitId(rawId), 3, events);
+          }
+        }
       }
     }
 
-    if (next === target && !burningItemRemains) {
+    if (next === target && !burningItemRemains && !hasActiveFire) {
       world.activeTempTiles.delete(tileIdx);
     }
   }

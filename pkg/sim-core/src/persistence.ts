@@ -17,6 +17,7 @@ import {
   type ItemTypeId,
   type JobId,
   type MaterialClass,
+  NO_WORKSHOP_TYPE,
   type RawRegistry,
   requireCreatureTypeId,
   requireItemTypeId,
@@ -37,6 +38,7 @@ import {
   StratumLayer,
   setTileDesignationAt,
 } from "./grid";
+import { createHazardState, type GasChunkBuffer } from "./hazards";
 import {
   type ArtifactEntry,
   createMoodAndArtifactStore,
@@ -167,6 +169,7 @@ const SectionTag = {
   SURFACE_PLANTS: 26,
   BULK_LOGISTICS: 27,
   SOCIAL_AND_ATMOSPHERE: 28,
+  HAZARDS: 29,
 } as const;
 
 function weatherToCode(weather: WeatherKind): number {
@@ -183,7 +186,7 @@ function codeToWeather(code: number): WeatherKind {
 
 export function hashWorld(world: WorldState): string {
   const h = createHasher64();
-  hashString(h, "ADIT_WORLD_V9");
+  hashString(h, "ADIT_WORLD_V10");
   hashU32(h, world.schemaVersion);
   hashU32(h, world.tick);
   hashU32(h, world.grid.width);
@@ -675,6 +678,77 @@ export function hashWorld(world: WorldState): string {
     for (let i = 0; i < MAX_SOCIAL_RIVALS; i++) {
       hashU32(h, getU32(world.social.rivals, rBase + i));
     }
+  }
+
+  // Sparse environmental & physical hazards (Phase 10 V10)
+  const { hazards } = world;
+  const activeGas = [...hazards.activeGasChunks].sort((a, b) => a - b);
+  hashU32(h, activeGas.length);
+  for (const ci of activeGas) {
+    hashU32(h, ci);
+  }
+  const gasChunkKeys = [...hazards.gasChunks.keys()].sort((a, b) => a - b);
+  hashU32(h, gasChunkKeys.length);
+  for (const ci of gasChunkKeys) {
+    const buf = hazards.gasChunks.get(ci);
+    if (buf === undefined) continue;
+    hashU32(h, ci);
+    let nonZero = 0;
+    for (let i = 0; i < CHUNK_VOLUME; i++) {
+      if ((buf.gasDensity[i] ?? 0) > 0) nonZero++;
+    }
+    hashU32(h, nonZero);
+    for (let i = 0; i < CHUNK_VOLUME; i++) {
+      const d = buf.gasDensity[i] ?? 0;
+      if (d > 0) {
+        hashU32(h, i);
+        hashU32(h, buf.gasType[i] ?? 0);
+        hashU32(h, d);
+      }
+    }
+  }
+  const fireKeys = [...hazards.activeFires.keys()].sort((a, b) => a - b);
+  hashU32(h, fireKeys.length);
+  for (const tIdx of fireKeys) {
+    hashU32(h, tIdx);
+    hashU32(h, hazards.activeFires.get(tIdx) ?? 0);
+  }
+  const roofKeys = [...hazards.stressedRoofs.keys()].sort((a, b) => a - b);
+  hashU32(h, roofKeys.length);
+  for (const tIdx of roofKeys) {
+    const e = hazards.stressedRoofs.get(tIdx);
+    if (e === undefined) continue;
+    hashU32(h, tIdx);
+    hashU32(h, e.collapseAtTick);
+    hashU32(h, e.span);
+    hashU32(h, e.ceilingMaterialId);
+    hashU32(h, e.lastWarnTick);
+  }
+  const seepKeys = [...hazards.seepingBarriers.keys()].sort((a, b) => a - b);
+  hashU32(h, seepKeys.length);
+  for (const tIdx of seepKeys) {
+    const e = hazards.seepingBarriers.get(tIdx);
+    if (e === undefined) continue;
+    hashU32(h, tIdx);
+    hashU32(h, e.headPressure);
+    hashU32(h, e.ruptureAtTick);
+    hashU32(h, e.liquidKind);
+    hashU32(h, e.sourceTile);
+  }
+  const foulKeys = [...hazards.foulWaterTiles].sort((a, b) => a - b);
+  hashU32(h, foulKeys.length);
+  for (const tIdx of foulKeys) {
+    hashU32(h, tIdx);
+  }
+  const wokenKeys = [...hazards.acousticallyWokenUnits.keys()].sort((a, b) => a - b);
+  hashU32(h, wokenKeys.length);
+  for (const uId of wokenKeys) {
+    const e = hazards.acousticallyWokenUnits.get(uId);
+    if (e === undefined) continue;
+    hashU32(h, uId);
+    hashU32(h, e.targetTile);
+    hashU32(h, e.wokenAtTick);
+    hashU32(h, e.expiresAtTick);
   }
 
   return finalizeHasher64Hex(h);
@@ -1378,6 +1452,78 @@ export function serializeWorld(world: WorldState): Uint8Array {
       for (let i = 0; i < MAX_SOCIAL_RIVALS; i++) {
         writeU32(s, getU32(world.social.rivals, rBase + i));
       }
+    }
+  });
+
+  writeTlvSection(w, SectionTag.HAZARDS, (s) => {
+    const { hazards } = world;
+    const activeGas = [...hazards.activeGasChunks].sort((a, b) => a - b);
+    writeU32(s, activeGas.length);
+    for (const ci of activeGas) {
+      writeU32(s, ci);
+    }
+    const gasChunkKeys = [...hazards.gasChunks.keys()].sort((a, b) => a - b);
+    writeU32(s, gasChunkKeys.length);
+    for (const ci of gasChunkKeys) {
+      const buf = hazards.gasChunks.get(ci);
+      if (buf === undefined) continue;
+      writeU32(s, ci);
+      let nonZero = 0;
+      for (let i = 0; i < CHUNK_VOLUME; i++) {
+        if ((buf.gasDensity[i] ?? 0) > 0) nonZero++;
+      }
+      writeU32(s, nonZero);
+      for (let i = 0; i < CHUNK_VOLUME; i++) {
+        const d = buf.gasDensity[i] ?? 0;
+        if (d > 0) {
+          writeU32(s, i);
+          writeU8(s, buf.gasType[i] ?? 0);
+          writeU8(s, d);
+        }
+      }
+    }
+    const fireKeys = [...hazards.activeFires.keys()].sort((a, b) => a - b);
+    writeU32(s, fireKeys.length);
+    for (const tIdx of fireKeys) {
+      writeU32(s, tIdx);
+      writeU32(s, hazards.activeFires.get(tIdx) ?? 0);
+    }
+    const roofKeys = [...hazards.stressedRoofs.keys()].sort((a, b) => a - b);
+    writeU32(s, roofKeys.length);
+    for (const tIdx of roofKeys) {
+      const e = hazards.stressedRoofs.get(tIdx);
+      if (e === undefined) continue;
+      writeU32(s, tIdx);
+      writeU32(s, e.collapseAtTick);
+      writeU32(s, e.span);
+      writeU32(s, e.ceilingMaterialId);
+      writeU32(s, e.lastWarnTick);
+    }
+    const seepKeys = [...hazards.seepingBarriers.keys()].sort((a, b) => a - b);
+    writeU32(s, seepKeys.length);
+    for (const tIdx of seepKeys) {
+      const e = hazards.seepingBarriers.get(tIdx);
+      if (e === undefined) continue;
+      writeU32(s, tIdx);
+      writeU8(s, e.headPressure);
+      writeU32(s, e.ruptureAtTick);
+      writeU8(s, e.liquidKind);
+      writeU32(s, e.sourceTile);
+    }
+    const foulKeys = [...hazards.foulWaterTiles].sort((a, b) => a - b);
+    writeU32(s, foulKeys.length);
+    for (const tIdx of foulKeys) {
+      writeU32(s, tIdx);
+    }
+    const wokenKeys = [...hazards.acousticallyWokenUnits.keys()].sort((a, b) => a - b);
+    writeU32(s, wokenKeys.length);
+    for (const uId of wokenKeys) {
+      const e = hazards.acousticallyWokenUnits.get(uId);
+      if (e === undefined) continue;
+      writeU32(s, uId);
+      writeU32(s, e.targetTile);
+      writeU32(s, e.wokenAtTick);
+      writeU32(s, e.expiresAtTick);
     }
   });
 
@@ -2325,6 +2471,88 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     }
   }
 
+  const hazards = createHazardState();
+  const hazardsPayload = sections.get(SectionTag.HAZARDS);
+  if (hazardsPayload !== undefined) {
+    const hr = createReader(hazardsPayload);
+    const activeGasCount = readU32(hr);
+    for (let i = 0; i < activeGasCount; i++) {
+      hazards.activeGasChunks.add(readU32(hr));
+    }
+    const gasChunkCount = readU32(hr);
+    for (let i = 0; i < gasChunkCount; i++) {
+      const ci = readU32(hr);
+      const nonZeroCount = readU32(hr);
+      const buf: GasChunkBuffer = {
+        gasType: new Uint8Array(CHUNK_VOLUME),
+        gasDensity: new Uint8Array(CHUNK_VOLUME),
+      };
+      for (let j = 0; j < nonZeroCount; j++) {
+        const off = readU32(hr);
+        const gType = readU8(hr);
+        const gDensity = readU8(hr);
+        buf.gasType[off] = gType;
+        buf.gasDensity[off] = gDensity;
+      }
+      hazards.gasChunks.set(ci, buf);
+    }
+    const fireCount = readU32(hr);
+    for (let i = 0; i < fireCount; i++) {
+      const tIdx = asTileIndex(readU32(hr));
+      const fuel = readU32(hr);
+      hazards.activeFires.set(tIdx, fuel);
+    }
+    const roofCount = readU32(hr);
+    for (let i = 0; i < roofCount; i++) {
+      const tIdx = asTileIndex(readU32(hr));
+      const collapseAtTick = readU32(hr);
+      const span = readU32(hr);
+      const ceilingMaterialId = asMaterialId(readU32(hr));
+      const lastWarnTick = readU32(hr);
+      hazards.stressedRoofs.set(tIdx, {
+        collapseAtTick,
+        span,
+        ceilingMaterialId,
+        lastWarnTick,
+      });
+    }
+    const seepCount = readU32(hr);
+    for (let i = 0; i < seepCount; i++) {
+      const tIdx = asTileIndex(readU32(hr));
+      const headPressure = readU8(hr);
+      const ruptureAtTick = readU32(hr);
+      const liquidKind = readU8(hr) as LiquidKind;
+      const sourceTile = asTileIndex(readU32(hr));
+      hazards.seepingBarriers.set(tIdx, {
+        headPressure,
+        ruptureAtTick,
+        liquidKind,
+        sourceTile,
+      });
+    }
+    const foulCount = readU32(hr);
+    for (let i = 0; i < foulCount; i++) {
+      hazards.foulWaterTiles.add(asTileIndex(readU32(hr)));
+    }
+    const wokenCount = readU32(hr);
+    for (let i = 0; i < wokenCount; i++) {
+      const uId = asUnitId(readU32(hr));
+      const targetTile = asTileIndex(readU32(hr));
+      const wokenAtTick = readU32(hr);
+      const expiresAtTick = readU32(hr);
+      hazards.acousticallyWokenUnits.set(uId, {
+        targetTile,
+        wokenAtTick,
+        expiresAtTick,
+      });
+    }
+    if (hr.offset !== hr.bytes.byteLength) {
+      throw new Error(
+        `Unexpected trailing bytes in HAZARDS section (${hr.bytes.byteLength - hr.offset})`,
+      );
+    }
+  }
+
   const world: WorldState = {
     schemaVersion,
     tick,
@@ -2381,6 +2609,7 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     thoughts,
     moods,
     social,
+    hazards,
     fortressRenown,
     festivalTicksRemaining,
     weather,
@@ -2439,6 +2668,8 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     eggMaterialId: requireMaterialId(raws, "EGG_MAT"),
     silverMaterialId: requireMaterialId(raws, "SILVER"),
     goldMaterialId: requireMaterialId(raws, "GOLD"),
+    timberPropWorkshopTypeId: raws.workshopTypeIdByCode["TIMBER_PROP"] ?? NO_WORKSHOP_TYPE,
+    masonryPillarWorkshopTypeId: raws.workshopTypeIdByCode["MASONRY_PILLAR"] ?? NO_WORKSHOP_TYPE,
   };
 
   const actualHashHex = hashWorld(world);
