@@ -1761,13 +1761,18 @@ export function handleKeyInput(
     return { commands, actions };
   }
 
-  // LOOK mode tile-stack cycling (intercepted before global Tab handler).
-  if (ui.mode === "LOOK" && (key === "Tab" || key === "." || key === ",")) {
+  // LOOK mode tile-stack cycling (intercepted before global Tab and speed handlers).
+  if (
+    ui.mode === "LOOK" &&
+    (key === "Tab" || key === "." || key === "," || key === "+" || key === "-")
+  ) {
     const stack = getLookStackEntries(snapshot, ui.cursorX, ui.cursorY, raws);
     ui.lookStack = stack;
     if (stack.length > 0) {
-      const delta = key === "," ? -1 : 1;
+      const delta = key === "," || key === "-" ? -1 : 1;
       ui.lookStackIndex = (ui.lookStackIndex + delta + stack.length) % stack.length;
+    } else {
+      ui.lookStackIndex = 0;
     }
     return { commands, actions };
   }

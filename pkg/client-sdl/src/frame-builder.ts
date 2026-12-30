@@ -56,6 +56,7 @@ export interface FrameGeometry {
   readonly totalWidthPx: number;
   readonly totalHeightPx: number;
   readonly layerCounts: LayerQuadCounts;
+  readonly buildFootprintValid?: boolean;
 }
 
 export interface CoreStockSummary {
@@ -621,6 +622,7 @@ export function buildFrameGeometry(
   }
 
   // BUILD mode green/red footprint validity ghost.
+  let buildFootprintValid: boolean | undefined;
   const ghostWorkshopCode =
     ui.mode === "BUILD"
       ? (ui.selectedWorkshopCode ??
@@ -637,6 +639,7 @@ export function buildFrameGeometry(
       raws,
     );
     if (ghost !== null) {
+      buildFootprintValid = ghost.allValid;
       const wsId = raws.workshopTypeIdByCode[ghost.workshopCode];
       const wsDef = wsId !== undefined ? raws.workshopTypesById[wsId] : undefined;
       const wsGlyph = wsDef !== undefined ? wsDef.glyph.charCodeAt(0) : 0x23;
@@ -1754,5 +1757,6 @@ export function buildFrameGeometry(
     totalWidthPx,
     totalHeightPx,
     layerCounts,
+    ...(buildFootprintValid !== undefined ? { buildFootprintValid } : {}),
   };
 }

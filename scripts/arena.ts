@@ -239,10 +239,6 @@ function isSafePositiveInt(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
-function isSafeNonNegativeInt(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
 export function parseSeedBigInt(seedText: string): bigint {
   const trimmed = seedText.trim();
   let seed: bigint;
@@ -375,12 +371,9 @@ export function parseFarmManifest(tomlText: string): FarmManifest {
   }
 
   const branchAtTick = doc["branch_at_tick"];
-  if (
-    branchAtTick !== undefined &&
-    (!isSafeNonNegativeInt(branchAtTick) || branchAtTick > stopTick)
-  ) {
+  if (branchAtTick !== undefined && (!isSafePositiveInt(branchAtTick) || branchAtTick > stopTick)) {
     throw new Error(
-      `farm.toml optional field 'branch_at_tick' must be an integer in 0..${stopTick}`,
+      `farm.toml optional field 'branch_at_tick' must be an integer in 1..${stopTick}`,
     );
   }
 
@@ -1269,9 +1262,9 @@ export function branchArena(
   manifest: FarmManifest,
   options: ArenaBranchOptions,
 ): ArenaBranchResult {
-  if (!isSafeNonNegativeInt(options.atTick) || options.atTick > manifest.stop_tick) {
+  if (!isSafePositiveInt(options.atTick) || options.atTick > manifest.stop_tick) {
     throw new Error(
-      `Invalid --at-tick=${options.atTick}: must be an integer in 0..${manifest.stop_tick}`,
+      `Invalid --at-tick=${options.atTick}: must be an integer in 1..${manifest.stop_tick}`,
     );
   }
   if (!isGovernorArchetype(options.governor) || options.governor === "EXTERNAL_POLICY") {
@@ -1642,23 +1635,6 @@ function parsePositiveIntFlag(args: readonly string[], prefix: string): number |
   return undefined;
 }
 
-function parseNonNegativeIntFlag(args: readonly string[], prefix: string): number | undefined {
-  for (const arg of args) {
-    if (arg.startsWith(prefix)) {
-      const raw = arg.slice(prefix.length);
-      if (!POSITIVE_INT_FLAG_REGEX.test(raw)) {
-        throw new Error(`Invalid ${prefix.slice(0, -1)} value: "${raw}"`);
-      }
-      const parsed = Number(raw);
-      if (!Number.isSafeInteger(parsed) || parsed < 0) {
-        throw new Error(`Invalid ${prefix.slice(0, -1)} value: "${raw}"`);
-      }
-      return parsed;
-    }
-  }
-  return undefined;
-}
-
 function parseAuditEveryFlag(args: readonly string[]): number | undefined {
   return parsePositiveIntFlag(args, "--audit-every=");
 }
@@ -1826,7 +1802,7 @@ export async function runArenaCli(args: readonly string[]): Promise<void> {
       );
     }
     validateArenaCliFlags(args, 2, "branch");
-    const atTick = parseNonNegativeIntFlag(args, "--at-tick=");
+    const atTick = parsePositiveIntFlag(args, "--at-tick=");
     const governor = parseGovernorFlag(args);
     if (atTick === undefined || governor === undefined) {
       throw new Error("adit arena branch requires both --at-tick=<t> and --governor=<entry>");

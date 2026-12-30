@@ -2333,7 +2333,20 @@ export function validateCommand(raw: unknown): Command {
       if (!isFiniteInt(p["x"]) || !isFiniteInt(p["y"]) || !isFiniteInt(p["z"])) {
         throw new Error("Invalid CreateMinecartRoute track tile coordinates");
       }
-      cleanTrack.push({ x: p["x"], y: p["y"], z: p["z"] });
+      const curr = { x: p["x"], y: p["y"], z: p["z"] };
+      const prev = cleanTrack[cleanTrack.length - 1];
+      if (prev !== undefined) {
+        const dx = Math.abs(curr.x - prev.x);
+        const dy = Math.abs(curr.y - prev.y);
+        const dz = Math.abs(curr.z - prev.z);
+        const contiguous = (dz === 0 && dx + dy === 1) || (dz === 1 && dx + dy <= 1);
+        if (!contiguous) {
+          throw new Error(
+            "Invalid CreateMinecartRoute: trackTiles must form a contiguous polyline",
+          );
+        }
+      }
+      cleanTrack.push(curr);
     }
     return {
       kind: "CreateMinecartRoute",
