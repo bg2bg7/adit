@@ -1,5 +1,4 @@
 import { asMaterialId, asTileIndex, MAT_AIR, type MaterialId, type TileIndex } from "@adit/raws";
-import { getU8, getU16 } from "./soa/access";
 import { allocateColumnsFromSpecs, type ColumnSpec, type ColumnsFromSpecs } from "./soa/schema";
 
 export const CHUNK_SIZE = 16;
@@ -70,8 +69,8 @@ export type StratumLayer = (typeof StratumLayer)[keyof typeof StratumLayer];
 
 const TILE_META_AQUIFER_SHIFT = 1;
 const TILE_META_AQUIFER_MASK = 0x03 << TILE_META_AQUIFER_SHIFT;
-const TILE_META_STRATUM_SHIFT = 4;
-const TILE_META_STRATUM_MASK = 0x07 << TILE_META_STRATUM_SHIFT;
+export const TILE_META_STRATUM_SHIFT = 4;
+export const TILE_META_STRATUM_MASK = 0x07 << TILE_META_STRATUM_SHIFT;
 
 export const LiquidKind = {
   NONE: 0,
@@ -117,6 +116,13 @@ export interface VoxelGrid {
   readonly chunksX: number;
   readonly chunksY: number;
   readonly chunksZ: number;
+  readonly chunksXY: number;
+  readonly sliceArea: number;
+  readonly widthMask: number;
+  readonly widthShift: number;
+  readonly heightMask: number;
+  readonly heightShift: number;
+  readonly xyShift: number;
   readonly chunks: ChunkColumns[];
 }
 
@@ -136,7 +142,16 @@ export function createVoxelGrid(width: number, height: number, depth: number): V
   const chunksX = Math.ceil(width / CHUNK_SIZE);
   const chunksY = Math.ceil(height / CHUNK_SIZE);
   const chunksZ = Math.ceil(depth / CHUNK_SIZE);
-  const totalChunks = chunksX * chunksY * chunksZ;
+  const chunksXY = chunksX * chunksY;
+  const sliceArea = width * height;
+  const isPow2W = (width & (width - 1)) === 0;
+  const isPow2H = (height & (height - 1)) === 0;
+  const widthMask = isPow2W ? width - 1 : -1;
+  const widthShift = isPow2W ? 31 - Math.clz32(width) : 0;
+  const heightMask = isPow2H ? height - 1 : -1;
+  const heightShift = isPow2H ? 31 - Math.clz32(height) : 0;
+  const xyShift = isPow2W && isPow2H ? widthShift + heightShift : 0;
+  const totalChunks = chunksXY * chunksZ;
   const chunks: ChunkColumns[] = [];
   for (let i = 0; i < totalChunks; i++) {
     const chunk = allocateColumnsFromSpecs(CHUNK_COLUMN_SPECS, CHUNK_VOLUME);
@@ -147,10 +162,17 @@ export function createVoxelGrid(width: number, height: number, depth: number): V
     width,
     height,
     depth,
-    tileCount: width * height * depth,
+    tileCount: sliceArea * depth,
     chunksX,
     chunksY,
     chunksZ,
+    chunksXY,
+    sliceArea,
+    widthMask,
+    widthShift,
+    heightMask,
+    heightShift,
+    xyShift,
     chunks,
   };
 }
@@ -160,87 +182,74 @@ export function inBounds(grid: VoxelGrid, x: number, y: number, z: number): bool
 }
 
 export function coordsToIndex(grid: VoxelGrid, x: number, y: number, z: number): TileIndex {
-  return asTileIndex(x + y * grid.width + z * grid.width * grid.height);
+  return asTileIndex(x + y * grid.width + z * grid.sliceArea);
 }
 
 export function indexToX(grid: VoxelGrid, idx: TileIndex): number {
-  return idx % grid.width;
+  return grid.widthMask >= 0 ? idx & grid.widthMask : idx % grid.width;
 }
 
 export function indexToY(grid: VoxelGrid, idx: TileIndex): number {
-  return Math.floor(idx / grid.width) % grid.height;
+  if (grid.widthMask >= 0 && grid.heightMask >= 0) {
+    return (idx >>> grid.widthShift) & grid.heightMask;
+  }
+  return ((idx / grid.width) | 0) % grid.height;
 }
 
 export function indexToZ(grid: VoxelGrid, idx: TileIndex): number {
-  return Math.floor(idx / (grid.width * grid.height));
+  if (grid.widthMask >= 0 && grid.heightMask >= 0) {
+    return idx >>> grid.xyShift;
+  }
+  return (idx / grid.sliceArea) | 0;
 }
 
-function resolveChunkAndOffset(
-  grid: VoxelGrid,
-  x: number,
-  y: number,
-  z: number,
-): { readonly chunk: ChunkColumns; readonly offset: number } {
-  if (!inBounds(grid, x, y, z)) {
+export function chunkOffsetForCoords(x: number, y: number, z: number): number {
+  return (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+}
+
+export function getChunkAtCoords(grid: VoxelGrid, x: number, y: number, z: number): ChunkColumns {
+  if (x < 0 || x >= grid.width || y < 0 || y >= grid.height || z < 0 || z >= grid.depth) {
     throw new RangeError(
       `Tile coordinate out of bounds: (${x}, ${y}, ${z}) in ${grid.width}x${grid.height}x${grid.depth}`,
     );
   }
-  const cx = x >> 4;
-  const cy = y >> 4;
-  const cz = z >> 4;
-  const lx = x & 15;
-  const ly = y & 15;
-  const lz = z & 15;
-  const chunkIndex = cx + cy * grid.chunksX + cz * grid.chunksX * grid.chunksY;
+  const chunkIndex = (x >> 4) + (y >> 4) * grid.chunksX + (z >> 4) * grid.chunksXY;
   const chunk = grid.chunks[chunkIndex];
   if (chunk === undefined) {
     throw new RangeError(`Missing chunk index ${chunkIndex}`);
   }
-  const offset = lx + (ly << 4) + (lz << 8);
-  return { chunk, offset };
-}
-
-function resolveByIndex(
-  grid: VoxelGrid,
-  idx: TileIndex,
-): {
-  readonly chunk: ChunkColumns;
-  readonly offset: number;
-  readonly x: number;
-  readonly y: number;
-  readonly z: number;
-} {
-  const x = indexToX(grid, idx);
-  const y = indexToY(grid, idx);
-  const z = indexToZ(grid, idx);
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  return { chunk, offset, x, y, z };
+  return chunk;
 }
 
 export function getTileShape(grid: VoxelGrid, x: number, y: number, z: number): TileShape {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  return getU8(chunk.tileShape, offset) as TileShape;
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return (chunk.tileShape[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0) as TileShape;
 }
 
 export function getTileShapeAt(grid: VoxelGrid, idx: TileIndex): TileShape {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  return getU8(chunk.tileShape, offset) as TileShape;
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return (chunk.tileShape[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0) as TileShape;
 }
 
 export function getTileMaterial(grid: VoxelGrid, x: number, y: number, z: number): MaterialId {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  return asMaterialId(getU16(chunk.materialId, offset));
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return asMaterialId(chunk.materialId[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0);
 }
 
 export function getTileMaterialAt(grid: VoxelGrid, idx: TileIndex): MaterialId {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  return asMaterialId(getU16(chunk.materialId, offset));
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return asMaterialId(chunk.materialId[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0);
 }
 
 export function getTileLiquid(grid: VoxelGrid, x: number, y: number, z: number): number {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  return getU8(chunk.liquidDepth, offset);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return chunk.liquidDepth[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0;
 }
 
 export function getTileDesignation(
@@ -249,58 +258,89 @@ export function getTileDesignation(
   y: number,
   z: number,
 ): DesignationFlag {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  return getU8(chunk.designationFlags, offset) as DesignationFlag;
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return (chunk.designationFlags[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ??
+    0) as DesignationFlag;
 }
 
 export function getTileDesignationAt(grid: VoxelGrid, idx: TileIndex): DesignationFlag {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  return getU8(chunk.designationFlags, offset) as DesignationFlag;
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return (chunk.designationFlags[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ??
+    0) as DesignationFlag;
 }
 
 export function setTileDesignationAt(grid: VoxelGrid, idx: TileIndex, flag: DesignationFlag): void {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  chunk.designationFlags[offset] = flag;
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  chunk.designationFlags[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] = flag;
 }
 
 export function getTileFlags(grid: VoxelGrid, x: number, y: number, z: number): number {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  return getU8(chunk.tileFlags, offset);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return chunk.tileFlags[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0;
 }
 
 export function getTileFlagsAt(grid: VoxelGrid, idx: TileIndex): number {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  return getU8(chunk.tileFlags, offset);
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return chunk.tileFlags[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0;
 }
 
 export function setTileFlagsAt(grid: VoxelGrid, idx: TileIndex, flags: number): void {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  chunk.tileFlags[offset] = flags & 0xff;
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  chunk.tileFlags[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] = flags & 0xff;
 }
 
 export function getTileMeta(grid: VoxelGrid, x: number, y: number, z: number): number {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  return getU8(chunk.tileMeta, offset);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return chunk.tileMeta[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0;
 }
 
 export function getTileMetaAt(grid: VoxelGrid, idx: TileIndex): number {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  return getU8(chunk.tileMeta, offset);
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return chunk.tileMeta[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0;
 }
 
 export function setTileMetaAt(grid: VoxelGrid, idx: TileIndex, meta: number): void {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  chunk.tileMeta[offset] = meta & 0xff;
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  chunk.tileMeta[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] = meta & 0xff;
 }
 
 export function isTileRevealed(grid: VoxelGrid, x: number, y: number, z: number): boolean {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  return (getU8(chunk.tileMeta, offset) & TileMetaFlag.REVEALED) !== 0;
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return (
+    ((chunk.tileMeta[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0) &
+      TileMetaFlag.REVEALED) !==
+    0
+  );
 }
 
 export function isTileRevealedAt(grid: VoxelGrid, idx: TileIndex): boolean {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  return (getU8(chunk.tileMeta, offset) & TileMetaFlag.REVEALED) !== 0;
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return (
+    ((chunk.tileMeta[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0) &
+      TileMetaFlag.REVEALED) !==
+    0
+  );
 }
 
 export function setTileRevealed(
@@ -310,26 +350,36 @@ export function setTileRevealed(
   z: number,
   revealed: boolean,
 ): void {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  const cur = getU8(chunk.tileMeta, offset);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  const offset = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+  const cur = chunk.tileMeta[offset] ?? 0;
   chunk.tileMeta[offset] = revealed ? cur | TileMetaFlag.REVEALED : cur & ~TileMetaFlag.REVEALED;
 }
 
 export function setTileRevealedAt(grid: VoxelGrid, idx: TileIndex, revealed: boolean): void {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  const cur = getU8(chunk.tileMeta, offset);
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  const offset = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+  const cur = chunk.tileMeta[offset] ?? 0;
   chunk.tileMeta[offset] = revealed ? cur | TileMetaFlag.REVEALED : cur & ~TileMetaFlag.REVEALED;
 }
 
 export function getTileAquifer(grid: VoxelGrid, x: number, y: number, z: number): AquiferKind {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  return ((getU8(chunk.tileMeta, offset) & TILE_META_AQUIFER_MASK) >>>
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  const offset = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+  return (((chunk.tileMeta[offset] ?? 0) & TILE_META_AQUIFER_MASK) >>>
     TILE_META_AQUIFER_SHIFT) as AquiferKind;
 }
 
 export function getTileAquiferAt(grid: VoxelGrid, idx: TileIndex): AquiferKind {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  return ((getU8(chunk.tileMeta, offset) & TILE_META_AQUIFER_MASK) >>>
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  const offset = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+  return (((chunk.tileMeta[offset] ?? 0) & TILE_META_AQUIFER_MASK) >>>
     TILE_META_AQUIFER_SHIFT) as AquiferKind;
 }
 
@@ -340,27 +390,43 @@ export function setTileAquifer(
   z: number,
   kind: AquiferKind,
 ): void {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  const cur = getU8(chunk.tileMeta, offset);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  const offset = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+  const cur = chunk.tileMeta[offset] ?? 0;
   chunk.tileMeta[offset] =
     (cur & ~TILE_META_AQUIFER_MASK) | ((kind & 0x03) << TILE_META_AQUIFER_SHIFT);
 }
 
 export function setTileAquiferAt(grid: VoxelGrid, idx: TileIndex, kind: AquiferKind): void {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  const cur = getU8(chunk.tileMeta, offset);
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  const offset = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+  const cur = chunk.tileMeta[offset] ?? 0;
   chunk.tileMeta[offset] =
     (cur & ~TILE_META_AQUIFER_MASK) | ((kind & 0x03) << TILE_META_AQUIFER_SHIFT);
 }
 
 export function isTilePrioritySeal(grid: VoxelGrid, x: number, y: number, z: number): boolean {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  return (getU8(chunk.tileMeta, offset) & TileMetaFlag.PRIORITY_SEAL) !== 0;
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return (
+    ((chunk.tileMeta[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0) &
+      TileMetaFlag.PRIORITY_SEAL) !==
+    0
+  );
 }
 
 export function isTilePrioritySealAt(grid: VoxelGrid, idx: TileIndex): boolean {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  return (getU8(chunk.tileMeta, offset) & TileMetaFlag.PRIORITY_SEAL) !== 0;
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return (
+    ((chunk.tileMeta[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0) &
+      TileMetaFlag.PRIORITY_SEAL) !==
+    0
+  );
 }
 
 export function setTilePrioritySeal(
@@ -370,16 +436,21 @@ export function setTilePrioritySeal(
   z: number,
   priority: boolean,
 ): void {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  const cur = getU8(chunk.tileMeta, offset);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  const offset = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+  const cur = chunk.tileMeta[offset] ?? 0;
   chunk.tileMeta[offset] = priority
     ? cur | TileMetaFlag.PRIORITY_SEAL
     : cur & ~TileMetaFlag.PRIORITY_SEAL;
 }
 
 export function setTilePrioritySealAt(grid: VoxelGrid, idx: TileIndex, priority: boolean): void {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  const cur = getU8(chunk.tileMeta, offset);
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  const offset = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+  const cur = chunk.tileMeta[offset] ?? 0;
   chunk.tileMeta[offset] = priority
     ? cur | TileMetaFlag.PRIORITY_SEAL
     : cur & ~TileMetaFlag.PRIORITY_SEAL;
@@ -391,14 +462,19 @@ export function getTileStratumLayer(
   y: number,
   z: number,
 ): StratumLayer {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  return ((getU8(chunk.tileMeta, offset) & TILE_META_STRATUM_MASK) >>>
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  const offset = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+  return (((chunk.tileMeta[offset] ?? 0) & TILE_META_STRATUM_MASK) >>>
     TILE_META_STRATUM_SHIFT) as StratumLayer;
 }
 
 export function getTileStratumLayerAt(grid: VoxelGrid, idx: TileIndex): StratumLayer {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  return ((getU8(chunk.tileMeta, offset) & TILE_META_STRATUM_MASK) >>>
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  const offset = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+  return (((chunk.tileMeta[offset] ?? 0) & TILE_META_STRATUM_MASK) >>>
     TILE_META_STRATUM_SHIFT) as StratumLayer;
 }
 
@@ -409,27 +485,43 @@ export function setTileStratumLayer(
   z: number,
   layer: StratumLayer,
 ): void {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  const cur = getU8(chunk.tileMeta, offset);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  const offset = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+  const cur = chunk.tileMeta[offset] ?? 0;
   chunk.tileMeta[offset] =
     (cur & ~TILE_META_STRATUM_MASK) | ((layer & 0x07) << TILE_META_STRATUM_SHIFT);
 }
 
 export function setTileStratumLayerAt(grid: VoxelGrid, idx: TileIndex, layer: StratumLayer): void {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  const cur = getU8(chunk.tileMeta, offset);
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  const offset = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+  const cur = chunk.tileMeta[offset] ?? 0;
   chunk.tileMeta[offset] =
     (cur & ~TILE_META_STRATUM_MASK) | ((layer & 0x07) << TILE_META_STRATUM_SHIFT);
 }
 
 export function isTileFortOwned(grid: VoxelGrid, x: number, y: number, z: number): boolean {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  return (getU8(chunk.tileMeta, offset) & TileMetaFlag.FORT_OWNED) !== 0;
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return (
+    ((chunk.tileMeta[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0) &
+      TileMetaFlag.FORT_OWNED) !==
+    0
+  );
 }
 
 export function isTileFortOwnedAt(grid: VoxelGrid, idx: TileIndex): boolean {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  return (getU8(chunk.tileMeta, offset) & TileMetaFlag.FORT_OWNED) !== 0;
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return (
+    ((chunk.tileMeta[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0) &
+      TileMetaFlag.FORT_OWNED) !==
+    0
+  );
 }
 
 export function setTileFortOwned(
@@ -439,25 +531,33 @@ export function setTileFortOwned(
   z: number,
   owned: boolean,
 ): void {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  const cur = getU8(chunk.tileMeta, offset);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  const offset = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+  const cur = chunk.tileMeta[offset] ?? 0;
   chunk.tileMeta[offset] = owned ? cur | TileMetaFlag.FORT_OWNED : cur & ~TileMetaFlag.FORT_OWNED;
 }
 
 export function setTileFortOwnedAt(grid: VoxelGrid, idx: TileIndex, owned: boolean): void {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  const cur = getU8(chunk.tileMeta, offset);
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  const offset = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+  const cur = chunk.tileMeta[offset] ?? 0;
   chunk.tileMeta[offset] = owned ? cur | TileMetaFlag.FORT_OWNED : cur & ~TileMetaFlag.FORT_OWNED;
 }
 
 export function getTileSpatter(grid: VoxelGrid, x: number, y: number, z: number): SpatterFlag {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  return getU8(chunk.spatterFlag, offset) as SpatterFlag;
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return (chunk.spatterFlag[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0) as SpatterFlag;
 }
 
 export function getTileSpatterAt(grid: VoxelGrid, idx: TileIndex): SpatterFlag {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  return getU8(chunk.spatterFlag, offset) as SpatterFlag;
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return (chunk.spatterFlag[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0) as SpatterFlag;
 }
 
 export function setTileSpatter(
@@ -467,33 +567,45 @@ export function setTileSpatter(
   z: number,
   spatter: SpatterFlag,
 ): void {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  chunk.spatterFlag[offset] = spatter;
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  chunk.spatterFlag[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] = spatter;
 }
 
 export function getTileLiquidKind(grid: VoxelGrid, x: number, y: number, z: number): LiquidKind {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  return getU8(chunk.liquidKind, offset) as LiquidKind;
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return (chunk.liquidKind[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0) as LiquidKind;
 }
 
 export function getTileLiquidKindAt(grid: VoxelGrid, idx: TileIndex): LiquidKind {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  return getU8(chunk.liquidKind, offset) as LiquidKind;
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return (chunk.liquidKind[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0) as LiquidKind;
 }
 
 export function getTileTemperature(grid: VoxelGrid, x: number, y: number, z: number): number {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  return getU16(chunk.temperature, offset);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return chunk.temperature[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0;
 }
 
 export function getTileTemperatureAt(grid: VoxelGrid, idx: TileIndex): number {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  return getU16(chunk.temperature, offset);
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return chunk.temperature[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0;
 }
 
 export function setTileTemperatureAt(grid: VoxelGrid, idx: TileIndex, temp: number): void {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  chunk.temperature[offset] = Math.max(0, Math.min(65535, temp | 0));
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  chunk.temperature[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] = Math.max(
+    0,
+    Math.min(65535, temp | 0),
+  );
 }
 
 export function setTileLiquid(
@@ -504,9 +616,10 @@ export function setTileLiquid(
   depth: number,
   kind: LiquidKind = LiquidKind.WATER,
 ): void {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  const shape = getU8(chunk.tileShape, offset) as TileShape;
-  const flags = getU8(chunk.tileFlags, offset);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  const offset = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+  const shape = (chunk.tileShape[offset] ?? 0) as TileShape;
+  const flags = chunk.tileFlags[offset] ?? 0;
   const clamped = Math.max(0, Math.min(7, depth | 0));
   if (
     shape === TileShape.SOLID_WALL ||
@@ -522,39 +635,44 @@ export function setTileLiquid(
 }
 
 export function getTileLiquidAt(grid: VoxelGrid, idx: TileIndex): number {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  return getU8(chunk.liquidDepth, offset);
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  return chunk.liquidDepth[(x & 15) + ((y & 15) << 4) + ((z & 15) << 8)] ?? 0;
 }
 
 export function isWalkableShape(shape: TileShape): boolean {
-  return (
-    shape === TileShape.FLOOR ||
-    shape === TileShape.RAMP_UP ||
-    shape === TileShape.STAIR_UP ||
-    shape === TileShape.STAIR_DOWN ||
-    shape === TileShape.STAIR_UP_DOWN
-  );
+  return shape >= TileShape.FLOOR;
 }
 
 export function isTileWalkable(grid: VoxelGrid, x: number, y: number, z: number): boolean {
-  if (!inBounds(grid, x, y, z)) return false;
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
-  const flags = getU8(chunk.tileFlags, offset);
+  if (x < 0 || x >= grid.width || y < 0 || y >= grid.height || z < 0 || z >= grid.depth) {
+    return false;
+  }
+  const chunk = grid.chunks[(x >> 4) + (y >> 4) * grid.chunksX + (z >> 4) * grid.chunksXY];
+  if (chunk === undefined) return false;
+  const offset = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+  const flags = chunk.tileFlags[offset] ?? 0;
   if ((flags & TileFlag.BARRIER_BLOCKS_MOVE) !== 0) return false;
-  const shape = getU8(chunk.tileShape, offset) as TileShape;
+  const shape = (chunk.tileShape[offset] ?? 0) as TileShape;
   return (
-    isWalkableShape(shape) ||
+    shape >= TileShape.FLOOR ||
     (shape === TileShape.OPEN_SPACE && (flags & TileFlag.BRIDGE_FLOOR) !== 0)
   );
 }
 
 export function isTileWalkableAt(grid: VoxelGrid, idx: TileIndex): boolean {
-  const { chunk, offset } = resolveByIndex(grid, idx);
-  const flags = getU8(chunk.tileFlags, offset);
+  const x = indexToX(grid, idx);
+  const y = indexToY(grid, idx);
+  const z = indexToZ(grid, idx);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  const offset = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+  const flags = chunk.tileFlags[offset] ?? 0;
   if ((flags & TileFlag.BARRIER_BLOCKS_MOVE) !== 0) return false;
-  const shape = getU8(chunk.tileShape, offset) as TileShape;
+  const shape = (chunk.tileShape[offset] ?? 0) as TileShape;
   return (
-    isWalkableShape(shape) ||
+    shape >= TileShape.FLOOR ||
     (shape === TileShape.OPEN_SPACE && (flags & TileFlag.BRIDGE_FLOOR) !== 0)
   );
 }
@@ -568,7 +686,8 @@ export function setTileGeometry(
   materialId: MaterialId,
   naturalFlag?: boolean,
 ): void {
-  const { chunk, offset } = resolveChunkAndOffset(grid, x, y, z);
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  const offset = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
   chunk.tileShape[offset] = shape;
 
   if (shape === TileShape.OPEN_SPACE) {
@@ -577,7 +696,7 @@ export function setTileGeometry(
     chunk.materialId[offset] = materialId;
   }
 
-  let flags = getU8(chunk.tileFlags, offset);
+  let flags = chunk.tileFlags[offset] ?? 0;
   if (shape === TileShape.SOLID_WALL) {
     flags |= TileFlag.BLOCKS_SIGHT;
     chunk.liquidDepth[offset] = 0;
@@ -593,15 +712,16 @@ export function setTileGeometry(
   chunk.tileFlags[offset] = flags;
 
   // Keep HAS_RAMP_BELOW synchronized on the tile directly above (x, y, z + 1)
-  if (inBounds(grid, x, y, z + 1)) {
-    const above = resolveChunkAndOffset(grid, x, y, z + 1);
-    let aboveFlags = getU8(above.chunk.tileFlags, above.offset);
+  if (z + 1 < grid.depth) {
+    const aboveChunk = getChunkAtCoords(grid, x, y, z + 1);
+    const aboveOffset = (x & 15) + ((y & 15) << 4) + (((z + 1) & 15) << 8);
+    let aboveFlags = aboveChunk.tileFlags[aboveOffset] ?? 0;
     if (shape === TileShape.RAMP_UP) {
       aboveFlags |= TileFlag.HAS_RAMP_BELOW;
     } else {
       aboveFlags &= ~TileFlag.HAS_RAMP_BELOW;
     }
-    above.chunk.tileFlags[above.offset] = aboveFlags;
+    aboveChunk.tileFlags[aboveOffset] = aboveFlags;
   }
 }
 

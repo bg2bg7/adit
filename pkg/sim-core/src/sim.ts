@@ -6191,6 +6191,8 @@ function findStockpileDestinationForItem(
   fromTile: TileIndex,
   hasDesiredCountStockpiles = true,
   hasActiveVerticalLogistics = true,
+  hasHospitalChests = true,
+  hasMarketZones = true,
 ): HaulDestination | null {
   const itemTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, itemId));
   // Ledger currency invariant: minted COIN Vault Reserve stacks are NEVER hauled.
@@ -6292,24 +6294,28 @@ function findStockpileDestinationForItem(
     }
   }
 
-  // Do not pull medical supplies out of a stocked hospital chest.
-  if (isHospitalSupplyItemType(world, itemTypeId) && isTileHospitalChest(world, itemTile)) {
-    return null;
+  if (hasHospitalChests) {
+    // Do not pull medical supplies out of a stocked hospital chest.
+    if (isHospitalSupplyItemType(world, itemTypeId) && isTileHospitalChest(world, itemTile)) {
+      return null;
+    }
+
+    // Prefer stocking unstocked hospital chests before general stockpiles.
+    const hospitalDest = findHospitalChestDestination(world, itemId, regionId, fromTile);
+    if (hospitalDest !== null) {
+      return { destTile: hospitalDest, buildingId: NO_BUILDING, isUnreservedDest: false };
+    }
   }
 
-  // Prefer stocking unstocked hospital chests before general stockpiles.
-  const hospitalDest = findHospitalChestDestination(world, itemId, regionId, fromTile);
-  if (hospitalDest !== null) {
-    return { destTile: hospitalDest, buildingId: NO_BUILDING, isUnreservedDest: false };
-  }
-
-  // Keep unrestricted market goods stocked inside Market zones when available.
-  if (isMarketGoodItem(world, itemId) && isTileInZoneRole(world, itemTile, ZoneRole.MARKET)) {
-    return null;
-  }
-  const marketDest = findMarketDestination(world, itemId, regionId, fromTile);
-  if (marketDest !== null) {
-    return { destTile: marketDest, buildingId: NO_BUILDING, isUnreservedDest: false };
+  if (hasMarketZones) {
+    // Keep unrestricted market goods stocked inside Market zones when available.
+    if (isMarketGoodItem(world, itemId) && isTileInZoneRole(world, itemTile, ZoneRole.MARKET)) {
+      return null;
+    }
+    const marketDest = findMarketDestination(world, itemId, regionId, fromTile);
+    if (marketDest !== null) {
+      return { destTile: marketDest, buildingId: NO_BUILDING, isUnreservedDest: false };
+    }
   }
 
   // Priority 3: DesiredCount pull-target stockpiles.
@@ -7659,24 +7665,27 @@ function assignJobs(world: WorldState): void {
   const queuedWorkshops: BuildingId[] = [];
   const leverTargets: BuildingId[] = [];
   let hasHospitalChests = false;
+  let hasAnyHospitalChest = false;
   const bc = world.buildings.columns;
   for (let rawId = 1; rawId < world.buildings.nextId; rawId++) {
     const bId = asBuildingId(rawId);
     if (getU8(bc.alive, bId) === 0) continue;
-    if (isResourceReserved(world.reservations, ResourceKind.BUILDING, bId)) continue;
     const status = getU8(bc.status, bId) as BuildingStatus;
-    if (status === BuildingStatus.PLANNED_READY) {
-      readyBuildings.push(bId);
-    } else if (status === BuildingStatus.COMPLETE) {
+    const isReservedBuilding = isResourceReserved(world.reservations, ResourceKind.BUILDING, bId);
+    if (status === BuildingStatus.COMPLETE) {
       const wsId = asWorkshopTypeId(getU16(bc.workshopTypeId, bId));
-      if (wsId === world.leverWorkshopTypeId && getU8(bc.pullRequested, bId) === 1) {
-        leverTargets.push(bId);
-      }
       if (getWorkshopTypeDef(world.raws, wsId).code === "CHEST_BUILDING") {
         const center = getBuildingCenterTile(world.buildings, world.grid, bId);
         if (isTileInZoneRole(world, center, ZoneRole.HOSPITAL)) {
-          hasHospitalChests = true;
+          hasAnyHospitalChest = true;
+          if (!isReservedBuilding) {
+            hasHospitalChests = true;
+          }
         }
+      }
+      if (isReservedBuilding) continue;
+      if (wsId === world.leverWorkshopTypeId && getU8(bc.pullRequested, bId) === 1) {
+        leverTargets.push(bId);
       }
       if (getU8(bc.cropReady, bId) === 1) {
         harvestFarms.push(bId);
@@ -7686,6 +7695,8 @@ function assignJobs(world: WorldState): void {
           queuedWorkshops.push(bId);
         }
       }
+    } else if (!isReservedBuilding && status === BuildingStatus.PLANNED_READY) {
+      readyBuildings.push(bId);
     }
   }
 
@@ -7744,6 +7755,9 @@ function assignJobs(world: WorldState): void {
     }
     haulCandidates.sort((a, b) => a - b);
   }
+
+  let miningReachableRegions: Set<RegionId> | null = null;
+  const noHaulDestByRegion = new Map<RegionId, Set<ItemId>>();
 
   for (const unitId of idleCitizens) {
     const unitTile = asTileIndex(getU32(uc.tileIndex, unitId));
@@ -7976,7 +7990,23 @@ function assignJobs(world: WorldState): void {
       } else if (cand.category === "LEVER") {
         assigned = tryAssignPullLever(world, unitId, unitTile, unitRegion, leverTargets);
       } else if (cand.category === "MINE") {
-        assigned = tryAssignMining(world, unitId, unitTile, unitRegion, miningTargets);
+        if (miningReachableRegions === null) {
+          miningReachableRegions = new Set<RegionId>();
+          for (let i = 0; i < miningTargets.length; i++) {
+            const t = miningTargets[i];
+            if (t === undefined) continue;
+            const workTiles = findMiningWorkTiles(world.grid, t);
+            for (let j = 0; j < workTiles.length; j++) {
+              const wt = workTiles[j];
+              if (wt === undefined) continue;
+              const r = getTileRegion(world.regions, wt);
+              if (r !== NO_REGION) miningReachableRegions.add(r);
+            }
+          }
+        }
+        if (miningReachableRegions.has(unitRegion)) {
+          assigned = tryAssignMining(world, unitId, unitTile, unitRegion, miningTargets);
+        }
       } else if (cand.category === "CHOP_TREE") {
         assigned = tryAssignChopTree(world, unitId, unitTile, unitRegion, chopTreeTargets);
       } else if (cand.category === "GATHER_PLANT") {
@@ -8006,6 +8036,9 @@ function assignJobs(world: WorldState): void {
           haulCandidates,
           hasDesiredCountStockpiles,
           hasActiveVerticalLogistics,
+          hasAnyHospitalChest,
+          hasMarketZones,
+          noHaulDestByRegion,
         );
       }
     }
@@ -8014,6 +8047,39 @@ function assignJobs(world: WorldState): void {
       tryAssignGuildhallVisit(world, unitId, unitTile, unitRegion);
     }
   }
+}
+
+function insertTopKTile(
+  topTiles: TileIndex[],
+  topDists: number[],
+  k: number,
+  tile: TileIndex,
+  dist: number,
+): void {
+  const len = topTiles.length;
+  if (len === k) {
+    const lastD = topDists[k - 1] ?? 0x7fffffff;
+    const lastT = topTiles[k - 1] ?? asTileIndex(0x7fffffff);
+    if (dist > lastD || (dist === lastD && tile >= lastT)) return;
+  }
+  let pos = len < k ? len : k - 1;
+  if (len < k) {
+    topTiles.push(tile);
+    topDists.push(dist);
+  }
+  while (pos > 0) {
+    const prevD = topDists[pos - 1] ?? 0;
+    const prevT = topTiles[pos - 1] ?? asTileIndex(0);
+    if (dist < prevD || (dist === prevD && tile < prevT)) {
+      topTiles[pos] = prevT;
+      topDists[pos] = prevD;
+      pos -= 1;
+    } else {
+      break;
+    }
+  }
+  topTiles[pos] = tile;
+  topDists[pos] = dist;
 }
 
 function tryAssignMining(
@@ -8037,22 +8103,22 @@ function tryAssignMining(
     );
     if (pickItemId === NO_ITEM) return false;
     pickTile = asTileIndex(getItemLocationTarget(world.placement, pickItemId));
-    pickPath = findPath3D(world.grid, world.regions, unitTile, pickTile, world.pathScratch);
-    if (pickPath === null) return false;
   }
 
   const origin = pickTile ?? unitTile;
-  // Sort by Manhattan distance from origin so miners take nearby tiles first.
-  const ordered = miningTargets
-    .filter((t) => !isResourceReserved(world.reservations, ResourceKind.TILE, t))
-    .map((t) => ({ tile: t, dist: manhattan3D(world.grid, origin, t) }))
-    .sort((a, b) => a.dist - b.dist || a.tile - b.tile);
+  // Select top-4 targets by Manhattan distance from origin without full sort allocations.
+  const topTiles: TileIndex[] = [];
+  const topDists: number[] = [];
+  for (let i = 0; i < miningTargets.length; i++) {
+    const t = miningTargets[i];
+    if (t === undefined) continue;
+    if (isResourceReserved(world.reservations, ResourceKind.TILE, t)) continue;
+    insertTopKTile(topTiles, topDists, 4, t, manhattan3D(world.grid, origin, t));
+  }
 
-  const attempts = Math.min(4, ordered.length);
-  for (let i = 0; i < attempts; i++) {
-    const entry = ordered[i];
-    if (entry === undefined) continue;
-    const targetTile = entry.tile;
+  for (let i = 0; i < topTiles.length; i++) {
+    const targetTile = topTiles[i];
+    if (targetTile === undefined) continue;
     const desig = getTileDesignationAt(world.grid, targetTile);
     if (
       desig === DesignationFlag.NONE ||
@@ -8064,6 +8130,11 @@ function tryAssignMining(
     }
     const workChoice = chooseReachableWorkTile(world, origin, targetTile);
     if (workChoice === null) continue;
+
+    if (!hasTool && pickTile !== undefined && pickPath === null) {
+      pickPath = findPath3D(world.grid, world.regions, unitTile, pickTile, world.pathScratch);
+      if (pickPath === null) return false;
+    }
 
     const jobId = allocateJob(world);
     if (!reserveResource(world.reservations, jobId, ResourceKind.TILE, targetTile)) {
@@ -8125,28 +8196,34 @@ function tryAssignChopTree(
     axeItemId = findClosestFreeItemOfTypeInRegion(world, world.axeItemTypeId, unitRegion, unitTile);
     if (axeItemId === NO_ITEM) return false;
     axeTile = asTileIndex(getItemLocationTarget(world.placement, axeItemId));
-    axePath = findPath3D(world.grid, world.regions, unitTile, axeTile, world.pathScratch);
-    if (axePath === null) return false;
   }
 
   const origin = axeTile ?? unitTile;
-  const ordered = chopTreeTargets
-    .filter(
-      (t) =>
-        !isResourceReserved(world.reservations, ResourceKind.TILE, t) &&
-        getTileRegion(world.regions, t) === unitRegion &&
-        world.surfacePlants.get(t)?.kind === SurfacePlantKind.TREE,
-    )
-    .map((t) => ({ tile: t, dist: manhattan3D(world.grid, origin, t) }))
-    .sort((a, b) => a.dist - b.dist || a.tile - b.tile);
+  const topTiles: TileIndex[] = [];
+  const topDists: number[] = [];
+  for (let i = 0; i < chopTreeTargets.length; i++) {
+    const t = chopTreeTargets[i];
+    if (t === undefined) continue;
+    if (
+      isResourceReserved(world.reservations, ResourceKind.TILE, t) ||
+      getTileRegion(world.regions, t) !== unitRegion ||
+      world.surfacePlants.get(t)?.kind !== SurfacePlantKind.TREE
+    ) {
+      continue;
+    }
+    insertTopKTile(topTiles, topDists, 4, t, manhattan3D(world.grid, origin, t));
+  }
 
-  const attempts = Math.min(4, ordered.length);
-  for (let i = 0; i < attempts; i++) {
-    const entry = ordered[i];
-    if (entry === undefined) continue;
-    const targetTile = entry.tile;
+  for (let i = 0; i < topTiles.length; i++) {
+    const targetTile = topTiles[i];
+    if (targetTile === undefined) continue;
     const pathToTree = findPath3D(world.grid, world.regions, origin, targetTile, world.pathScratch);
     if (pathToTree === null) continue;
+
+    if (!hasTool && axeTile !== undefined && axePath === null) {
+      axePath = findPath3D(world.grid, world.regions, unitTile, axeTile, world.pathScratch);
+      if (axePath === null) return false;
+    }
 
     const jobId = allocateJob(world);
     if (!reserveResource(world.reservations, jobId, ResourceKind.TILE, targetTile)) {
@@ -8197,21 +8274,24 @@ function tryAssignGatherPlant(
   unitRegion: RegionId,
   gatherPlantTargets: TileIndex[],
 ): boolean {
-  const ordered = gatherPlantTargets
-    .filter(
-      (t) =>
-        !isResourceReserved(world.reservations, ResourceKind.TILE, t) &&
-        getTileRegion(world.regions, t) === unitRegion &&
-        world.surfacePlants.get(t)?.kind === SurfacePlantKind.SHRUB,
-    )
-    .map((t) => ({ tile: t, dist: manhattan3D(world.grid, unitTile, t) }))
-    .sort((a, b) => a.dist - b.dist || a.tile - b.tile);
+  const topTiles: TileIndex[] = [];
+  const topDists: number[] = [];
+  for (let i = 0; i < gatherPlantTargets.length; i++) {
+    const t = gatherPlantTargets[i];
+    if (t === undefined) continue;
+    if (
+      isResourceReserved(world.reservations, ResourceKind.TILE, t) ||
+      getTileRegion(world.regions, t) !== unitRegion ||
+      world.surfacePlants.get(t)?.kind !== SurfacePlantKind.SHRUB
+    ) {
+      continue;
+    }
+    insertTopKTile(topTiles, topDists, 4, t, manhattan3D(world.grid, unitTile, t));
+  }
 
-  const attempts = Math.min(4, ordered.length);
-  for (let i = 0; i < attempts; i++) {
-    const entry = ordered[i];
-    if (entry === undefined) continue;
-    const targetTile = entry.tile;
+  for (let i = 0; i < topTiles.length; i++) {
+    const targetTile = topTiles[i];
+    if (targetTile === undefined) continue;
     const path = findPath3D(world.grid, world.regions, unitTile, targetTile, world.pathScratch);
     if (path === null) continue;
 
@@ -8249,24 +8329,29 @@ function tryAssignSmoothing(
   unitRegion: RegionId,
   smoothTargets: TileIndex[],
 ): boolean {
-  const ordered = smoothTargets
-    .filter((t) => {
-      if (isResourceReserved(world.reservations, ResourceKind.TILE, t)) return false;
-      if (getTileShapeAt(world.grid, t) === TileShape.SOLID_WALL) {
-        return findMiningWorkTiles(world.grid, t).some(
+  const topTiles: TileIndex[] = [];
+  const topDists: number[] = [];
+  for (let i = 0; i < smoothTargets.length; i++) {
+    const t = smoothTargets[i];
+    if (t === undefined) continue;
+    if (isResourceReserved(world.reservations, ResourceKind.TILE, t)) continue;
+    if (getTileShapeAt(world.grid, t) === TileShape.SOLID_WALL) {
+      if (
+        !findMiningWorkTiles(world.grid, t).some(
           (wt) => getTileRegion(world.regions, wt) === unitRegion,
-        );
+        )
+      ) {
+        continue;
       }
-      return getTileRegion(world.regions, t) === unitRegion;
-    })
-    .map((t) => ({ tile: t, dist: manhattan3D(world.grid, unitTile, t) }))
-    .sort((a, b) => a.dist - b.dist || a.tile - b.tile);
+    } else if (getTileRegion(world.regions, t) !== unitRegion) {
+      continue;
+    }
+    insertTopKTile(topTiles, topDists, 3, t, manhattan3D(world.grid, unitTile, t));
+  }
 
-  const attempts = Math.min(3, ordered.length);
-  for (let i = 0; i < attempts; i++) {
-    const entry = ordered[i];
-    if (entry === undefined) continue;
-    const targetTile = entry.tile;
+  for (let i = 0; i < topTiles.length; i++) {
+    const targetTile = topTiles[i];
+    if (targetTile === undefined) continue;
     const isWall = getTileShapeAt(world.grid, targetTile) === TileShape.SOLID_WALL;
     let workTile = targetTile;
     let path: TileIndex[] | null = null;
@@ -8632,6 +8717,9 @@ function tryAssignHaul(
   haulCandidates: ItemId[],
   hasDesiredCountStockpiles = true,
   hasActiveVerticalLogistics = true,
+  hasHospitalChests = true,
+  hasMarketZones = true,
+  noHaulDestByRegion?: Map<RegionId, Set<ItemId>>,
 ): boolean {
   let checked = 0;
   const useLocalFirst = world.stagingTiles.size > 0 || hasDesiredCountStockpiles;
@@ -8640,6 +8728,7 @@ function tryAssignHaul(
   let bestItemTile: TileIndex = asTileIndex(0);
   let bestDest: HaulDestination | null = null;
   let bestScore = 0x7fffffff;
+  let noHaulSet = noHaulDestByRegion?.get(unitRegion);
 
   for (const itemId of haulCandidates) {
     if (checked >= maxCheck) break;
@@ -8659,6 +8748,8 @@ function tryAssignHaul(
     if (getTileRegion(world.regions, itemTile) !== unitRegion) continue;
     checked += 1;
 
+    if (noHaulSet?.has(itemId)) continue;
+
     const dest = findStockpileDestinationForItem(
       world,
       itemId,
@@ -8666,8 +8757,19 @@ function tryAssignHaul(
       itemTile,
       hasDesiredCountStockpiles,
       hasActiveVerticalLogistics,
+      hasHospitalChests,
+      hasMarketZones,
     );
-    if (dest === null) continue;
+    if (dest === null) {
+      if (noHaulDestByRegion !== undefined) {
+        if (noHaulSet === undefined) {
+          noHaulSet = new Set<ItemId>();
+          noHaulDestByRegion.set(unitRegion, noHaulSet);
+        }
+        noHaulSet.add(itemId);
+      }
+      continue;
+    }
 
     if (!useLocalFirst) {
       bestItemId = itemId;

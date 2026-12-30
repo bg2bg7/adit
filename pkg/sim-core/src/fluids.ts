@@ -17,6 +17,7 @@ import {
   AquiferKind,
   CHUNK_SIZE,
   coordsToIndex,
+  getChunkAtCoords,
   getTileAquiferAt,
   getTileFlags,
   getTileFlagsAt,
@@ -26,7 +27,6 @@ import {
   getTileLiquidKindAt,
   getTileShape,
   getTileShapeAt,
-  getTileStratumLayer,
   getTileStratumLayerAt,
   getTileTemperature,
   getTileTemperatureAt,
@@ -46,7 +46,10 @@ import {
   TEMP_FREEZE,
   TEMP_IGNITE,
   TEMP_MAGMA,
+  TILE_META_STRATUM_MASK,
+  TILE_META_STRATUM_SHIFT,
   TileFlag,
+  TileMetaFlag,
   TileShape,
   type VoxelGrid,
 } from "./grid";
@@ -303,21 +306,41 @@ export function setWorldLiquid(
   depth: number,
   kind: LiquidKind = LiquidKind.WATER,
 ): void {
-  if (!inBounds(world.grid, x, y, z)) return;
-  const prevDepth = getTileLiquid(world.grid, x, y, z);
-  const prevKind = getTileLiquidKind(world.grid, x, y, z);
-  setTileLiquid(world.grid, x, y, z, depth, kind);
-  const nextDepth = getTileLiquid(world.grid, x, y, z);
-  const nextKind = getTileLiquidKind(world.grid, x, y, z);
+  const grid = world.grid;
+  if (!inBounds(grid, x, y, z)) return;
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  const off = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+  const prevDepth = chunk.liquidDepth[off] ?? 0;
+  const prevKind = (chunk.liquidKind[off] ?? 0) as LiquidKind;
+
+  const shape = (chunk.tileShape[off] ?? 0) as TileShape;
+  const flags = chunk.tileFlags[off] ?? 0;
+  const clamped = Math.max(0, Math.min(7, depth | 0));
+  let nextDepth: number;
+  let nextKind: LiquidKind;
+  if (
+    shape === TileShape.SOLID_WALL ||
+    (flags & TileFlag.BARRIER_BLOCKS_FLUID) !== 0 ||
+    clamped === 0
+  ) {
+    nextDepth = 0;
+    nextKind = LiquidKind.NONE;
+  } else {
+    nextDepth = clamped;
+    nextKind = kind === LiquidKind.NONE ? LiquidKind.WATER : kind;
+  }
+  chunk.liquidDepth[off] = nextDepth;
+  chunk.liquidKind[off] = nextKind;
+
   if (prevDepth !== nextDepth || prevKind !== nextKind) {
-    const idx = coordsToIndex(world.grid, x, y, z);
+    const idx = coordsToIndex(grid, x, y, z);
     if (nextDepth === 0 || nextKind !== LiquidKind.WATER) {
       world.hazards.foulWaterTiles.delete(idx);
     }
     wakeFluidAt(world, x, y, z);
     if (nextKind === LiquidKind.MAGMA || prevKind === LiquidKind.MAGMA) {
       if (nextKind === LiquidKind.MAGMA && nextDepth > 0) {
-        setTileTemperatureAt(world.grid, idx, TEMP_MAGMA);
+        chunk.temperature[off] = TEMP_MAGMA;
       }
       wakeTempAround(world, x, y, z);
     }
@@ -328,11 +351,12 @@ export function setWorldLiquid(
 }
 
 export function canTileHoldFluid(world: WorldState, x: number, y: number, z: number): boolean {
-  if (!inBounds(world.grid, x, y, z)) return false;
-  const shape = getTileShape(world.grid, x, y, z);
-  if (shape === TileShape.SOLID_WALL) return false;
-  const flags = getTileFlags(world.grid, x, y, z);
-  return (flags & TileFlag.BARRIER_BLOCKS_FLUID) === 0;
+  const grid = world.grid;
+  if (!inBounds(grid, x, y, z)) return false;
+  const chunk = getChunkAtCoords(grid, x, y, z);
+  const off = (x & 15) + ((y & 15) << 4) + ((z & 15) << 8);
+  if ((chunk.tileShape[off] ?? 0) === TileShape.SOLID_WALL) return false;
+  return ((chunk.tileFlags[off] ?? 0) & TileFlag.BARRIER_BLOCKS_FLUID) === 0;
 }
 
 function isClosedFloorHatchAt(world: WorldState, x: number, y: number, z: number): boolean {
@@ -346,18 +370,23 @@ function isClosedFloorHatchAt(world: WorldState, x: number, y: number, z: number
 
 export function canDrainDown(world: WorldState, x: number, y: number, z: number): boolean {
   if (z <= 0) return false;
-  if (!canTileHoldFluid(world, x, y, z - 1)) return false;
-  if (isClosedFloorHatchAt(world, x, y, z)) return false;
-  const shape = getTileShape(world.grid, x, y, z);
-  if (
+  const grid = world.grid;
+  if (x < 0 || x >= grid.width || y < 0 || y >= grid.height || z >= grid.depth) return false;
+  const belowChunk = getChunkAtCoords(grid, x, y, z - 1);
+  const belowOff = (x & 15) + ((y & 15) << 4) + (((z - 1) & 15) << 8);
+  const belowShape = (belowChunk.tileShape[belowOff] ?? 0) as TileShape;
+  if (belowShape === TileShape.SOLID_WALL) return false;
+  if (((belowChunk.tileFlags[belowOff] ?? 0) & TileFlag.BARRIER_BLOCKS_FLUID) !== 0) return false;
+
+  const shape = getTileShape(grid, x, y, z);
+  const canPassThrough =
     shape === TileShape.OPEN_SPACE ||
     shape === TileShape.STAIR_DOWN ||
-    shape === TileShape.STAIR_UP_DOWN
-  ) {
-    return true;
-  }
-  const belowShape = getTileShape(world.grid, x, y, z - 1);
-  return belowShape === TileShape.STAIR_UP || belowShape === TileShape.STAIR_UP_DOWN;
+    shape === TileShape.STAIR_UP_DOWN ||
+    belowShape === TileShape.STAIR_UP ||
+    belowShape === TileShape.STAIR_UP_DOWN;
+  if (!canPassThrough) return false;
+  return !isClosedFloorHatchAt(world, x, y, z);
 }
 
 function castObsidian(
@@ -416,6 +445,34 @@ function castObsidian(
   });
 }
 
+const U_BEND_QUEUE = new Int32Array(128);
+const U_BEND_VIS_MASK = 255;
+const U_BEND_VIS_KEY = new Int32Array(256);
+const U_BEND_VIS_GEN = new Uint32Array(256);
+let uBendGen = 0;
+
+function uBendVisitedHas(idx: number, gen: number): boolean {
+  let slot = (Math.imul(idx, 0x9e3779b1) >>> 24) & U_BEND_VIS_MASK;
+  while (U_BEND_VIS_GEN[slot] === gen) {
+    if (U_BEND_VIS_KEY[slot] === idx) return true;
+    slot = (slot + 1) & U_BEND_VIS_MASK;
+  }
+  return false;
+}
+
+function uBendVisitedAdd(idx: number, gen: number): boolean {
+  let slot = (Math.imul(idx, 0x9e3779b1) >>> 24) & U_BEND_VIS_MASK;
+  while (U_BEND_VIS_GEN[slot] === gen) {
+    if (U_BEND_VIS_KEY[slot] === idx) return false;
+    slot = (slot + 1) & U_BEND_VIS_MASK;
+  }
+  U_BEND_VIS_GEN[slot] = gen;
+  U_BEND_VIS_KEY[slot] = idx;
+  return true;
+}
+
+const ACTIVE_FLUID_BATCH: number[] = [];
+
 function tryObsidianContact(
   world: WorldState,
   x: number,
@@ -425,15 +482,22 @@ function tryObsidianContact(
   events: SimEvent[],
   callbacks: FluidCallbacks,
 ): boolean {
+  const grid = world.grid;
   const opposite = kind === LiquidKind.WATER ? LiquidKind.MAGMA : LiquidKind.WATER;
-  for (const [dx, dy, dz] of DIRS_6) {
-    const nx = x + dx;
-    const ny = y + dy;
-    const nz = z + dz;
-    if (!inBounds(world.grid, nx, ny, nz)) continue;
-    if (!isTileRevealed(world.grid, nx, ny, nz)) continue;
-    if (getTileLiquid(world.grid, nx, ny, nz) === 0) continue;
-    if (getTileLiquidKind(world.grid, nx, ny, nz) !== opposite) continue;
+  for (let i = 0; i < DIRS_6.length; i++) {
+    const dir = DIRS_6[i];
+    if (dir === undefined) continue;
+    const nx = x + dir[0];
+    const ny = y + dir[1];
+    const nz = z + dir[2];
+    if (nx < 0 || nx >= grid.width || ny < 0 || ny >= grid.height || nz < 0 || nz >= grid.depth) {
+      continue;
+    }
+    const chunk = getChunkAtCoords(grid, nx, ny, nz);
+    const off = (nx & 15) + ((ny & 15) << 4) + ((nz & 15) << 8);
+    if ((chunk.liquidDepth[off] ?? 0) === 0) continue;
+    if ((chunk.liquidKind[off] ?? 0) !== opposite) continue;
+    if (((chunk.tileMeta[off] ?? 0) & TileMetaFlag.REVEALED) === 0) continue;
     if (kind === LiquidKind.MAGMA) {
       castObsidian(world, x, y, z, nx, ny, nz, events, callbacks);
     } else {
@@ -451,99 +515,116 @@ function tryUBendPressureTransfer(
   sz: number,
   srcDepth: number,
 ): boolean {
-  // Check whether source tile touches at least one 7/7 WATER tile (below or cardinal).
-  const queue: TileIndex[] = [];
-  const visited = new Set<TileIndex>();
+  const grid = world.grid;
+  uBendGen = (uBendGen + 1) >>> 0;
+  if (uBendGen === 0) {
+    U_BEND_VIS_GEN.fill(0);
+    uBendGen = 1;
+  }
+  const gen = uBendGen;
+  let qLen = 0;
+  let visitedCount = 0;
+
   const trySeed = (nx: number, ny: number, nz: number): void => {
-    if (!inBounds(world.grid, nx, ny, nz)) return;
-    if (!isTileRevealed(world.grid, nx, ny, nz)) return;
-    if (
-      getTileLiquidKind(world.grid, nx, ny, nz) === LiquidKind.WATER &&
-      getTileLiquid(world.grid, nx, ny, nz) === 7
-    ) {
-      const idx = coordsToIndex(world.grid, nx, ny, nz);
-      if (!visited.has(idx)) {
-        visited.add(idx);
-        queue.push(idx);
-      }
+    if (nx < 0 || nx >= grid.width || ny < 0 || ny >= grid.height || nz < 0 || nz >= grid.depth) {
+      return;
+    }
+    const chunk = getChunkAtCoords(grid, nx, ny, nz);
+    const off = (nx & 15) + ((ny & 15) << 4) + ((nz & 15) << 8);
+    if ((chunk.liquidDepth[off] ?? 0) !== 7) return;
+    if ((chunk.liquidKind[off] ?? 0) !== LiquidKind.WATER) return;
+    if (((chunk.tileMeta[off] ?? 0) & TileMetaFlag.REVEALED) === 0) return;
+    const idx = coordsToIndex(grid, nx, ny, nz);
+    if (uBendVisitedAdd(idx, gen)) {
+      U_BEND_QUEUE[qLen] = idx;
+      qLen += 1;
+      visitedCount += 1;
     }
   };
+
   if (sz > 0 && canDrainDown(world, sx, sy, sz)) {
     trySeed(sx, sy, sz - 1);
   }
-  for (const [dx, dy] of CARDINAL_DIRS) {
-    trySeed(sx + dx, sy + dy, sz);
-  }
-  if (queue.length === 0) return false;
+  trySeed(sx, sy - 1, sz);
+  trySeed(sx + 1, sy, sz);
+  trySeed(sx, sy + 1, sz);
+  trySeed(sx - 1, sy, sz);
+  if (qLen === 0) return false;
 
-  const srcIdx = coordsToIndex(world.grid, sx, sy, sz);
-  let bestOutlet: { idx: TileIndex; x: number; y: number; z: number; depth: number } | null = null;
+  const srcIdx = coordsToIndex(grid, sx, sy, sz);
+  let hasBest = false;
+  let bestIdx = 0;
+  let bestX = 0;
+  let bestY = 0;
+  let bestZ = 0;
+  let bestDepth = 0;
+
+  const visitNeighbor = (nx: number, ny: number, nz: number): void => {
+    if (nx < 0 || nx >= grid.width || ny < 0 || ny >= grid.height || nz < 0 || nz >= grid.depth) {
+      return;
+    }
+    const chunk = getChunkAtCoords(grid, nx, ny, nz);
+    const off = (nx & 15) + ((ny & 15) << 4) + ((nz & 15) << 8);
+    if (((chunk.tileMeta[off] ?? 0) & TileMetaFlag.REVEALED) === 0) return;
+    if ((chunk.tileShape[off] ?? 0) === TileShape.SOLID_WALL) return;
+    if (((chunk.tileFlags[off] ?? 0) & TileFlag.BARRIER_BLOCKS_FLUID) !== 0) return;
+    const nIdx = coordsToIndex(grid, nx, ny, nz);
+    if (nIdx === srcIdx) return;
+    const nDepth = chunk.liquidDepth[off] ?? 0;
+    const nKind = (chunk.liquidKind[off] ?? 0) as LiquidKind;
+    if (nKind !== LiquidKind.NONE && nKind !== LiquidKind.WATER) return;
+
+    if (nDepth === 7 && nKind === LiquidKind.WATER) {
+      if (visitedCount < 64 && !uBendVisitedHas(nIdx, gen)) {
+        uBendVisitedAdd(nIdx, gen);
+        U_BEND_QUEUE[qLen] = nIdx;
+        qLen += 1;
+        visitedCount += 1;
+      }
+      return;
+    }
+
+    // Valid outlet: strictly below source elevation, or same elevation with >= 2 depth head difference.
+    if (!(nz < sz || (nz === sz && srcDepth - nDepth >= 2))) return;
+
+    if (
+      !hasBest ||
+      nz < bestZ ||
+      (nz === bestZ && nDepth < bestDepth) ||
+      (nz === bestZ && nDepth === bestDepth && nIdx < bestIdx)
+    ) {
+      hasBest = true;
+      bestIdx = nIdx;
+      bestX = nx;
+      bestY = ny;
+      bestZ = nz;
+      bestDepth = nDepth;
+    }
+  };
+
   let head = 0;
-
-  while (head < queue.length && visited.size <= 64) {
-    const cur = queue[head];
+  while (head < qLen && visitedCount <= 64) {
+    const cur = asTileIndex(U_BEND_QUEUE[head] ?? 0);
     head += 1;
-    if (cur === undefined) break;
-    const cx = indexToX(world.grid, cur);
-    const cy = indexToY(world.grid, cur);
-    const cz = indexToZ(world.grid, cur);
+    const cx = indexToX(grid, cur);
+    const cy = indexToY(grid, cur);
+    const cz = indexToZ(grid, cur);
 
-    const neighbors: [number, number, number][] = [
-      [cx + 1, cy, cz],
-      [cx - 1, cy, cz],
-      [cx, cy + 1, cz],
-      [cx, cy - 1, cz],
-    ];
+    visitNeighbor(cx + 1, cy, cz);
+    visitNeighbor(cx - 1, cy, cz);
+    visitNeighbor(cx, cy + 1, cz);
+    visitNeighbor(cx, cy - 1, cz);
     if (cz > 0 && canDrainDown(world, cx, cy, cz)) {
-      neighbors.push([cx, cy, cz - 1]);
+      visitNeighbor(cx, cy, cz - 1);
     }
-    if (cz + 1 < world.grid.depth && canDrainDown(world, cx, cy, cz + 1)) {
-      neighbors.push([cx, cy, cz + 1]);
-    }
-
-    for (const [nx, ny, nz] of neighbors) {
-      if (!inBounds(world.grid, nx, ny, nz)) continue;
-      if (!isTileRevealed(world.grid, nx, ny, nz)) continue;
-      if (!canTileHoldFluid(world, nx, ny, nz)) continue;
-      const nIdx = coordsToIndex(world.grid, nx, ny, nz);
-      if (nIdx === srcIdx) continue;
-      const nDepth = getTileLiquid(world.grid, nx, ny, nz);
-      const nKind = getTileLiquidKind(world.grid, nx, ny, nz);
-      if (nKind !== LiquidKind.NONE && nKind !== LiquidKind.WATER) continue;
-
-      if (nDepth === 7 && nKind === LiquidKind.WATER) {
-        if (!visited.has(nIdx) && visited.size < 64) {
-          visited.add(nIdx);
-          queue.push(nIdx);
-        }
-        continue;
-      }
-
-      // Valid outlet: strictly below source elevation, or same elevation with >= 2 depth head difference.
-      const eligible = nz < sz || (nz === sz && srcDepth - nDepth >= 2);
-      if (!eligible) continue;
-
-      if (
-        bestOutlet === null ||
-        nz < bestOutlet.z ||
-        (nz === bestOutlet.z && nDepth < bestOutlet.depth) ||
-        (nz === bestOutlet.z && nDepth === bestOutlet.depth && nIdx < bestOutlet.idx)
-      ) {
-        bestOutlet = { idx: nIdx, x: nx, y: ny, z: nz, depth: nDepth };
-      }
+    if (cz + 1 < grid.depth && canDrainDown(world, cx, cy, cz + 1)) {
+      visitNeighbor(cx, cy, cz + 1);
     }
   }
 
-  if (bestOutlet === null) return false;
+  if (!hasBest) return false;
   setWorldLiquid(world, sx, sy, sz, srcDepth - 1, LiquidKind.WATER);
-  setWorldLiquid(
-    world,
-    bestOutlet.x,
-    bestOutlet.y,
-    bestOutlet.z,
-    bestOutlet.depth + 1,
-    LiquidKind.WATER,
-  );
+  setWorldLiquid(world, bestX, bestY, bestZ, bestDepth + 1, LiquidKind.WATER);
   return true;
 }
 
@@ -660,16 +741,30 @@ export function stepFluids(world: WorldState, events: SimEvent[], callbacks: Flu
   if (world.activeFluidChunks.size === 0) return;
 
   const { grid } = world;
-  const activeBatch = [...world.activeFluidChunks].sort((a, b) => a - b);
+  ACTIVE_FLUID_BATCH.length = 0;
+  for (const chunkIdx of world.activeFluidChunks) {
+    ACTIVE_FLUID_BATCH.push(chunkIdx);
+  }
+  if (ACTIVE_FLUID_BATCH.length > 1) {
+    ACTIVE_FLUID_BATCH.sort((a, b) => a - b);
+  }
   world.activeFluidChunks.clear();
 
   const magmaSpreadTick = world.tick % 2 === 0;
-  const strideXY = grid.chunksX * grid.chunksY;
+  const strideXY = grid.chunksXY;
 
-  for (const chunkIdx of activeBatch) {
-    const cz = Math.floor(chunkIdx / strideXY);
+  for (let bi = 0; bi < ACTIVE_FLUID_BATCH.length; bi++) {
+    const chunkIdx = ACTIVE_FLUID_BATCH[bi];
+    if (chunkIdx === undefined) continue;
+    const chunk = grid.chunks[chunkIdx];
+    if (chunk === undefined) continue;
+    const cLiquidDepth = chunk.liquidDepth;
+    const cLiquidKind = chunk.liquidKind;
+    const cTileMeta = chunk.tileMeta;
+
+    const cz = (chunkIdx / strideXY) | 0;
     const rem = chunkIdx % strideXY;
-    const cy = Math.floor(rem / grid.chunksX);
+    const cy = (rem / grid.chunksX) | 0;
     const cx = rem % grid.chunksX;
 
     const x0 = cx * CHUNK_SIZE;
@@ -680,16 +775,20 @@ export function stepFluids(world: WorldState, events: SimEvent[], callbacks: Flu
     const z1 = Math.min(grid.depth, z0 + CHUNK_SIZE);
 
     for (let z = z0; z < z1; z++) {
+      const lzOff = (z & 15) << 8;
       for (let y = y0; y < y1; y++) {
+        const lyzOff = lzOff + ((y & 15) << 4);
         for (let x = x0; x < x1; x++) {
-          if (!isTileRevealed(grid, x, y, z)) continue;
-          let depth = getTileLiquid(grid, x, y, z);
+          const off = lyzOff + (x & 15);
+          let depth = cLiquidDepth[off] ?? 0;
           if (depth === 0) continue;
-          const kind = getTileLiquidKind(grid, x, y, z);
+          const meta = cTileMeta[off] ?? 0;
+          if ((meta & TileMetaFlag.REVEALED) === 0) continue;
+          const kind = (cLiquidKind[off] ?? 0) as LiquidKind;
           if (kind === LiquidKind.NONE) continue;
           if (
-            getTileStratumLayer(grid, x, y, z) === StratumLayer.HELL &&
-            world.tickDiagnostics !== undefined
+            world.tickDiagnostics !== undefined &&
+            (meta & TILE_META_STRATUM_MASK) >>> TILE_META_STRATUM_SHIFT === StratumLayer.HELL
           ) {
             world.tickDiagnostics.hellFluidTicks++;
           }

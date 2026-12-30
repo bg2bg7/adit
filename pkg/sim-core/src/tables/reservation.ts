@@ -49,6 +49,8 @@ export function parseResourceKey(key: ResourceKey): ResourceRef {
 
 export interface ReservationTable {
   readonly jobByResource: Map<ResourceKey, JobId>;
+  /** Zero-allocation numeric mirror of jobByResource keyed by `id * 8 + kind`. */
+  readonly jobByNumericKey: Map<number, JobId>;
   readonly resourcesByJob: Map<JobId, Set<ResourceKey>>;
   /** Partial item-stack reservations: itemId -> (jobId -> reservedQty). */
   readonly partialItemJobs: Map<ItemId, Map<JobId, number>>;
@@ -61,6 +63,7 @@ export interface ReservationTable {
 export function createReservationTable(): ReservationTable {
   return {
     jobByResource: new Map<ResourceKey, JobId>(),
+    jobByNumericKey: new Map<number, JobId>(),
     resourcesByJob: new Map<JobId, Set<ResourceKey>>(),
     partialItemJobs: new Map<ItemId, Map<JobId, number>>(),
     partialItemsByJob: new Map<JobId, Map<ItemId, number>>(),
@@ -69,7 +72,7 @@ export function createReservationTable(): ReservationTable {
 }
 
 export function getReservingJob(table: ReservationTable, kind: ResourceKind, id: number): JobId {
-  return table.jobByResource.get(makeResourceKey(kind, id)) ?? NO_JOB;
+  return table.jobByNumericKey.get(id * 8 + kind) ?? NO_JOB;
 }
 
 export function isResourceReserved(
@@ -77,7 +80,7 @@ export function isResourceReserved(
   kind: ResourceKind,
   id: number,
 ): boolean {
-  return table.jobByResource.has(makeResourceKey(kind, id));
+  return table.jobByNumericKey.has(id * 8 + kind);
 }
 
 export function getItemReservedCount(table: ReservationTable, itemId: ItemId): number {
@@ -143,12 +146,14 @@ export function reserveResource(
   if (kind === ResourceKind.ITEM && (table.itemReservedCount.get(asItemId(id)) ?? 0) > 0) {
     return false;
   }
-  const key = makeResourceKey(kind, id);
-  const existing = table.jobByResource.get(key);
+  const numKey = id * 8 + kind;
+  const existing = table.jobByNumericKey.get(numKey);
   if (existing !== undefined) {
     return existing === jobId;
   }
+  const key = makeResourceKey(kind, id);
   table.jobByResource.set(key, jobId);
+  table.jobByNumericKey.set(numKey, jobId);
   let set = table.resourcesByJob.get(jobId);
   if (set === undefined) {
     set = new Set<ResourceKey>();
@@ -242,9 +247,11 @@ export function releaseResource(
   kind: ResourceKind,
   id: number,
 ): boolean {
-  const key = makeResourceKey(kind, id);
-  const owner = table.jobByResource.get(key);
+  const numKey = id * 8 + kind;
+  const owner = table.jobByNumericKey.get(numKey);
   if (owner !== jobId) return false;
+  table.jobByNumericKey.delete(numKey);
+  const key = makeResourceKey(kind, id);
   table.jobByResource.delete(key);
   const set = table.resourcesByJob.get(jobId);
   if (set !== undefined) {
@@ -261,10 +268,12 @@ export function releaseAllForJob(table: ReservationTable, jobId: JobId): Resourc
   const set = table.resourcesByJob.get(jobId);
   if (set !== undefined) {
     for (const key of set) {
+      const ref = parseResourceKey(key);
       if (table.jobByResource.get(key) === jobId) {
         table.jobByResource.delete(key);
+        table.jobByNumericKey.delete(ref.id * 8 + ref.kind);
       }
-      released.push(parseResourceKey(key));
+      released.push(ref);
     }
     table.resourcesByJob.delete(jobId);
   }
