@@ -18,6 +18,7 @@ import {
   type ItemTypeId,
   type JobId,
   type MaterialClass,
+  NO_ITEM_TYPE,
   NO_WORKSHOP_TYPE,
   type RawRegistry,
   requireCreatureTypeId,
@@ -41,6 +42,13 @@ import {
 } from "./grid";
 import { createHazardState, type GasChunkBuffer } from "./hazards";
 import { type CovertRole, createJusticeState } from "./justice";
+import {
+  createMinecartState,
+  decodeMinecartPhase,
+  encodeMinecartPhase,
+  type MinecartCargoEntry,
+  type MinecartRoute,
+} from "./minecarts";
 import {
   type ArtifactEntry,
   createMoodAndArtifactStore,
@@ -176,6 +184,7 @@ const SectionTag = {
   HAZARDS: 29,
   TRADE: 30,
   RELIGION_AND_JUSTICE: 31,
+  MINECARTS: 32,
 } as const;
 
 function weatherToCode(weather: WeatherKind): number {
@@ -192,7 +201,7 @@ function codeToWeather(code: number): WeatherKind {
 
 export function hashWorld(world: WorldState): string {
   const h = createHasher64();
-  hashString(h, "ADIT_WORLD_V11");
+  hashString(h, "ADIT_WORLD_V12");
   hashU32(h, world.schemaVersion);
   hashU32(h, world.tick);
   hashU32(h, world.grid.width);
@@ -881,6 +890,40 @@ export function hashWorld(world: WorldState): string {
     hashU32(h, inf.exposed ? 1 : 0);
     hashU32(h, inf.arrivedTick);
     hashU32(h, inf.nextActionTick);
+  }
+
+  // Minecart routes (Phase 12)
+  hashU32(h, world.minecarts.nextRouteId);
+  const routeKeys = [...world.minecarts.routes.keys()].sort((a, b) => a - b);
+  hashU32(h, routeKeys.length);
+  for (const rId of routeKeys) {
+    const route = world.minecarts.routes.get(rId);
+    if (route === undefined) continue;
+    hashU32(h, route.routeId);
+    hashU32(h, route.loadingBayId);
+    hashU32(h, route.unloadingBayId);
+    hashU32(h, route.itemTypeId);
+    hashString(h, route.itemTypeCode);
+    hashU32(h, route.powered ? 1 : 0);
+    hashU32(h, route.ticksPerTile);
+    hashU32(h, route.cartCapacity);
+    hashU32(h, route.cartItemId);
+    hashU32(h, route.cursorIndex);
+    hashU32(h, encodeMinecartPhase(route.phase));
+    hashU32(h, route.tickCooldown);
+    hashU32(h, route.totalDelivered);
+    hashU32(h, route.trackTiles.length);
+    for (const tileIdx of route.trackTiles) {
+      hashU32(h, tileIdx);
+    }
+    hashU32(h, route.cargo.length);
+    for (const entry of route.cargo) {
+      hashU32(h, entry.itemTypeId);
+      hashU32(h, entry.materialId);
+      hashU32(h, entry.count);
+      hashU32(h, entry.quality);
+      hashU32(h, entry.stockFlags);
+    }
   }
 
   return finalizeHasher64Hex(h);
@@ -1782,6 +1825,41 @@ export function serializeWorld(world: WorldState): Uint8Array {
       writeU8(s, inf.exposed ? 1 : 0);
       writeU32(s, inf.arrivedTick);
       writeU32(s, inf.nextActionTick);
+    }
+  });
+
+  writeTlvSection(w, SectionTag.MINECARTS, (s) => {
+    writeU32(s, world.minecarts.nextRouteId);
+    const routeKeys = [...world.minecarts.routes.keys()].sort((a, b) => a - b);
+    writeU32(s, routeKeys.length);
+    for (const rId of routeKeys) {
+      const route = world.minecarts.routes.get(rId);
+      if (route === undefined) continue;
+      writeU32(s, route.routeId);
+      writeU32(s, route.loadingBayId);
+      writeU32(s, route.unloadingBayId);
+      writeU32(s, route.itemTypeId);
+      writeString(s, route.itemTypeCode);
+      writeU8(s, route.powered ? 1 : 0);
+      writeU32(s, route.ticksPerTile);
+      writeU32(s, route.cartCapacity);
+      writeU32(s, route.cartItemId);
+      writeU32(s, route.cursorIndex);
+      writeU8(s, encodeMinecartPhase(route.phase));
+      writeU32(s, route.tickCooldown);
+      writeU32(s, route.totalDelivered);
+      writeU32(s, route.trackTiles.length);
+      for (const tileIdx of route.trackTiles) {
+        writeU32(s, tileIdx);
+      }
+      writeU32(s, route.cargo.length);
+      for (const entry of route.cargo) {
+        writeU32(s, entry.itemTypeId);
+        writeU32(s, entry.materialId);
+        writeU32(s, entry.count);
+        writeU8(s, entry.quality);
+        writeU8(s, entry.stockFlags);
+      }
     }
   });
 
@@ -3001,6 +3079,68 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     }
   }
 
+  const minecarts = createMinecartState();
+  const minecartSec = sections.get(SectionTag.MINECARTS);
+  if (minecartSec !== undefined) {
+    const mr = createReader(minecartSec);
+    minecarts.nextRouteId = readU32(mr);
+    const routeCount = readU32(mr);
+    for (let i = 0; i < routeCount; i++) {
+      const routeId = readU32(mr);
+      const loadingBayId = asBuildingId(readU32(mr));
+      const unloadingBayId = asBuildingId(readU32(mr));
+      const itemTypeId = asItemTypeId(readU32(mr));
+      const itemTypeCode = readString(mr);
+      const powered = readU8(mr) !== 0;
+      const ticksPerTile = readU32(mr);
+      const cartCapacity = readU32(mr);
+      const cartItemId = asItemId(readU32(mr));
+      const cursorIndex = readU32(mr);
+      const phase = decodeMinecartPhase(readU8(mr));
+      const tickCooldown = readU32(mr);
+      const totalDelivered = readU32(mr);
+      const trackLen = readU32(mr);
+      const trackTiles: TileIndex[] = [];
+      for (let t = 0; t < trackLen; t++) {
+        trackTiles.push(asTileIndex(readU32(mr)));
+      }
+      const cargoLen = readU32(mr);
+      const cargo: MinecartCargoEntry[] = [];
+      for (let c = 0; c < cargoLen; c++) {
+        cargo.push({
+          itemTypeId: asItemTypeId(readU32(mr)),
+          materialId: asMaterialId(readU32(mr)),
+          count: readU32(mr),
+          quality: readU8(mr),
+          stockFlags: readU8(mr),
+        });
+      }
+      const route: MinecartRoute = {
+        routeId,
+        loadingBayId,
+        unloadingBayId,
+        itemTypeId,
+        itemTypeCode,
+        trackTiles,
+        powered,
+        ticksPerTile,
+        cartCapacity,
+        cartItemId,
+        cursorIndex,
+        phase,
+        tickCooldown,
+        cargo,
+        totalDelivered,
+      };
+      minecarts.routes.set(routeId, route);
+    }
+    if (mr.offset !== mr.bytes.byteLength) {
+      throw new Error(
+        `Unexpected trailing bytes in MINECARTS section (${mr.bytes.byteLength - mr.offset})`,
+      );
+    }
+  }
+
   const world: WorldState = {
     schemaVersion,
     tick,
@@ -3062,6 +3202,7 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     trade,
     religion,
     justice,
+    minecarts,
     fortressRenown,
     festivalTicksRemaining,
     weather,
@@ -3122,6 +3263,9 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     goldMaterialId: requireMaterialId(raws, "GOLD"),
     timberPropWorkshopTypeId: raws.workshopTypeIdByCode["TIMBER_PROP"] ?? NO_WORKSHOP_TYPE,
     masonryPillarWorkshopTypeId: raws.workshopTypeIdByCode["MASONRY_PILLAR"] ?? NO_WORKSHOP_TYPE,
+    loadingBayWorkshopTypeId: raws.workshopTypeIdByCode["LOADING_BAY"] ?? NO_WORKSHOP_TYPE,
+    unloadingBayWorkshopTypeId: raws.workshopTypeIdByCode["UNLOADING_BAY"] ?? NO_WORKSHOP_TYPE,
+    minecartItemTypeId: raws.itemTypeIdByCode["MINECART"] ?? NO_ITEM_TYPE,
   };
 
   const actualHashHex = hashWorld(world);

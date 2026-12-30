@@ -785,6 +785,18 @@ export function inspectCursorTile(
     if ((cell.hazardFlags & 0x04) !== 0) parts.push("FOUL");
     if ((cell.hazardFlags & 0x08) !== 0) parts.push("HOT");
     else if ((cell.hazardFlags & 0x10) !== 0) parts.push("WARM");
+    const routes = snapshot.meta.minecartRoutes;
+    if (routes !== undefined && routes.length > 0) {
+      for (const r of routes) {
+        if (r.cartX === worldX && r.cartY === worldY && r.cartZ === cell.visibleZ) {
+          parts.push(`CART#${r.id}(${r.itemTypeCode} x${r.cargoCount})`);
+        } else if (
+          r.trackTiles.some((t) => t.x === worldX && t.y === worldY && t.z === cell.visibleZ)
+        ) {
+          parts.push(`TRACK#${r.id}`);
+        }
+      }
+    }
     parts.push(`STRATUM:${stratumName}`);
   }
   return {

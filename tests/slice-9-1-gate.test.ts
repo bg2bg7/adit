@@ -280,7 +280,7 @@ describe("Phase 9 Slice 9.1 — Bulk Material Logistics Exit Gate", () => {
     expect(bulkWorld.stagingTiles.size).toBe(0);
 
     // Verify V10 mid-run save/reload parity and determinism.
-    expect(SIM_SCHEMA_VERSION).toBe(11);
+    expect(SIM_SCHEMA_VERSION).toBe(12);
     expect(midSaveBytes).not.toBeNull();
     if (midSaveBytes !== null) {
       const reloaded = deserializeWorld(midSaveBytes, createStarterRawRegistry());

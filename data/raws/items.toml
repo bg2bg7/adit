@@ -391,3 +391,11 @@ name = "Reliquary"
 stackable = false
 maxStack = 1
 tags = ["FURNITURE", "RELIQUARY", "RELIGIOUS"]
+
+[[item]]
+id = "MINECART"
+name = "Minecart"
+stackable = false
+maxStack = 1
+tags = ["TOOL", "CART", "MINECART"]
+cartCapacity = 30

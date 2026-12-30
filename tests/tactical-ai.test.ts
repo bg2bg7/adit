@@ -840,7 +840,7 @@ describe("Phase 6 — Tactical Military AI, Agent Relations & Fog-Fair Sieges", 
     }
 
     // Part B: 400-tick deterministic replay + tick-200 V10 binary save/reload parity.
-    expect(SIM_SCHEMA_VERSION).toBe(11);
+    expect(SIM_SCHEMA_VERSION).toBe(12);
     const run1 = buildScenario();
     const run2 = buildScenario();
 

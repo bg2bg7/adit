@@ -223,7 +223,7 @@ describe("Phase 9 Slice 9.2 Exit Gate: Diagnostics, Social Graph, Calendar Rhyth
     addFamilyBond(world, 3 as never, 4 as never);
 
     // V10 save/reload hash parity with social graph populated
-    expect(SIM_SCHEMA_VERSION).toBe(11);
+    expect(SIM_SCHEMA_VERSION).toBe(12);
     const hashBefore = hashWorld(world);
     const saved = serializeWorld(world);
     const reloaded = deserializeWorld(saved, raws);

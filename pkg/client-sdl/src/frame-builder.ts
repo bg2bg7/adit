@@ -750,6 +750,59 @@ export function buildFrameGeometry(
     }
   }
 
+  // Phase 12: Minecart track polylines and active cart glyphs (revealed-only on camZ).
+  const minecartRoutes = snapshot.meta.minecartRoutes;
+  if (minecartRoutes !== undefined && minecartRoutes.length > 0) {
+    for (const route of minecartRoutes) {
+      const railColor: RgbaColor = route.powered ? [242, 198, 72, 220] : [164, 178, 196, 200];
+      for (const pt of route.trackTiles) {
+        if (pt.z !== snapshot.meta.camZ) continue;
+        const col = pt.x - snapshot.meta.camX;
+        const row = pt.y - snapshot.meta.camY;
+        if (col < 0 || col >= snapshot.viewCols || row < 0 || row >= snapshot.viewRows) continue;
+        const cell = decodeSnapshotCell(snapshot, col, row);
+        if ((cell.tileMeta & 0x01) === 0) continue;
+        pushQuad(
+          mapBatch,
+          col * tw,
+          row * th,
+          tw,
+          th,
+          0x3d,
+          railColor[0],
+          railColor[1],
+          railColor[2],
+          railColor[3],
+        );
+        layerCounts.overlays += 1;
+      }
+      if (route.cartZ === snapshot.meta.camZ) {
+        const cCol = route.cartX - snapshot.meta.camX;
+        const cRow = route.cartY - snapshot.meta.camY;
+        if (cCol >= 0 && cCol < snapshot.viewCols && cRow >= 0 && cRow < snapshot.viewRows) {
+          const cell = decodeSnapshotCell(snapshot, cCol, cRow);
+          if ((cell.tileMeta & 0x01) !== 0) {
+            const cartColor: RgbaColor =
+              route.cargoCount > 0 ? [255, 222, 82, 255] : [96, 228, 245, 255];
+            pushQuad(
+              mapBatch,
+              cCol * tw,
+              cRow * th,
+              tw,
+              th,
+              0xfe,
+              cartColor[0],
+              cartColor[1],
+              cartColor[2],
+              cartColor[3],
+            );
+            layerCounts.overlays += 1;
+          }
+        }
+      }
+    }
+  }
+
   // Cursor highlight frame.
   const cx = ui.cursorX * tw;
   const cy = ui.cursorY * th;
@@ -1467,6 +1520,13 @@ export function buildFrameGeometry(
         `Hazards: Gas:${haz.activeGasTiles} Str:${haz.stressedRoofTiles} Seep:${haz.seepingTiles} Foul:${haz.foulLiquidTiles}`,
         [255, 148, 64, 255],
       );
+    }
+    if (minecartRoutes !== undefined && minecartRoutes.length > 0) {
+      let totalDeliv = 0;
+      for (const r of minecartRoutes) {
+        totalDeliv += r.totalDelivered;
+      }
+      line(`Freight: ${minecartRoutes.length} routes (${totalDeliv} deliv)`, cyan);
     }
 
     const insp = inspectCursorTile(snapshot, ui.cursorX, ui.cursorY, raws);

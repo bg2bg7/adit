@@ -174,6 +174,16 @@ import {
   stepJustice,
 } from "./justice";
 import {
+  cleanupMinecartRoutesForBuilding,
+  createMinecartRoute,
+  createMinecartState,
+  isItemProtectedByMinecartLoadingBay,
+  type MinecartItemCallbacks,
+  type MinecartState,
+  removeMinecartRoute,
+  stepMinecartRoutes,
+} from "./minecarts";
+import {
   createMoodAndArtifactStore,
   createThoughtStore,
   ensureThoughtCapacity,
@@ -399,7 +409,7 @@ import {
   type VisitingCaravan,
 } from "./trade";
 
-export const SIM_SCHEMA_VERSION = 11;
+export const SIM_SCHEMA_VERSION = 12;
 export type WeatherKind = "CLEAR" | "RAIN" | "SNOW";
 export const HAUL_BATCH_SIZE = 10;
 export const CART_HAUL_DISTANCE_THRESHOLD = 15;
@@ -650,6 +660,7 @@ export interface WorldState {
   readonly trade: TradeState;
   readonly religion: ReligionState;
   readonly justice: JusticeState;
+  readonly minecarts: MinecartState;
   fortressRenown: number;
   festivalTicksRemaining: number;
   weather: WeatherKind;
@@ -718,6 +729,9 @@ export interface WorldState {
   readonly goldMaterialId: MaterialId;
   readonly timberPropWorkshopTypeId: WorkshopTypeId;
   readonly masonryPillarWorkshopTypeId: WorkshopTypeId;
+  readonly loadingBayWorkshopTypeId: WorkshopTypeId;
+  readonly unloadingBayWorkshopTypeId: WorkshopTypeId;
+  readonly minecartItemTypeId: ItemTypeId;
 }
 
 export interface ConstructionStagingTile {
@@ -754,6 +768,7 @@ export type ReadonlyWorldState = {
   readonly trade: TradeState;
   readonly religion: ReligionState;
   readonly justice: JusticeState;
+  readonly minecarts: MinecartState;
   readonly fortressRenown: number;
   readonly festivalTicksRemaining: number;
   readonly weather: WeatherKind;
@@ -826,7 +841,8 @@ export type DebugEntityKind =
   | "POLEARM"
   | "AXE"
   | "WHEELBARROW"
-  | "HANDCART";
+  | "HANDCART"
+  | "MINECART";
 
 export type SimCommand =
   | {
@@ -1289,6 +1305,23 @@ export type SimCommand =
       readonly amount: number;
       readonly reason?: string;
       readonly penalHauls?: number;
+    }
+  | {
+      readonly kind: "CreateMinecartRoute";
+      readonly loadingBayId: BuildingId;
+      readonly unloadingBayId: BuildingId;
+      readonly trackTiles: readonly {
+        readonly x: number;
+        readonly y: number;
+        readonly z: number;
+      }[];
+      readonly itemTypeCode: string;
+      readonly powered?: boolean;
+      readonly cartItemId?: ItemId;
+    }
+  | {
+      readonly kind: "RemoveMinecartRoute";
+      readonly routeId: number;
     };
 
 export type SimEvent =
@@ -1789,6 +1822,35 @@ export type SimEvent =
       readonly unitId: UnitId;
       readonly buildingId: BuildingId;
       readonly originNodeId: NodeId;
+    }
+  | {
+      readonly kind: "MinecartRouteCreated";
+      readonly tick: number;
+      readonly routeId: number;
+      readonly loadingBayId: BuildingId;
+      readonly unloadingBayId: BuildingId;
+      readonly itemTypeCode: string;
+      readonly trackLength: number;
+      readonly powered: boolean;
+    }
+  | {
+      readonly kind: "MinecartCargoDelivered";
+      readonly tick: number;
+      readonly routeId: number;
+      readonly loadingBayId: BuildingId;
+      readonly unloadingBayId: BuildingId;
+      readonly itemTypeCode: string;
+      readonly count: number;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+    }
+  | {
+      readonly kind: "MinecartRouteRemoved";
+      readonly tick: number;
+      readonly routeId: number;
+      readonly loadingBayId: BuildingId;
+      readonly unloadingBayId: BuildingId;
     };
 
 export function createWorld(options: {
@@ -1880,6 +1942,7 @@ export function createWorld(options: {
     trade: createTradeState(),
     religion,
     justice: createJusticeState(),
+    minecarts: createMinecartState(),
     fortressRenown: 0,
     festivalTicksRemaining: 0,
     weather: "CLEAR",
@@ -1951,6 +2014,9 @@ export function createWorld(options: {
     goldMaterialId: requireMaterialId(raws, "GOLD"),
     timberPropWorkshopTypeId: raws.workshopTypeIdByCode["TIMBER_PROP"] ?? NO_WORKSHOP_TYPE,
     masonryPillarWorkshopTypeId: raws.workshopTypeIdByCode["MASONRY_PILLAR"] ?? NO_WORKSHOP_TYPE,
+    loadingBayWorkshopTypeId: raws.workshopTypeIdByCode["LOADING_BAY"] ?? NO_WORKSHOP_TYPE,
+    unloadingBayWorkshopTypeId: raws.workshopTypeIdByCode["UNLOADING_BAY"] ?? NO_WORKSHOP_TYPE,
+    minecartItemTypeId: raws.itemTypeIdByCode["MINECART"] ?? NO_ITEM_TYPE,
   };
 }
 
@@ -3615,6 +3681,7 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
           AXE: "IRON",
           WHEELBARROW: "OAK_WOOD",
           HANDCART: "OAK_WOOD",
+          MINECART: "OAK_WOOD",
         };
         const mat = requireMaterialId(world.raws, cmd.materialCode ?? defaultMat[cmd.entityKind]);
         const itemType = requireItemTypeId(world.raws, cmd.entityKind);
@@ -3862,6 +3929,7 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
         if (status === BuildingStatus.COMPLETE) {
           handleAltarDestroyed(world, cmd.buildingId, events);
         }
+        cleanupMinecartRoutesForBuilding(world, cmd.buildingId, events, MINECART_ITEM_CALLBACKS);
         removeBuildingRecord(world.buildings, world.grid, cmd.buildingId);
         wakeGasAt(world, bOx, bOy, bOz);
         if (wasSupport) {
@@ -3869,6 +3937,7 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
         }
         break;
       }
+      cleanupMinecartRoutesForBuilding(world, cmd.buildingId, events, MINECART_ITEM_CALLBACKS);
       removeBuildingRecord(world.buildings, world.grid, cmd.buildingId);
       break;
     }
@@ -5030,6 +5099,16 @@ function applyCommand(world: WorldState, cmd: SimCommand, events: SimEvent[]): v
       break;
     }
 
+    case "CreateMinecartRoute": {
+      createMinecartRoute(world, cmd, events);
+      break;
+    }
+
+    case "RemoveMinecartRoute": {
+      removeMinecartRoute(world, cmd.routeId, events, MINECART_ITEM_CALLBACKS);
+      break;
+    }
+
     default:
       assertNever(cmd);
   }
@@ -6101,6 +6180,11 @@ function findStockpileDestinationForItem(
     world.stagingTiles.has(itemTile) &&
     (itemTypeId === world.blockItemTypeId || itemTypeId === world.boulderItemTypeId)
   ) {
+    return null;
+  }
+
+  // Never pull matching freight away from an active Minecart Loading Bay tile.
+  if (isItemProtectedByMinecartLoadingBay(world, itemTile, itemTypeId)) {
     return null;
   }
 
@@ -10570,6 +10654,7 @@ function stepActiveUnits(world: WorldState, events: SimEvent[]): void {
               }
               syncBarrierTileFlagsAndRegions(world, bId, events, true);
               removeLinksForBuilding(world.links, bId);
+              cleanupMinecartRoutesForBuilding(world, bId, events, MINECART_ITEM_CALLBACKS);
               removeBuildingRecord(world.buildings, world.grid, bId);
               // Force tile walkable after barrier rammed down
               if (getTileShapeAt(world.grid, targetTile) === TileShape.SOLID_WALL) {
@@ -10924,11 +11009,17 @@ function makeHazardCallbacks(): HazardCallbacks {
         }
         syncBarrierTileFlagsAndRegions(world, buildingId, events, true);
         removeLinksForBuilding(world.links, buildingId);
+        cleanupMinecartRoutesForBuilding(world, buildingId, events, MINECART_ITEM_CALLBACKS);
         removeBuildingRecord(world.buildings, world.grid, buildingId);
       }
     },
   };
 }
+
+const MINECART_ITEM_CALLBACKS: MinecartItemCallbacks = {
+  consumeItem,
+  spawnOrMergeItemOnTile,
+};
 
 export function stepWorld(world: WorldState, commands: readonly SimCommand[]): SimEvent[] {
   const diag = world.tickDiagnostics;
@@ -10964,6 +11055,7 @@ export function stepWorld(world: WorldState, commands: readonly SimCommand[]): S
   stepMechanicalLinks(world, events);
   stepPressurePlatesAndTraps(world, events);
   stepVerticalLogistics(world);
+  stepMinecartRoutes(world, events, MINECART_ITEM_CALLBACKS);
   stepAquifers(world);
   stepFluids(world, events, fluidCallbacks);
   stepTemperatures(world, events, fluidCallbacks);
@@ -11929,6 +12021,57 @@ export function auditWorldInvariants(world: WorldState): void {
     throw new Error(
       "Invariant failed: units.walletByUnit is out of sync with units.columns.wallet",
     );
+  }
+  if (!Number.isInteger(world.minecarts.nextRouteId) || world.minecarts.nextRouteId < 1) {
+    throw new Error(
+      `Invariant failed: minecarts.nextRouteId ${world.minecarts.nextRouteId} must be >= 1`,
+    );
+  }
+  for (const [routeKey, route] of world.minecarts.routes) {
+    if (
+      route.routeId !== routeKey ||
+      route.routeId <= 0 ||
+      route.routeId >= world.minecarts.nextRouteId
+    ) {
+      throw new Error(
+        `Invariant failed: minecart route ${routeKey} has invalid routeId ${route.routeId}`,
+      );
+    }
+    if (
+      !isBuildingAlive(world.buildings, route.loadingBayId) ||
+      !isBuildingAlive(world.buildings, route.unloadingBayId)
+    ) {
+      throw new Error(
+        `Invariant failed: minecart route ${route.routeId} references dead bay building`,
+      );
+    }
+    if (route.trackTiles.length < 2) {
+      throw new Error(`Invariant failed: minecart route ${route.routeId} has track length < 2`);
+    }
+    if (route.cursorIndex < 0 || route.cursorIndex >= route.trackTiles.length) {
+      throw new Error(
+        `Invariant failed: minecart route ${route.routeId} cursorIndex ${route.cursorIndex} out of range`,
+      );
+    }
+    for (const tileIdx of route.trackTiles) {
+      if (tileIdx < 0 || tileIdx >= world.grid.tileCount) {
+        throw new Error(
+          `Invariant failed: minecart route ${route.routeId} track tile ${tileIdx} out of bounds`,
+        );
+      }
+    }
+    if (route.ticksPerTile < 1 || route.tickCooldown < 0 || route.cartCapacity < 1) {
+      throw new Error(
+        `Invariant failed: minecart route ${route.routeId} has invalid speed/capacity state`,
+      );
+    }
+    for (const entry of route.cargo) {
+      if (!Number.isInteger(entry.count) || entry.count <= 0) {
+        throw new Error(
+          `Invariant failed: minecart route ${route.routeId} has non-positive cargo count ${entry.count}`,
+        );
+      }
+    }
   }
 }
 

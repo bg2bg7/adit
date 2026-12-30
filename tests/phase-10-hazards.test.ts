@@ -589,7 +589,7 @@ describe("Phase 10: Sparse Environmental & Physical Hazards (Features #23-#28)",
   });
 
   test("Protocol, Client-SDL overlays, Look inspection, SoundSense, and v10 save/reload determinism", () => {
-    expect(SIM_SCHEMA_VERSION).toBe(11);
+    expect(SIM_SCHEMA_VERSION).toBe(12);
 
     const buildHazardWorld = () => {
       const d = loadDiorama({

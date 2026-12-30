@@ -69,7 +69,7 @@ function createFlatTestWorld(seed = 1101) {
 describe("Phase 11 Exit Gate: Trade Zone, Active civ-core Growth, Religion & Justice", () => {
   test("1. Raws, Zones, StockpileFlag.FOR_EXPORT, Trade Zone UI & SnapshotMetadata contracts", () => {
     const { raws, world } = createFlatTestWorld(1101);
-    expect(SIM_SCHEMA_VERSION).toBe(11);
+    expect(SIM_SCHEMA_VERSION).toBe(12);
     expect(requireWorkshopTypeId(raws, "ALTAR")).toBeGreaterThan(0);
     expect(requireWorkshopTypeId(raws, "RELIQUARY")).toBeGreaterThan(0);
     expect(requireCreatureTypeId(raws, "PACK_MULE")).toBeGreaterThan(0);

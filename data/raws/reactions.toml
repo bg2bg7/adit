@@ -674,3 +674,16 @@ outputItemCodes = ["RELIQUARY"]
 outputCounts = [1]
 outputMaterialCodes = ["INHERIT"]
 growTicks = 0
+
+[[reaction]]
+id = "MAKE_MINECART"
+name = "Construct Minecart"
+workshopCode = "CARPENTER"
+labor = "CARPENTRY"
+workTicks = 16
+inputItemCodes = ["LOG", "MECHANISM"]
+inputCounts = [2, 1]
+outputItemCodes = ["MINECART"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0

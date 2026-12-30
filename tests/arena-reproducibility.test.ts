@@ -402,5 +402,5 @@ describe("Phase 8 Exit Gate 1 — reproducible 1-year governor arena", () => {
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
 });

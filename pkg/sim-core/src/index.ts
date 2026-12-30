@@ -181,6 +181,17 @@ export {
   stepJustice,
 } from "./justice";
 export {
+  type CreateMinecartRouteParams,
+  createMinecartState,
+  DEFAULT_MINECART_CAPACITY,
+  type MinecartCargoEntry,
+  type MinecartPhase,
+  type MinecartRoute,
+  type MinecartState,
+  POWERED_TICKS_PER_TILE,
+  UNPOWERED_TICKS_PER_TILE,
+} from "./minecarts";
+export {
   type ArtifactEntry,
   createMoodAndArtifactStore,
   createThoughtStore,

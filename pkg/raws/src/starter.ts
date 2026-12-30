@@ -680,6 +680,14 @@ name = "Reliquary"
 stackable = false
 maxStack = 1
 tags = ["FURNITURE", "RELIQUARY", "RELIGIOUS"]
+
+[[item]]
+id = "MINECART"
+name = "Minecart"
+stackable = false
+maxStack = 1
+tags = ["TOOL", "CART", "MINECART"]
+cartCapacity = 30
 `,
   creatures: `[[creature]]
 id = "DWARF"
@@ -1432,6 +1440,38 @@ requiresSmoothedFloor = false
 blocksMovement = false
 isDoor = false
 labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "LOADING_BAY"
+name = "Loading Bay"
+kind = "LOGISTICS"
+width = 1
+height = 1
+glyph = "["
+buildTicks = 8
+buildItemCodes = ["BLOCK", "LOG", "BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "MECHANICS"
+
+[[workshop]]
+id = "UNLOADING_BAY"
+name = "Unloading Bay"
+kind = "LOGISTICS"
+width = 1
+height = 1
+glyph = "]"
+buildTicks = 8
+buildItemCodes = ["BLOCK", "LOG", "BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "MECHANICS"
 `,
   reactions: `[[reaction]]
 id = "MAKE_BED"
@@ -2106,6 +2146,19 @@ workTicks = 16
 inputItemCodes = ["BLOCK"]
 inputCounts = [1]
 outputItemCodes = ["RELIQUARY"]
+outputCounts = [1]
+outputMaterialCodes = ["INHERIT"]
+growTicks = 0
+
+[[reaction]]
+id = "MAKE_MINECART"
+name = "Construct Minecart"
+workshopCode = "CARPENTER"
+labor = "CARPENTRY"
+workTicks = 16
+inputItemCodes = ["LOG", "MECHANISM"]
+inputCounts = [2, 1]
+outputItemCodes = ["MINECART"]
 outputCounts = [1]
 outputMaterialCodes = ["INHERIT"]
 growTicks = 0

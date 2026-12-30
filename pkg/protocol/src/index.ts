@@ -390,6 +390,26 @@ export interface ReadonlyWorldView {
   getStallDiagnostic(x: number, y: number, z: number): string | null;
   getTradeLedger(): TradeLedgerSnapshot;
   getPantheon(): PantheonSnapshot;
+  listMinecartRoutes(): readonly MinecartRouteSnapshot[];
+}
+
+export interface MinecartRouteSnapshot {
+  readonly id: number;
+  readonly loadingBayId: BuildingId;
+  readonly unloadingBayId: BuildingId;
+  readonly itemTypeCode: string;
+  readonly trackTiles: readonly { readonly x: number; readonly y: number; readonly z: number }[];
+  readonly cartTileIndex: number;
+  readonly cartX: number;
+  readonly cartY: number;
+  readonly cartZ: number;
+  readonly phase: "LOADING" | "TO_UNLOAD" | "UNLOADING" | "TO_LOAD";
+  readonly direction: 1 | -1;
+  readonly cargoCount: number;
+  readonly powered: boolean;
+  readonly ticksPerTile: number;
+  readonly cartCapacity: number;
+  readonly totalDelivered: number;
 }
 
 export interface TradeLedgerCaravanEntry {
@@ -529,6 +549,7 @@ const VALID_DEBUG_ENTITY_KINDS: ReadonlySet<string> = new Set<DebugEntityKind>([
   "AXE",
   "WHEELBARROW",
   "HANDCART",
+  "MINECART",
 ]);
 
 const VALID_PRESETS: ReadonlySet<string> = new Set<StockpilePresetCode>([
@@ -2286,6 +2307,53 @@ export function validateCommand(raw: unknown): Command {
       hellCultActive,
     };
   }
+  if (kind === "CreateMinecartRoute") {
+    const { loadingBayId, unloadingBayId, trackTiles, itemTypeCode, powered, cartItemId } = raw;
+    if (
+      !isFiniteInt(loadingBayId) ||
+      loadingBayId <= 0 ||
+      !isFiniteInt(unloadingBayId) ||
+      unloadingBayId <= 0 ||
+      typeof itemTypeCode !== "string" ||
+      itemTypeCode.trim().length === 0 ||
+      !Array.isArray(trackTiles) ||
+      trackTiles.length < 2 ||
+      (powered !== undefined && typeof powered !== "boolean") ||
+      (cartItemId !== undefined && (!isFiniteInt(cartItemId) || cartItemId <= 0))
+    ) {
+      throw new Error("Invalid CreateMinecartRoute command payload");
+    }
+    const cleanTrack: { readonly x: number; readonly y: number; readonly z: number }[] = [];
+    for (const pt of trackTiles) {
+      if (typeof pt !== "object" || pt === null) {
+        throw new Error("Invalid CreateMinecartRoute track tile entry");
+      }
+      const p = pt as Record<string, unknown>;
+      if (!isFiniteInt(p["x"]) || !isFiniteInt(p["y"]) || !isFiniteInt(p["z"])) {
+        throw new Error("Invalid CreateMinecartRoute track tile coordinates");
+      }
+      cleanTrack.push({ x: p["x"], y: p["y"], z: p["z"] });
+    }
+    return {
+      kind: "CreateMinecartRoute",
+      loadingBayId: asBuildingId(loadingBayId),
+      unloadingBayId: asBuildingId(unloadingBayId),
+      trackTiles: cleanTrack,
+      itemTypeCode,
+      ...(powered !== undefined ? { powered } : {}),
+      ...(cartItemId !== undefined ? { cartItemId: asItemId(cartItemId) } : {}),
+    };
+  }
+  if (kind === "RemoveMinecartRoute") {
+    const { routeId } = raw;
+    if (!isFiniteInt(routeId) || routeId <= 0) {
+      throw new Error("Invalid RemoveMinecartRoute command payload");
+    }
+    return {
+      kind: "RemoveMinecartRoute",
+      routeId,
+    };
+  }
   throw new Error(`Unknown command kind: ${String(kind)}`);
 }
 
@@ -3568,6 +3636,50 @@ export function createReadonlyWorldView(world: ReadonlyWorldState): ReadonlyWorl
         unburiedDeadCount,
         totalFuneralsOfficiated: world.religion.totalFuneralsOfficiated,
       };
+    },
+    listMinecartRoutes(): readonly MinecartRouteSnapshot[] {
+      const out: MinecartRouteSnapshot[] = [];
+      const layerSize = width * height;
+      const routeKeys = [...world.minecarts.routes.keys()].sort((a, b) => a - b);
+      for (const rId of routeKeys) {
+        const route = world.minecarts.routes.get(rId);
+        if (route === undefined) continue;
+        const trackTiles = route.trackTiles.map((tileIdx) => ({
+          x: tileIdx % width,
+          y: Math.floor(tileIdx / width) % height,
+          z: Math.floor(tileIdx / layerSize),
+        }));
+        const cartTile = route.trackTiles[route.cursorIndex] ?? route.trackTiles[0];
+        const cartX = cartTile !== undefined ? cartTile % width : 0;
+        const cartY = cartTile !== undefined ? Math.floor(cartTile / width) % height : 0;
+        const cartZ = cartTile !== undefined ? Math.floor(cartTile / layerSize) : 0;
+        let cargoCount = 0;
+        for (const entry of route.cargo) {
+          cargoCount += entry.count;
+        }
+        const direction: 1 | -1 = route.phase === "TO_LOAD" || route.phase === "UNLOADING" ? -1 : 1;
+        out.push(
+          Object.freeze({
+            id: route.routeId,
+            loadingBayId: route.loadingBayId,
+            unloadingBayId: route.unloadingBayId,
+            itemTypeCode: route.itemTypeCode,
+            trackTiles,
+            cartTileIndex: route.cursorIndex,
+            cartX,
+            cartY,
+            cartZ,
+            phase: route.phase,
+            direction,
+            cargoCount,
+            powered: route.powered,
+            ticksPerTile: route.ticksPerTile,
+            cartCapacity: route.cartCapacity,
+            totalDelivered: route.totalDelivered,
+          }),
+        );
+      }
+      return out;
     },
   });
 }

@@ -819,6 +819,23 @@ export function appendSimEventAnnouncements(
           text: `Saboteur #${ev.unitId} struck building #${ev.buildingId}!`,
         });
         break;
+      case "MinecartRouteCreated":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "INFO",
+          category: "LOGISTICS",
+          text: `Minecart route #${ev.routeId} created (${ev.itemTypeCode}, ${ev.trackLength} tiles${ev.powered ? ", powered" : ""})`,
+        });
+        break;
+      case "MinecartRouteRemoved":
+        pushAnnouncement(state, {
+          tick: ev.tick,
+          severity: "INFO",
+          category: "LOGISTICS",
+          text: `Minecart route #${ev.routeId} removed`,
+        });
+        break;
+      case "MinecartCargoDelivered":
       case "TileMined":
       case "TileSmoothed":
       case "TerrainConstructed":

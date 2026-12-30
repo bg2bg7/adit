@@ -4,6 +4,7 @@ import type {
   CivUiSnapshot,
   Command,
   EconomySnapshot,
+  MinecartRouteSnapshot,
   PantheonSnapshot,
   ReadonlyWorldView,
   TradeLedgerSnapshot,
@@ -320,6 +321,7 @@ export interface SnapshotMetadata {
   readonly artifactCount: number;
   readonly tradeLedger?: TradeLedgerSnapshot;
   readonly pantheon?: PantheonSnapshot;
+  readonly minecartRoutes?: readonly MinecartRouteSnapshot[];
   readonly civ?: CivUiSnapshot;
 }
 
@@ -859,6 +861,7 @@ export function publishSnapshot(
     artifactCount: view.listArtifacts().length,
     tradeLedger: view.getTradeLedger(),
     pantheon: view.getPantheon(),
+    minecartRoutes: view.listMinecartRoutes(),
     ...(options.civ !== undefined ? { civ: options.civ } : {}),
   };
 

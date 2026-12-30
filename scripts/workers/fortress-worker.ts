@@ -357,6 +357,8 @@ self.onmessage = (event: MessageEvent<FortressWorkerInboundMsg>) => {
       result = view.getEconomySummary();
     } else if (msg.kind === "artifacts") {
       result = view.listArtifacts();
+    } else if (msg.kind === "minecartRoutes") {
+      result = view.listMinecartRoutes();
     } else {
       result = { error: `Unknown query kind: ${msg.kind}` };
     }

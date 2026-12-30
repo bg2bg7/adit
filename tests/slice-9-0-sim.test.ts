@@ -379,7 +379,7 @@ describe("Phase 9 Slice 9.0 M1A — Surface Plants, Wagon, Livestock, Identity, 
     expect(parsed.tick).toBe(world.tick);
 
     // SIM_SCHEMA_VERSION = 10 save/reload parity
-    expect(SIM_SCHEMA_VERSION).toBe(11);
+    expect(SIM_SCHEMA_VERSION).toBe(12);
     const hashBefore = hashWorld(world);
     const bytes = serializeWorld(world);
     const reloaded = deserializeWorld(bytes, raws);

@@ -653,3 +653,35 @@ requiresSmoothedFloor = false
 blocksMovement = false
 isDoor = false
 labor = "CONSTRUCTION"
+
+[[workshop]]
+id = "LOADING_BAY"
+name = "Loading Bay"
+kind = "LOGISTICS"
+width = 1
+height = 1
+glyph = "["
+buildTicks = 8
+buildItemCodes = ["BLOCK", "LOG", "BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "MECHANICS"
+
+[[workshop]]
+id = "UNLOADING_BAY"
+name = "Unloading Bay"
+kind = "LOGISTICS"
+width = 1
+height = 1
+glyph = "]"
+buildTicks = 8
+buildItemCodes = ["BLOCK", "LOG", "BOULDER"]
+buildItemCount = 1
+requiresSoilOrMud = false
+requiresSmoothedFloor = false
+blocksMovement = false
+isDoor = false
+labor = "MECHANICS"
