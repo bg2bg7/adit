@@ -1092,6 +1092,7 @@ export function validateCommand(raw: unknown): Command {
       const threshold = c["threshold"];
       if (
         typeof itemCode !== "string" ||
+        itemCode.trim().length === 0 ||
         typeof op !== "string" ||
         !VALID_OPS.has(op) ||
         !isFiniteInt(threshold)
@@ -1584,6 +1585,9 @@ export function validateCommand(raw: unknown): Command {
         if (!isFiniteInt(v) || v < 0) {
           throw new Error(`SetEconomyPolicy.${f} must be non-negative int`);
         }
+        if ((f === "salesTaxBps" || f === "rentTaxBps") && v > 10000) {
+          throw new Error(`SetEconomyPolicy.${f} must be <= 10000`);
+        }
         out[f] = v;
       }
     }
@@ -1610,10 +1614,20 @@ export function validateCommand(raw: unknown): Command {
       throw new Error("SetItemStockFlags.itemId must be non-negative int");
     }
     const coords = [x0, y0, z0, x1, y1, z1];
+    let definedCoords = 0;
     for (const c of coords) {
-      if (c !== undefined && !isFiniteInt(c)) {
-        throw new Error("SetItemStockFlags box coordinates must be int");
+      if (c !== undefined) {
+        if (!isFiniteInt(c)) {
+          throw new Error("SetItemStockFlags box coordinates must be int");
+        }
+        definedCoords++;
       }
+    }
+    if (definedCoords !== 0 && definedCoords !== 6) {
+      throw new Error("SetItemStockFlags requires either all 6 box coordinates or none");
+    }
+    if (itemId === undefined && definedCoords === 0) {
+      throw new Error("SetItemStockFlags requires itemId or box coordinates");
     }
     return {
       kind: "SetItemStockFlags",
@@ -1711,12 +1725,19 @@ export function validateCommand(raw: unknown): Command {
       !isFiniteInt(originNodeId) ||
       originNodeId <= 0 ||
       !isFiniteInt(ironBars) ||
+      ironBars < 0 ||
       !isFiniteInt(grainPlants) ||
+      grainPlants < 0 ||
       !isFiniteInt(timberLogs) ||
+      timberLogs < 0 ||
       !isFiniteInt(craftGoods) ||
+      craftGoods < 0 ||
       !isFiniteInt(luxuryGoods) ||
+      luxuryGoods < 0 ||
       !isFiniteInt(weapons) ||
-      !isFiniteInt(coinBudget)
+      weapons < 0 ||
+      !isFiniteInt(coinBudget) ||
+      coinBudget < 0
     ) {
       throw new Error("Invalid SpawnCaravanArrival command payload");
     }
@@ -1877,10 +1898,15 @@ export function validateCommand(raw: unknown): Command {
       !isFiniteInt(targetNodeId) ||
       targetNodeId <= 0 ||
       !isFiniteInt(ironOre) ||
+      ironOre < 0 ||
       !isFiniteInt(timberLogs) ||
+      timberLogs < 0 ||
       !isFiniteInt(grainPlants) ||
+      grainPlants < 0 ||
       !isFiniteInt(roughGems) ||
-      !isFiniteInt(craftGoods)
+      roughGems < 0 ||
+      !isFiniteInt(craftGoods) ||
+      craftGoods < 0
     ) {
       throw new Error("Invalid ReceiveExpeditionReturn command payload");
     }
@@ -2083,7 +2109,13 @@ export function validateCommand(raw: unknown): Command {
   }
   if (kind === "SetStockpileFlags") {
     const { stockpileId, flags, mode } = raw;
-    if (!isFiniteInt(stockpileId) || stockpileId <= 0 || !isFiniteInt(flags) || flags < 0) {
+    if (
+      !isFiniteInt(stockpileId) ||
+      stockpileId <= 0 ||
+      !isFiniteInt(flags) ||
+      flags < 0 ||
+      flags > 1
+    ) {
       throw new Error("Invalid SetStockpileFlags command payload");
     }
     if (mode !== undefined && mode !== "SET" && mode !== "ADD" && mode !== "REMOVE") {
@@ -2315,6 +2347,7 @@ export function validateCommand(raw: unknown): Command {
       loadingBayId <= 0 ||
       !isFiniteInt(unloadingBayId) ||
       unloadingBayId <= 0 ||
+      loadingBayId === unloadingBayId ||
       typeof itemTypeCode !== "string" ||
       itemTypeCode.trim().length === 0 ||
       !Array.isArray(trackTiles) ||
@@ -2330,7 +2363,14 @@ export function validateCommand(raw: unknown): Command {
         throw new Error("Invalid CreateMinecartRoute track tile entry");
       }
       const p = pt as Record<string, unknown>;
-      if (!isFiniteInt(p["x"]) || !isFiniteInt(p["y"]) || !isFiniteInt(p["z"])) {
+      if (
+        !isFiniteInt(p["x"]) ||
+        p["x"] < 0 ||
+        !isFiniteInt(p["y"]) ||
+        p["y"] < 0 ||
+        !isFiniteInt(p["z"]) ||
+        p["z"] < 0
+      ) {
         throw new Error("Invalid CreateMinecartRoute track tile coordinates");
       }
       const curr = { x: p["x"], y: p["y"], z: p["z"] };

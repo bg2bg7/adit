@@ -1296,12 +1296,20 @@ export function branchArena(
     ...(manifest.aquifer !== undefined ? { aquifer: manifest.aquifer } : {}),
   });
 
-  const baseRunner = createGovernorRunner(
+  const hasManifestBranch =
+    manifest.branch_at_tick !== undefined &&
+    manifest.branch_from_governor !== undefined &&
+    manifest.branch_at_tick > 0;
+  const initialBaseArchetype = hasManifestBranch
+    ? (manifest.branch_from_governor as GovernorArchetype)
+    : manifest.governor;
+  let baseRunner = createGovernorRunner(
     createGovernorByArchetype(
-      manifest.governor,
+      initialBaseArchetype,
       macroInterval !== undefined ? { macroInterval } : undefined,
     ),
   );
+  let baseBranchSwapped = !hasManifestBranch;
 
   const startedAt = performance.now();
   const baseSeasonHashes: string[] = [];
@@ -1331,6 +1339,19 @@ export function branchArena(
 
   // Phase 1: Run baseline up to options.atTick
   for (let step = 0; step < options.atTick; step++) {
+    if (
+      !baseBranchSwapped &&
+      manifest.branch_at_tick !== undefined &&
+      baseWorld.tick >= manifest.branch_at_tick
+    ) {
+      baseRunner = createGovernorRunner(
+        createGovernorByArchetype(
+          manifest.governor,
+          macroInterval !== undefined ? { macroInterval } : undefined,
+        ),
+      );
+      baseBranchSwapped = true;
+    }
     const view = createReadonlyWorldView(baseWorld);
     const rawCmds = baseRunner.tick(view, basePrevEvents);
     const simCmds: SimCommand[] = [];
@@ -1400,6 +1421,19 @@ export function branchArena(
 
   // Phase 2: Continue baseline from atTick to stop_tick
   for (let step = options.atTick; step < manifest.stop_tick; step++) {
+    if (
+      !baseBranchSwapped &&
+      manifest.branch_at_tick !== undefined &&
+      baseWorld.tick >= manifest.branch_at_tick
+    ) {
+      baseRunner = createGovernorRunner(
+        createGovernorByArchetype(
+          manifest.governor,
+          macroInterval !== undefined ? { macroInterval } : undefined,
+        ),
+      );
+      baseBranchSwapped = true;
+    }
     const view = createReadonlyWorldView(baseWorld);
     const rawCmds = baseRunner.tick(view, basePrevEvents);
     const simCmds: SimCommand[] = [];
@@ -1719,6 +1753,8 @@ export async function runArenaCli(args: readonly string[]): Promise<void> {
     validateArenaCliFlags(args, 2, "run");
     const allowHashMismatch = args.includes("--allow-hash-mismatch");
     const auditInterval = parseAuditEveryFlag(args);
+    const outPath = parseOutFlag(args);
+    const shouldWrite = args.includes("--write");
     const options: ArenaRunOptions = {
       allowHashMismatch,
       ...(auditInterval !== undefined ? { auditInterval } : {}),
@@ -1727,8 +1763,6 @@ export async function runArenaCli(args: readonly string[]): Promise<void> {
     const result = runArena(manifest, options);
     console.log(formatArenaRunSummary(result));
 
-    const outPath = parseOutFlag(args);
-    const shouldWrite = args.includes("--write");
     if (outPath !== undefined) {
       writeFileSync(outPath, serializeFarmManifest(result.manifest), "utf8");
     } else if (shouldWrite) {

@@ -74,8 +74,8 @@ export function parseSoundSenseXml(xmlText: string): SoundSensePack {
     const body = match[2] ?? "";
     const logPattern = readXmlAttr(attrs, "logPattern") ?? "";
     const channel = readXmlAttr(attrs, "channel") ?? "default";
-    const playbackThreshold = parseIntAttr(attrs, "playbackThreshold", 0);
-    const delayMs = parseIntAttr(attrs, "delay", 0);
+    const playbackThreshold = Math.max(0, parseIntAttr(attrs, "playbackThreshold", 0));
+    const delayMs = Math.max(0, parseIntAttr(attrs, "delay", 0));
     const loop = parseBoolAttr(attrs, "loop", false);
 
     const soundFiles: SoundSenseSoundFile[] = [];
@@ -201,7 +201,11 @@ export function createSoundSenseBridge(pack: SoundSensePack, sink?: SoundSink): 
     for (const entry of compiled) {
       if (!entry.regex.test(line)) continue;
       const lastTick = lastTickByChannel.get(entry.rule.channel);
-      if (lastTick !== undefined && tick - lastTick < entry.rule.playbackThreshold) {
+      if (
+        lastTick !== undefined &&
+        tick >= lastTick &&
+        tick - lastTick < entry.rule.playbackThreshold
+      ) {
         continue;
       }
       const chosen = selectWeightedFile(entry.rule.soundFiles, pickCounter);

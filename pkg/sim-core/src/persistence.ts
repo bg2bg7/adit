@@ -929,6 +929,30 @@ export function hashWorld(world: WorldState): string {
     }
   }
 
+  // Embark center & announcements (section 33)
+  hashU32(h, world.embarkCenter.x);
+  hashU32(h, world.embarkCenter.y);
+  hashU32(h, world.embarkCenter.z);
+  hashU32(h, world.nextAnnouncementId);
+  hashU32(h, world.announcements.length);
+  for (const ann of world.announcements) {
+    hashU32(h, ann.id);
+    hashU32(h, ann.tick);
+    hashString(h, ann.severity);
+    hashString(h, ann.category);
+    hashString(h, ann.text);
+    const optFlags =
+      (ann.x !== undefined ? 1 : 0) |
+      (ann.y !== undefined ? 2 : 0) |
+      (ann.z !== undefined ? 4 : 0) |
+      (ann.entityId !== undefined ? 8 : 0);
+    hashU32(h, optFlags);
+    if (ann.x !== undefined) hashU32(h, ann.x >>> 0);
+    if (ann.y !== undefined) hashU32(h, ann.y >>> 0);
+    if (ann.z !== undefined) hashU32(h, ann.z >>> 0);
+    if (ann.entityId !== undefined) hashU32(h, ann.entityId >>> 0);
+  }
+
   return finalizeHasher64Hex(h);
 }
 
@@ -2862,6 +2886,9 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
       };
       for (let j = 0; j < nonZeroCount; j++) {
         const off = readU32(hr);
+        if (off >= CHUNK_VOLUME) {
+          throw new Error(`Invalid HAZARDS gas offset ${off} (chunk volume ${CHUNK_VOLUME})`);
+        }
         const gType = readU8(hr);
         const gDensity = readU8(hr);
         buf.gasType[off] = gType;
@@ -2872,12 +2899,22 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     const fireCount = readU32(hr);
     for (let i = 0; i < fireCount; i++) {
       const tIdx = asTileIndex(readU32(hr));
+      if (tIdx >= grid.tileCount) {
+        throw new Error(
+          `Invalid HAZARDS activeFire tileIndex ${tIdx} (tileCount ${grid.tileCount})`,
+        );
+      }
       const fuel = readU32(hr);
       hazards.activeFires.set(tIdx, fuel);
     }
     const roofCount = readU32(hr);
     for (let i = 0; i < roofCount; i++) {
       const tIdx = asTileIndex(readU32(hr));
+      if (tIdx >= grid.tileCount) {
+        throw new Error(
+          `Invalid HAZARDS stressedRoof tileIndex ${tIdx} (tileCount ${grid.tileCount})`,
+        );
+      }
       const collapseAtTick = readU32(hr);
       const span = readU32(hr);
       const ceilingMaterialId = asMaterialId(readU32(hr));
@@ -2892,10 +2929,20 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     const seepCount = readU32(hr);
     for (let i = 0; i < seepCount; i++) {
       const tIdx = asTileIndex(readU32(hr));
+      if (tIdx >= grid.tileCount) {
+        throw new Error(
+          `Invalid HAZARDS seepingBarrier tileIndex ${tIdx} (tileCount ${grid.tileCount})`,
+        );
+      }
       const headPressure = readU8(hr);
       const ruptureAtTick = readU32(hr);
       const liquidKind = readU8(hr) as LiquidKind;
       const sourceTile = asTileIndex(readU32(hr));
+      if (sourceTile >= grid.tileCount) {
+        throw new Error(
+          `Invalid HAZARDS seepingBarrier sourceTile ${sourceTile} (tileCount ${grid.tileCount})`,
+        );
+      }
       hazards.seepingBarriers.set(tIdx, {
         headPressure,
         ruptureAtTick,
@@ -2905,12 +2952,23 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
     }
     const foulCount = readU32(hr);
     for (let i = 0; i < foulCount; i++) {
-      hazards.foulWaterTiles.add(asTileIndex(readU32(hr)));
+      const tIdx = asTileIndex(readU32(hr));
+      if (tIdx >= grid.tileCount) {
+        throw new Error(
+          `Invalid HAZARDS foulWater tileIndex ${tIdx} (tileCount ${grid.tileCount})`,
+        );
+      }
+      hazards.foulWaterTiles.add(tIdx);
     }
     const wokenCount = readU32(hr);
     for (let i = 0; i < wokenCount; i++) {
       const uId = asUnitId(readU32(hr));
       const targetTile = asTileIndex(readU32(hr));
+      if (targetTile >= grid.tileCount) {
+        throw new Error(
+          `Invalid HAZARDS acousticallyWoken targetTile ${targetTile} (tileCount ${grid.tileCount})`,
+        );
+      }
       const wokenAtTick = readU32(hr);
       const expiresAtTick = readU32(hr);
       hazards.acousticallyWokenUnits.set(uId, {
@@ -3139,7 +3197,21 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
       const trackLen = readU32(mr);
       const trackTiles: TileIndex[] = [];
       for (let t = 0; t < trackLen; t++) {
-        trackTiles.push(asTileIndex(readU32(mr)));
+        const tIdx = asTileIndex(readU32(mr));
+        if (tIdx >= grid.tileCount) {
+          throw new Error(
+            `Invalid MINECARTS track tileIndex ${tIdx} (tileCount ${grid.tileCount})`,
+          );
+        }
+        trackTiles.push(tIdx);
+      }
+      if (
+        (trackTiles.length > 0 && cursorIndex >= trackTiles.length) ||
+        (trackTiles.length === 0 && cursorIndex !== 0)
+      ) {
+        throw new Error(
+          `Invalid MINECARTS cursorIndex ${cursorIndex} for track length ${trackTiles.length}`,
+        );
       }
       const cargoLen = readU32(mr);
       const cargo: MinecartCargoEntry[] = [];
@@ -3186,7 +3258,11 @@ export function deserializeWorld(bytes: Uint8Array, raws: RawRegistry): WorldSta
   let nextAnnouncementId = 1;
   const announcements: WorldAnnouncementEntry[] = [];
   const embarkAnnBytes = sections.get(SectionTag.EMBARK_AND_ANNOUNCEMENTS);
-  if (embarkAnnBytes !== undefined) {
+  if (embarkAnnBytes === undefined) {
+    if (schemaVersion >= 12) {
+      throw new Error("Missing required EMBARK_AND_ANNOUNCEMENTS section");
+    }
+  } else {
     if (embarkAnnBytes.byteLength < 4) {
       throw new Error("Corrupted EMBARK_AND_ANNOUNCEMENTS section (truncated)");
     }

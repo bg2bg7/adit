@@ -255,6 +255,8 @@ export function applySetTradePolicy(
 ): void {
   const key = itemClass.trim().toUpperCase();
   if (key.length === 0) return;
+  if (!Number.isFinite(autoExportAbove) || !Number.isFinite(autoImportBelow)) return;
+  if (maxImportPrice !== undefined && !Number.isFinite(maxImportPrice)) return;
   const existing = world.trade.policiesByClass.get(key);
   const resolvedMaxPrice =
     maxImportPrice !== undefined
@@ -280,6 +282,14 @@ export function applyPostImportOrder(
   events: SimEvent[],
 ): number {
   const code = itemCode.trim().toUpperCase();
+  if (
+    code.length === 0 ||
+    !Number.isFinite(count) ||
+    !Number.isFinite(maxUnitPrice) ||
+    (bonusBps !== undefined && !Number.isFinite(bonusBps))
+  ) {
+    return 0;
+  }
   const orderId = world.trade.nextImportOrderId++;
   const entry: ImportOrderEntry = {
     orderId,
@@ -396,10 +406,12 @@ export function executeTradeManifestInternal(
     exportedCount += cnt;
   }
 
-  // 2. Price imports.
+  // 2. Price imports strictly against remaining caravan inventory stock.
   let importValue = 0;
   let importedCount = 0;
+  const remainingByOfferIdx = new Map<number, number>();
   const resolvedImports: Array<{
+    readonly offerIdx: number;
     readonly itemCode: string;
     readonly materialCode: string;
     readonly count: number;
@@ -407,33 +419,53 @@ export function executeTradeManifestInternal(
   }> = [];
 
   for (const req of importOffers) {
-    if (req.count <= 0) continue;
+    if (!Number.isFinite(req.count)) return false;
+    if (req.unitPrice !== undefined && (!Number.isFinite(req.unitPrice) || req.unitPrice < 0)) {
+      return false;
+    }
+    let needed = Math.floor(req.count);
+    if (needed <= 0) continue;
     const reqCode = req.itemCode.toUpperCase();
-    const offer = caravan?.inventory.find(
-      (o) => o.itemCode.toUpperCase() === reqCode && o.count > 0,
-    );
-    const avail = offer !== undefined ? Math.min(offer.count, req.count) : req.count;
-    if (avail <= 0) continue;
-    const unitBase = req.unitPrice ?? offer?.baseUnitPrice ?? 20;
-    const unitQuote = computeImportUnitQuote(world, unitBase, treatyBps, manifestSigned);
-    const totalCost = unitQuote * avail;
-    importValue += totalCost;
-    importedCount += avail;
-    resolvedImports.push({
-      itemCode: reqCode,
-      materialCode: offer?.materialCode ?? "IRON",
-      count: avail,
-      totalCost,
-    });
+    for (let idx = 0; idx < caravan.inventory.length && needed > 0; idx++) {
+      const offer = caravan.inventory[idx];
+      if (offer === undefined) continue;
+      if (offer.itemCode.toUpperCase() !== reqCode) continue;
+      const remaining = remainingByOfferIdx.get(idx) ?? offer.count;
+      if (remaining <= 0) continue;
+      const take = Math.min(remaining, needed);
+      if (take <= 0) continue;
+      remainingByOfferIdx.set(idx, remaining - take);
+      needed -= take;
+      const unitBase = req.unitPrice ?? offer.baseUnitPrice;
+      const unitQuote = computeImportUnitQuote(world, unitBase, treatyBps, manifestSigned);
+      const totalCost = unitQuote * take;
+      importValue += totalCost;
+      importedCount += take;
+      resolvedImports.push({
+        offerIdx: idx,
+        itemCode: reqCode,
+        materialCode: offer.materialCode,
+        count: take,
+        totalCost,
+      });
+    }
   }
 
   // 3. Check affordability for CASH / BARTER / CREDIT.
   const netDelta = exportValue - importValue; // positive => fort receives coins; negative => fort pays
+  if (!Number.isFinite(netDelta)) {
+    return false;
+  }
   if (settleMode === "BARTER" && netDelta < 0) {
     return false;
   }
-  if (settleMode === "CASH" && netDelta < 0 && world.economy.fortressTreasury + netDelta < 0) {
-    return false;
+  if (settleMode === "CASH") {
+    if (netDelta < 0 && world.economy.fortressTreasury + netDelta < 0) {
+      return false;
+    }
+    if (netDelta > 0 && netDelta > caravan.coinBudget) {
+      return false;
+    }
   }
 
   // 4. Commit exports.
@@ -453,11 +485,9 @@ export function executeTradeManifestInternal(
       if (world.raws.itemTypeIdByCode[imp.itemCode] !== undefined) {
         spawnItemAtTileFn(imp.itemCode, matId, anchorTile, imp.count);
       }
-      if (caravan !== undefined) {
-        const offer = caravan.inventory.find((o) => o.itemCode.toUpperCase() === imp.itemCode);
-        if (offer !== undefined) {
-          offer.count = Math.max(0, offer.count - imp.count);
-        }
+      const offer = caravan.inventory[imp.offerIdx];
+      if (offer !== undefined) {
+        offer.count = Math.max(0, offer.count - imp.count);
       }
     }
   }
@@ -470,10 +500,8 @@ export function executeTradeManifestInternal(
   }
   world.trade.totalExportsValue += exportValue;
   world.trade.totalImportsValue += importValue;
-  if (caravan !== undefined) {
-    caravan.settled = true;
-    caravan.coinBudget = Math.max(0, caravan.coinBudget - Math.max(0, netDelta));
-  }
+  caravan.settled = true;
+  caravan.coinBudget = Math.max(0, caravan.coinBudget - Math.max(0, netDelta));
 
   events.push({
     kind: "TradeManifestExecuted",

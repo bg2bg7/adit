@@ -1697,6 +1697,92 @@ export function handleKeyInput(
     return { commands, actions };
   }
 
+  if (ui.mode === "TRADE") {
+    const activePane = ui.paneIndex === 0 ? ui.tradeExportList : ui.tradeImportList;
+    if (activePane?.filtering) {
+      if (key === "Enter" || key === "Escape") {
+        activePane.filtering = false;
+      } else if (key === "Backspace") {
+        activePane.filterQuery = activePane.filterQuery.slice(0, -1);
+        activePane.cursor = 0;
+      } else if (key.length === 1) {
+        activePane.filterQuery += key;
+        activePane.cursor = 0;
+      }
+      return { commands, actions };
+    }
+    if (key === "Escape") {
+      popMode(ui);
+      return { commands, actions };
+    }
+    if (key === "Tab") {
+      ui.paneIndex = ui.paneIndex === 0 ? 1 : 0;
+      return { commands, actions };
+    }
+    if (key === "/" && activePane !== null) {
+      activePane.filtering = true;
+      return { commands, actions };
+    }
+    if ((key === "j" || key === "ArrowDown") && activePane !== null) {
+      const len = getFilteredItems(activePane).length;
+      if (len > 0) activePane.cursor = (activePane.cursor + 1) % len;
+      return { commands, actions };
+    }
+    if ((key === "k" || key === "ArrowUp") && activePane !== null) {
+      const len = getFilteredItems(activePane).length;
+      if (len > 0) activePane.cursor = (activePane.cursor - 1 + len) % len;
+      return { commands, actions };
+    }
+    if (key === " " && activePane !== null) {
+      const sel = getFilteredItems(activePane)[activePane.cursor];
+      if (sel !== undefined) {
+        if (ui.paneIndex === 0) {
+          const itemId = Number.parseInt(sel.id, 10);
+          if (ui.tradeSelectedExportIds.has(itemId)) {
+            ui.tradeSelectedExportIds.delete(itemId);
+          } else {
+            ui.tradeSelectedExportIds.add(itemId);
+          }
+        } else {
+          const cur = ui.tradeSelectedImportCodes.get(sel.id) ?? 0;
+          if (cur > 0) ui.tradeSelectedImportCodes.delete(sel.id);
+          else ui.tradeSelectedImportCodes.set(sel.id, 1);
+        }
+      }
+      return { commands, actions };
+    }
+    if (key === "m") {
+      ui.tradeSettleMode =
+        ui.tradeSettleMode === "CASH"
+          ? "CREDIT"
+          : ui.tradeSettleMode === "CREDIT"
+            ? "BARTER"
+            : "CASH";
+      return { commands, actions };
+    }
+    if (key === "Enter") {
+      const caravanId = snapshot.meta.tradeLedger?.activeCaravans[0]?.caravanId ?? 0;
+      const exportItemIds = [...ui.tradeSelectedExportIds].sort((a, b) => a - b).map(asItemId);
+      const importOffers = [...ui.tradeSelectedImportCodes.entries()].map(([itemCode, count]) => ({
+        itemCode,
+        count,
+      }));
+      commands.push({
+        kind: "ExecuteTradeManifest",
+        caravanId,
+        exportItemIds,
+        importOffers,
+        settleMode: ui.tradeSettleMode,
+      });
+      ui.tradeSelectedExportIds.clear();
+      ui.tradeSelectedImportCodes.clear();
+      ui.statusMessage = `Trade manifest submitted (${ui.tradeSettleMode})`;
+      popMode(ui);
+      return { commands, actions };
+    }
+    return { commands, actions };
+  }
+
   // Handle live fuzzy filter input inside FilterableList.
   if (ui.activeList?.filtering) {
     if (key === "Escape" || key === "Enter") {
@@ -1734,13 +1820,6 @@ export function handleKeyInput(
     if (ui.mode === "NORMAL" && ui.tickerFocused) {
       ui.tickerFocused = false;
       return { commands, actions };
-    }
-    if (ui.mode === "TRADE") {
-      const activePane = ui.paneIndex === 0 ? ui.tradeExportList : ui.tradeImportList;
-      if (activePane?.filtering) {
-        activePane.filtering = false;
-        return { commands, actions };
-      }
     }
     if (ui.mode === "QUERY" && ui.activeList !== null) {
       ui.activeList = null;
@@ -1920,7 +1999,12 @@ export function handleKeyInput(
   let moveDy = 0;
   if (key === "ArrowLeft" || (key === "h" && ui.activeList === null)) {
     moveDx = -1;
-  } else if (key === "ArrowRight" || (key === "l" && ui.activeList === null)) {
+  } else if (
+    key === "ArrowRight" ||
+    (key === "l" &&
+      ui.activeList === null &&
+      !(ui.mode === "QUERY" && decodeSnapshotCell(snapshot, ui.cursorX, ui.cursorY).buildingId > 0))
+  ) {
     moveDx = 1;
   } else if (key === "ArrowUp" || (key === "k" && ui.activeList === null && ui.mode !== "NORMAL")) {
     moveDy = -1;
@@ -2249,9 +2333,13 @@ export function handleKeyInput(
     if (key === "Enter") {
       if (ui.activeList !== null) {
         const sel = getFilteredItems(ui.activeList)[ui.activeList.cursor];
-        if (sel !== undefined) ui.selectedWorkshopCode = sel.id;
-        ui.activeList = null;
-        ui.statusMessage = `Place ${ui.selectedWorkshopCode ?? ""}: Enter to confirm`;
+        if (sel === undefined) {
+          ui.statusMessage = "No matching building";
+        } else {
+          ui.selectedWorkshopCode = sel.id;
+          ui.activeList = null;
+          ui.statusMessage = `Place ${ui.selectedWorkshopCode}: Enter to confirm`;
+        }
       } else if (ui.selectedWorkshopCode !== null) {
         commands.push({
           kind: "PlaceBuilding",
@@ -2439,88 +2527,6 @@ export function handleKeyInput(
     return { commands, actions };
   }
 
-  if (ui.mode === "TRADE") {
-    const activePane = ui.paneIndex === 0 ? ui.tradeExportList : ui.tradeImportList;
-    if (activePane?.filtering) {
-      if (key === "Enter" || key === "Escape") {
-        activePane.filtering = false;
-      } else if (key === "Backspace") {
-        activePane.filterQuery = activePane.filterQuery.slice(0, -1);
-        activePane.cursor = 0;
-      } else if (key.length === 1) {
-        activePane.filterQuery += key;
-        activePane.cursor = 0;
-      }
-      return { commands, actions };
-    }
-    if (key === "Tab") {
-      ui.paneIndex = ui.paneIndex === 0 ? 1 : 0;
-      return { commands, actions };
-    }
-    if (key === "/" && activePane !== null) {
-      activePane.filtering = true;
-      return { commands, actions };
-    }
-    if ((key === "j" || key === "ArrowDown") && activePane !== null) {
-      const len = getFilteredItems(activePane).length;
-      if (len > 0) activePane.cursor = (activePane.cursor + 1) % len;
-      return { commands, actions };
-    }
-    if ((key === "k" || key === "ArrowUp") && activePane !== null) {
-      const len = getFilteredItems(activePane).length;
-      if (len > 0) activePane.cursor = (activePane.cursor - 1 + len) % len;
-      return { commands, actions };
-    }
-    if (key === " " && activePane !== null) {
-      const sel = getFilteredItems(activePane)[activePane.cursor];
-      if (sel !== undefined) {
-        if (ui.paneIndex === 0) {
-          const itemId = Number.parseInt(sel.id, 10);
-          if (ui.tradeSelectedExportIds.has(itemId)) {
-            ui.tradeSelectedExportIds.delete(itemId);
-          } else {
-            ui.tradeSelectedExportIds.add(itemId);
-          }
-        } else {
-          const cur = ui.tradeSelectedImportCodes.get(sel.id) ?? 0;
-          if (cur > 0) ui.tradeSelectedImportCodes.delete(sel.id);
-          else ui.tradeSelectedImportCodes.set(sel.id, 1);
-        }
-      }
-      return { commands, actions };
-    }
-    if (key === "m") {
-      ui.tradeSettleMode =
-        ui.tradeSettleMode === "CASH"
-          ? "CREDIT"
-          : ui.tradeSettleMode === "CREDIT"
-            ? "BARTER"
-            : "CASH";
-      return { commands, actions };
-    }
-    if (key === "Enter") {
-      const caravanId = snapshot.meta.tradeLedger?.activeCaravans[0]?.caravanId ?? 0;
-      const exportItemIds = [...ui.tradeSelectedExportIds].sort((a, b) => a - b).map(asItemId);
-      const importOffers = [...ui.tradeSelectedImportCodes.entries()].map(([itemCode, count]) => ({
-        itemCode,
-        count,
-      }));
-      commands.push({
-        kind: "ExecuteTradeManifest",
-        caravanId,
-        exportItemIds,
-        importOffers,
-        settleMode: ui.tradeSettleMode,
-      });
-      ui.tradeSelectedExportIds.clear();
-      ui.tradeSelectedImportCodes.clear();
-      ui.statusMessage = `Trade manifest submitted (${ui.tradeSettleMode})`;
-      popMode(ui);
-      return { commands, actions };
-    }
-    return { commands, actions };
-  }
-
   return { commands, actions };
 }
 
@@ -2541,6 +2547,7 @@ export function handleMouseInput(
 
   if (event.kind === "WHEEL") {
     const delta = event.deltaY ?? 0;
+    if (delta === 0) return { commands: [], actions: [] };
     const key =
       ui.activeList !== null ? (delta > 0 ? "ArrowDown" : "ArrowUp") : delta > 0 ? ">" : "<";
     return handleKeyInput(ui, { key }, snapshot, raws);

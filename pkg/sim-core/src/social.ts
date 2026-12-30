@@ -211,6 +211,7 @@ export function addFriendBond(
   strengthDelta = 15,
 ): boolean {
   if (a === b || !isAliveCitizen(world, a) || !isAliveCitizen(world, b)) return false;
+  if (!Number.isFinite(strengthDelta)) return false;
   ensureSocialCapacity(world.social, Math.max(a, b) + 1);
   const clampedDelta = Math.max(1, Math.min(100, Math.floor(strengthDelta)));
   if (

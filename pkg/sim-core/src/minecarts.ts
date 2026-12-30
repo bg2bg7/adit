@@ -143,25 +143,22 @@ function isTrackStepContinuous(world: WorldState, fromIdx: TileIndex, toIdx: Til
   const fromShape = getTileShapeAt(world.grid, fromIdx);
   const toShape = getTileShapeAt(world.grid, toIdx);
   if (dz === 1) {
-    const canAscend =
-      fromShape === TileShape.STAIR_UP ||
-      fromShape === TileShape.STAIR_UP_DOWN ||
-      fromShape === TileShape.RAMP_UP;
-    const canReceiveFromBelow =
-      toShape === TileShape.STAIR_DOWN ||
-      toShape === TileShape.STAIR_UP_DOWN ||
-      (fromShape === TileShape.RAMP_UP && dx + dy === 1);
-    return canAscend && canReceiveFromBelow;
+    if (dx + dy === 0) {
+      const canAscendStair =
+        fromShape === TileShape.STAIR_UP || fromShape === TileShape.STAIR_UP_DOWN;
+      const canReceiveStair =
+        toShape === TileShape.STAIR_DOWN || toShape === TileShape.STAIR_UP_DOWN;
+      return canAscendStair && canReceiveStair;
+    }
+    return dx + dy === 1 && fromShape === TileShape.RAMP_UP;
   }
-  const canDescend =
-    fromShape === TileShape.STAIR_DOWN ||
-    fromShape === TileShape.STAIR_UP_DOWN ||
-    (toShape === TileShape.RAMP_UP && dx + dy === 1);
-  const canReceiveFromAbove =
-    toShape === TileShape.STAIR_UP ||
-    toShape === TileShape.STAIR_UP_DOWN ||
-    toShape === TileShape.RAMP_UP;
-  return canDescend && canReceiveFromAbove;
+  if (dx + dy === 0) {
+    const canDescendStair =
+      fromShape === TileShape.STAIR_DOWN || fromShape === TileShape.STAIR_UP_DOWN;
+    const canReceiveStair = toShape === TileShape.STAIR_UP || toShape === TileShape.STAIR_UP_DOWN;
+    return canDescendStair && canReceiveStair;
+  }
+  return dx + dy === 1 && toShape === TileShape.RAMP_UP;
 }
 
 function isEndpointConnectedToBay(
@@ -253,6 +250,14 @@ export function createMinecartRoute(
       getU8(world.items.columns.alive, params.cartItemId) === 0
     ) {
       return null;
+    }
+    if (hasAnyItemReservation(world.reservations, params.cartItemId)) {
+      return null;
+    }
+    for (const existing of world.minecarts.routes.values()) {
+      if (existing.cartItemId === params.cartItemId) {
+        return null;
+      }
     }
     const cartTypeId = asItemTypeId(getU16(world.items.columns.itemTypeId, params.cartItemId));
     const cartDef = getItemTypeDef(world.raws, cartTypeId);

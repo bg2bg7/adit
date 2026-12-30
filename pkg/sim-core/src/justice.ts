@@ -70,6 +70,8 @@ export function applyIssueFine(
   const uc = world.units.columns;
   if (unitId <= NO_UNIT || unitId >= world.units.nextId) return false;
   if (getU8(uc.alive, unitId) === 0) return false;
+  if (!Number.isFinite(amount)) return false;
+  if (penalHauls !== undefined && !Number.isFinite(penalHauls)) return false;
   const fineAmt = Math.max(0, Math.floor(amount));
   if (fineAmt <= 0) return false;
 

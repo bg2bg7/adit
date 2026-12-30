@@ -449,16 +449,21 @@ export function retireFortressNode(
 ): NodeId {
   const oldFort = civ.fortressNodeId;
   const n = civ.nodes;
-  n.kind[oldFort] = CivNodeKind.RETIRED_FORTRESS;
-  n.factionId[oldFort] = CivFactionId.DWARF;
-  n.ironStock[oldFort] = Math.max(n.ironStock[oldFort] ?? 0, 120);
-  n.weaponStock[oldFort] = Math.max(n.weaponStock[oldFort] ?? 0, 60);
-  n.craftsStock[oldFort] = Math.max(n.craftsStock[oldFort] ?? 0, 80);
 
   let nextSite = options.nextSiteNodeId;
-  if (nextSite === undefined) {
+  if (nextSite !== undefined) {
+    if (
+      !Number.isInteger(nextSite) ||
+      nextSite <= 0 ||
+      nextSite >= n.nextId ||
+      n.alive[nextSite] !== 1 ||
+      nextSite === oldFort
+    ) {
+      throw new RangeError(`Invalid nextSiteNodeId for retireFortressNode: ${String(nextSite)}`);
+    }
+  } else {
     for (let id = 1; id < n.nextId; id++) {
-      if (id === oldFort) continue;
+      if (id === oldFort || n.alive[id] !== 1) continue;
       if (n.kind[id] === CivNodeKind.RUIN || n.kind[id] === CivNodeKind.MOUNTAIN_PASS) {
         nextSite = asNodeId(id);
         break;
@@ -468,6 +473,12 @@ export function retireFortressNode(
   if (nextSite === undefined) {
     throw new Error("No eligible site available to found successor fortress");
   }
+
+  n.kind[oldFort] = CivNodeKind.RETIRED_FORTRESS;
+  n.factionId[oldFort] = CivFactionId.DWARF;
+  n.ironStock[oldFort] = Math.max(n.ironStock[oldFort] ?? 0, 120);
+  n.weaponStock[oldFort] = Math.max(n.weaponStock[oldFort] ?? 0, 60);
+  n.craftsStock[oldFort] = Math.max(n.craftsStock[oldFort] ?? 0, 80);
 
   n.kind[nextSite] = CivNodeKind.FORTRESS;
   n.factionId[nextSite] = CivFactionId.DWARF;
@@ -646,6 +657,20 @@ function computeRemainingEtaDays(
   return eta;
 }
 
+const MAX_I32 = 0x7fffffff;
+
+function safeNonNegInt(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return 0;
+  return Math.max(0, Math.floor(value));
+}
+
+function saturateAddI32(current: number | undefined, delta: number): number {
+  const base = current ?? 0;
+  if (!Number.isFinite(delta) || delta <= 0) return base;
+  const sum = base + Math.floor(delta);
+  return Math.min(sum, MAX_I32);
+}
+
 export function applyCivCommand(civ: CivWorldState, cmd: CivCommand, _events: CivEvent[]): void {
   const n = civ.nodes;
   switch (cmd.kind) {
@@ -656,12 +681,19 @@ export function applyCivCommand(civ: CivWorldState, cmd: CivCommand, _events: Ci
       const target = cmd.targetNodeId;
       if (target <= 0 || target >= n.nextId || n.alive[target] === 0) break;
       const g = cmd.exportedGoods;
-      n.ironStock[target] = (n.ironStock[target] ?? 0) + Math.max(0, g.IRON ?? 0);
-      n.grainStock[target] = (n.grainStock[target] ?? 0) + Math.max(0, g.GRAIN ?? 0);
-      n.timberStock[target] = (n.timberStock[target] ?? 0) + Math.max(0, g.TIMBER ?? 0);
-      n.craftsStock[target] = (n.craftsStock[target] ?? 0) + Math.max(0, g.CRAFTS ?? 0);
-      n.luxuryStock[target] = (n.luxuryStock[target] ?? 0) + Math.max(0, g.LUXURY ?? 0);
-      n.weaponStock[target] = (n.weaponStock[target] ?? 0) + Math.max(0, g.WEAPONS ?? 0);
+      const ironAmt = safeNonNegInt(g.IRON);
+      const grainAmt = safeNonNegInt(g.GRAIN);
+      const timberAmt = safeNonNegInt(g.TIMBER);
+      const craftsAmt = safeNonNegInt(g.CRAFTS);
+      const luxuryAmt = safeNonNegInt(g.LUXURY);
+      const weaponsAmt = safeNonNegInt(g.WEAPONS);
+
+      n.ironStock[target] = saturateAddI32(n.ironStock[target], ironAmt);
+      n.grainStock[target] = saturateAddI32(n.grainStock[target], grainAmt);
+      n.timberStock[target] = saturateAddI32(n.timberStock[target], timberAmt);
+      n.craftsStock[target] = saturateAddI32(n.craftsStock[target], craftsAmt);
+      n.luxuryStock[target] = saturateAddI32(n.luxuryStock[target], luxuryAmt);
+      n.weaponStock[target] = saturateAddI32(n.weaponStock[target], weaponsAmt);
 
       // Immediate local supply-shock adjustment for huge dumps (e.g. 400 masterwork mugs).
       const pBase = target * NUM_CIV_COMMODITIES;
@@ -675,46 +707,46 @@ export function applyCivCommand(civ: CivWorldState, cmd: CivCommand, _events: Ci
           CIV_PRICE_MAX,
         );
       };
-      adjustImmediate(CivCommodityIndex.IRON, g.IRON ?? 0, n.ironStock[target] ?? 0);
-      adjustImmediate(CivCommodityIndex.GRAIN, g.GRAIN ?? 0, n.grainStock[target] ?? 0);
-      adjustImmediate(CivCommodityIndex.TIMBER, g.TIMBER ?? 0, n.timberStock[target] ?? 0);
-      adjustImmediate(CivCommodityIndex.CRAFTS, g.CRAFTS ?? 0, n.craftsStock[target] ?? 0);
-      adjustImmediate(CivCommodityIndex.LUXURY, g.LUXURY ?? 0, n.luxuryStock[target] ?? 0);
-      adjustImmediate(CivCommodityIndex.WEAPONS, g.WEAPONS ?? 0, n.weaponStock[target] ?? 0);
+      adjustImmediate(CivCommodityIndex.IRON, ironAmt, n.ironStock[target] ?? 0);
+      adjustImmediate(CivCommodityIndex.GRAIN, grainAmt, n.grainStock[target] ?? 0);
+      adjustImmediate(CivCommodityIndex.TIMBER, timberAmt, n.timberStock[target] ?? 0);
+      adjustImmediate(CivCommodityIndex.CRAFTS, craftsAmt, n.craftsStock[target] ?? 0);
+      adjustImmediate(CivCommodityIndex.LUXURY, luxuryAmt, n.luxuryStock[target] ?? 0);
+      adjustImmediate(CivCommodityIndex.WEAPONS, weaponsAmt, n.weaponStock[target] ?? 0);
 
-      if ((g.WEAPONS ?? 0) >= 5 || (g.IRON ?? 0) >= 10) {
+      if (weaponsAmt >= 5 || ironAmt >= 10) {
         addAttitudeModifier(civ, cmd.factionId, "SUPPLIED_STEEL", "Supplied Steel & Arms", 4, 168);
       }
-      if ((g.TIMBER ?? 0) > 0) {
+      if (timberAmt > 0) {
         for (const t of civ.treaties) {
           if (t.factionId === cmd.factionId && t.kind === "TIMBER_QUOTA") {
-            t.fulfilledThisSeason += g.TIMBER ?? 0;
+            t.fulfilledThisSeason += timberAmt;
           }
         }
       }
 
       // Credit 4-bucket civilization growth with harmonic diminishing returns on luxury/crafts.
-      if ((g.GRAIN ?? 0) > 0) {
-        n.subsistenceBucket[target] =
-          (n.subsistenceBucket[target] ?? 0) + Math.max(0, g.GRAIN ?? 0) * 4;
+      if (grainAmt > 0) {
+        n.subsistenceBucket[target] = saturateAddI32(n.subsistenceBucket[target], grainAmt * 4);
       }
-      const indDelivered =
-        Math.max(0, g.IRON ?? 0) + Math.max(0, g.TIMBER ?? 0) + Math.max(0, g.WEAPONS ?? 0);
+      const indDelivered = ironAmt + timberAmt + weaponsAmt;
       if (indDelivered > 0) {
-        n.industryBucket[target] = (n.industryBucket[target] ?? 0) + indDelivered * 5;
+        n.industryBucket[target] = saturateAddI32(n.industryBucket[target], indDelivered * 5);
       }
       const luxBasket: LuxuryBasketItem[] = [];
-      const craftChunks = Math.min(20, Math.max(0, Math.floor((g.CRAFTS ?? 0) / 5)));
+      const craftChunks = Math.min(20, Math.floor(craftsAmt / 5));
       for (let ci = 0; ci < craftChunks; ci++) {
         luxBasket.push({ category: "CRAFTS", value: 15 });
       }
-      const luxChunks = Math.min(20, Math.max(0, Math.floor((g.LUXURY ?? 0) / 2)));
+      const luxChunks = Math.min(20, Math.floor(luxuryAmt / 2));
       for (let li = 0; li < luxChunks; li++) {
         luxBasket.push({ category: "LUXURY", value: 20 });
       }
       if (luxBasket.length > 0) {
-        n.luxuryCultureBucket[target] =
-          (n.luxuryCultureBucket[target] ?? 0) + computeLuxuryCultureGain(luxBasket);
+        n.luxuryCultureBucket[target] = saturateAddI32(
+          n.luxuryCultureBucket[target],
+          computeLuxuryCultureGain(luxBasket),
+        );
       }
       recomputeNodeTier(n, target);
 
@@ -773,8 +805,12 @@ export function applyCivCommand(civ: CivWorldState, cmd: CivCommand, _events: Ci
     }
 
     case "ExpeditionDispatched": {
+      const target = cmd.targetNodeId;
+      if (!Number.isInteger(target) || target <= 0 || target >= n.nextId || n.alive[target] !== 1) {
+        break;
+      }
       const season = getSeasonForDay(civ.day);
-      const path = findCivGraphPath(civ, civ.fortressNodeId, cmd.targetNodeId, season, true);
+      const path = findCivGraphPath(civ, civ.fortressNodeId, target, season, true);
       let travel = 3;
       if (path !== null && path.length > 0) {
         travel = computeRemainingEtaDays(civ, path, civ.fortressNodeId, 0);
@@ -787,10 +823,10 @@ export function applyCivCommand(civ: CivWorldState, cmd: CivCommand, _events: Ci
       civ.expeditions.push({
         id: civ.nextPacketId++,
         mission: cmd.mission,
-        targetNodeId: cmd.targetNodeId,
+        targetNodeId: target,
         targetEdgeId: cmd.targetEdgeId ?? 0,
-        squadSize: Math.max(1, cmd.squadSize),
-        blocksInvested: cmd.blocksInvested ?? 0,
+        squadSize: Math.max(1, safeNonNegInt(cmd.squadSize)),
+        blocksInvested: safeNonNegInt(cmd.blocksInvested),
         daysRemaining: Math.max(1, Math.min(8, travel)),
         outbound: true,
         ...(cmd.outpostKind !== undefined ? { outpostKind: cmd.outpostKind } : {}),
@@ -894,6 +930,7 @@ export function applyCivCommand(civ: CivWorldState, cmd: CivCommand, _events: Ci
     case "SponsorFrontierMine": {
       const target = cmd.nodeId;
       if (target <= 0 || target >= n.nextId || n.alive[target] === 0) break;
+      if (!Number.isFinite(cmd.picksDelivered) || !Number.isFinite(cmd.drinkDelivered)) break;
       const picks = Math.max(0, Math.floor(cmd.picksDelivered));
       const drink = Math.max(0, Math.floor(cmd.drinkDelivered));
       if (picks === 0 && drink === 0) break;
@@ -914,15 +951,15 @@ export function applyCivCommand(civ: CivWorldState, cmd: CivCommand, _events: Ci
         });
       }
 
-      n.grainStock[target] = (n.grainStock[target] ?? 0) + drink * 2;
+      n.grainStock[target] = saturateAddI32(n.grainStock[target], drink * 2);
       n.unrest[target] = Math.max(0, (n.unrest[target] ?? 0) - Math.min(120, (picks + drink) * 5));
-      n.subsistenceBucket[target] = (n.subsistenceBucket[target] ?? 0) + drink * 12;
-      n.industryBucket[target] = (n.industryBucket[target] ?? 0) + picks * 20;
+      n.subsistenceBucket[target] = saturateAddI32(n.subsistenceBucket[target], drink * 12);
+      n.industryBucket[target] = saturateAddI32(n.industryBucket[target], picks * 20);
       const prevTier = n.nodeTier[target] ?? 1;
       const newTier = recomputeNodeTier(n, target);
       if (newTier > prevTier) {
-        n.pop[target] = (n.pop[target] ?? 0) + 25;
-        n.garrison[target] = (n.garrison[target] ?? 0) + 5;
+        n.pop[target] = saturateAddI32(n.pop[target], 25);
+        n.garrison[target] = saturateAddI32(n.garrison[target], 5);
       }
 
       const fac = n.factionId[target] ?? CivFactionId.DWARF;
@@ -940,27 +977,32 @@ export function applyCivCommand(civ: CivWorldState, cmd: CivCommand, _events: Ci
     case "InvestCivicProject": {
       const target = cmd.nodeId;
       if (target <= 0 || target >= n.nextId || n.alive[target] === 0) break;
+      if (!Number.isFinite(cmd.amount)) break;
       const amount = Math.max(0, Math.floor(cmd.amount));
       if (amount <= 0) break;
 
       const prevTier = n.nodeTier[target] ?? 1;
       switch (cmd.targetBucket) {
         case "SUBSISTENCE":
-          n.subsistenceBucket[target] = (n.subsistenceBucket[target] ?? 0) + amount;
-          n.grainStock[target] = (n.grainStock[target] ?? 0) + Math.floor(amount / 10);
+          n.subsistenceBucket[target] = saturateAddI32(n.subsistenceBucket[target], amount);
+          n.grainStock[target] = saturateAddI32(n.grainStock[target], Math.floor(amount / 10));
           break;
         case "INDUSTRY":
-          n.industryBucket[target] = (n.industryBucket[target] ?? 0) + amount;
-          n.ironStock[target] = (n.ironStock[target] ?? 0) + Math.floor(amount / 15);
+          n.industryBucket[target] = saturateAddI32(n.industryBucket[target], amount);
+          n.ironStock[target] = saturateAddI32(n.ironStock[target], Math.floor(amount / 15));
           break;
         case "LUXURY_CULTURE":
-          n.luxuryCultureBucket[target] =
-            (n.luxuryCultureBucket[target] ?? 0) +
-            computeLuxuryCultureGain([{ category: "CIVIC_PATRONAGE", value: amount }]);
+          n.luxuryCultureBucket[target] = saturateAddI32(
+            n.luxuryCultureBucket[target],
+            computeLuxuryCultureGain([{ category: "CIVIC_PATRONAGE", value: amount }]),
+          );
           break;
         case "INFRASTRUCTURE":
-          n.infrastructureBucket[target] = (n.infrastructureBucket[target] ?? 0) + amount;
-          n.garrison[target] = (n.garrison[target] ?? 0) + Math.max(1, Math.floor(amount / 25));
+          n.infrastructureBucket[target] = saturateAddI32(n.infrastructureBucket[target], amount);
+          n.garrison[target] = saturateAddI32(
+            n.garrison[target],
+            Math.max(1, Math.floor(amount / 25)),
+          );
           break;
         default:
           assertNever(cmd.targetBucket);
@@ -968,8 +1010,8 @@ export function applyCivCommand(civ: CivWorldState, cmd: CivCommand, _events: Ci
 
       const newTier = recomputeNodeTier(n, target);
       if (newTier > prevTier) {
-        n.pop[target] = (n.pop[target] ?? 0) + 25;
-        n.garrison[target] = (n.garrison[target] ?? 0) + 5;
+        n.pop[target] = saturateAddI32(n.pop[target], 25);
+        n.garrison[target] = saturateAddI32(n.garrison[target], 5);
         appendHistory(
           civ,
           "FOUNDING",
@@ -991,6 +1033,7 @@ export function applyCivCommand(civ: CivWorldState, cmd: CivCommand, _events: Ci
     }
 
     case "PostCivImportOrder": {
+      if (!Number.isFinite(cmd.quantity) || !Number.isFinite(cmd.premiumPct)) break;
       const qty = Math.max(0, Math.floor(cmd.quantity));
       if (qty <= 0) break;
       civ.importOrders.push({
@@ -1004,6 +1047,7 @@ export function applyCivCommand(civ: CivWorldState, cmd: CivCommand, _events: Ci
     }
 
     case "ReligiousStandingSignal": {
+      if (!Number.isFinite(cmd.reliquaryCount) || !Number.isFinite(cmd.desecrationCount)) break;
       civ.religiousStanding.reliquaryCount = Math.max(0, Math.floor(cmd.reliquaryCount));
       civ.religiousStanding.desecrationCount = Math.max(0, Math.floor(cmd.desecrationCount));
       civ.religiousStanding.hellCultActive = cmd.hellCultActive;
@@ -1195,10 +1239,10 @@ export function stepCivDay(civ: CivWorldState, commands: readonly CivCommand[]):
     if ((n.intact[sp.nodeId] ?? 1) === 1) {
       const nid = sp.nodeId;
       const bonusIron = 4;
-      n.ironStock[nid] = (n.ironStock[nid] ?? 0) + bonusIron;
+      n.ironStock[nid] = saturateAddI32(n.ironStock[nid], bonusIron);
       sp.bonusIronProduced += bonusIron;
-      n.industryBucket[nid] = (n.industryBucket[nid] ?? 0) + 10;
-      n.subsistenceBucket[nid] = (n.subsistenceBucket[nid] ?? 0) + 6;
+      n.industryBucket[nid] = saturateAddI32(n.industryBucket[nid], 10);
+      n.subsistenceBucket[nid] = saturateAddI32(n.subsistenceBucket[nid], 6);
       if (civ.day % 7 === 0) {
         if (sp.picksRemaining > 0) sp.picksRemaining -= 1;
         if (sp.drinkRemaining > 0) sp.drinkRemaining -= 1;
@@ -1207,8 +1251,8 @@ export function stepCivDay(civ: CivWorldState, commands: readonly CivCommand[]):
       const prevTier = n.nodeTier[nid] ?? 1;
       const newTier = recomputeNodeTier(n, nid);
       if (newTier > prevTier) {
-        n.pop[nid] = (n.pop[nid] ?? 0) + 25;
-        n.garrison[nid] = (n.garrison[nid] ?? 0) + 5;
+        n.pop[nid] = saturateAddI32(n.pop[nid], 25);
+        n.garrison[nid] = saturateAddI32(n.garrison[nid], 5);
         appendHistory(
           civ,
           "FOUNDING",
@@ -1232,27 +1276,29 @@ export function stepCivDay(civ: CivWorldState, commands: readonly CivCommand[]):
     for (let id = 1; id < totalNodes; id++) {
       if (n.alive[id] !== 1 || (n.intact[id] ?? 1) !== 1) continue;
       if ((n.grainStock[id] ?? 0) >= 40) {
-        n.subsistenceBucket[id] = (n.subsistenceBucket[id] ?? 0) + 3;
+        n.subsistenceBucket[id] = saturateAddI32(n.subsistenceBucket[id], 3);
       }
       if ((n.ironStock[id] ?? 0) >= 30 || (n.timberStock[id] ?? 0) >= 40) {
-        n.industryBucket[id] = (n.industryBucket[id] ?? 0) + 3;
+        n.industryBucket[id] = saturateAddI32(n.industryBucket[id], 3);
       }
       const luxItems: LuxuryBasketItem[] = [];
       if ((n.craftsStock[id] ?? 0) >= 20) luxItems.push({ category: "CRAFTS", value: 3 });
       if ((n.luxuryStock[id] ?? 0) >= 15) luxItems.push({ category: "LUXURY", value: 4 });
       if (luxItems.length > 0) {
-        n.luxuryCultureBucket[id] =
-          (n.luxuryCultureBucket[id] ?? 0) + computeLuxuryCultureGain(luxItems);
+        n.luxuryCultureBucket[id] = saturateAddI32(
+          n.luxuryCultureBucket[id],
+          computeLuxuryCultureGain(luxItems),
+        );
       }
       const infGain = (pavedIncident[id] ?? 0) * 3 + (n.beaconLevel[id] ?? 0) * 2;
       if (infGain > 0) {
-        n.infrastructureBucket[id] = (n.infrastructureBucket[id] ?? 0) + infGain;
+        n.infrastructureBucket[id] = saturateAddI32(n.infrastructureBucket[id], infGain);
       }
       const prevTier = n.nodeTier[id] ?? 1;
       const newTier = recomputeNodeTier(n, id);
       if (newTier > prevTier) {
-        n.pop[id] = (n.pop[id] ?? 0) + 20;
-        n.garrison[id] = (n.garrison[id] ?? 0) + 4;
+        n.pop[id] = saturateAddI32(n.pop[id], 20);
+        n.garrison[id] = saturateAddI32(n.garrison[id], 4);
         appendHistory(
           civ,
           "FOUNDING",

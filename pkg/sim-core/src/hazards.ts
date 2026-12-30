@@ -236,6 +236,7 @@ export function setTileGas(
 ): void {
   const { grid, hazards } = world;
   if (!inBounds(grid, x, y, z)) return;
+  if (!Number.isFinite(density)) return;
   const clamped = Math.max(0, Math.min(255, Math.floor(density)));
   const ci = chunkIndexForCoords(grid, x, y, z);
   const off = localOffset(x, y, z);
@@ -264,7 +265,7 @@ export function addTileGas(
   gasType: GasType,
   delta: number,
 ): void {
-  if (delta <= 0 || gasType === GasType.NONE) return;
+  if (!Number.isFinite(delta) || delta <= 0 || gasType === GasType.NONE) return;
   if (isTileGasBlocked(world, x, y, z)) return;
   const curType = getTileGasType(world, x, y, z);
   const curDensity = getTileGasDensity(world, x, y, z);
@@ -308,7 +309,12 @@ export function isTileSeeping(world: WorldState, x: number, y: number, z: number
 
 export function isTileFoulLiquid(world: WorldState, x: number, y: number, z: number): boolean {
   if (!inBounds(world.grid, x, y, z)) return false;
-  return world.hazards.foulWaterTiles.has(coordsToIndex(world.grid, x, y, z));
+  const tileIdx = coordsToIndex(world.grid, x, y, z);
+  if (!world.hazards.foulWaterTiles.has(tileIdx)) return false;
+  return (
+    getTileLiquidKindAt(world.grid, tileIdx) === LiquidKind.WATER &&
+    getTileLiquidAt(world.grid, tileIdx) > 0
+  );
 }
 
 export function getHazardSummary(world: WorldState): HazardSummary {
@@ -611,6 +617,21 @@ function stepGasDiffusion(world: WorldState, events: SimEvent[], callbacks: Haza
 
     const occupiedTiles = buildOccupiedTileSet(world);
     const strideXY = grid.chunksX * grid.chunksY;
+    const pendingTransfers: Array<{
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly gasType: GasType;
+      readonly amount: number;
+    }> = [];
+    const chunkFlags = new Map<
+      number,
+      {
+        readonly nonZeroTiles: number;
+        readonly chunkChanged: boolean;
+        readonly hasActiveExposure: boolean;
+      }
+    >();
 
     for (const chunkIdx of activeBatch) {
       const buf = hazards.gasChunks.get(chunkIdx);
@@ -699,7 +720,7 @@ function stepGasDiffusion(world: WorldState, events: SimEvent[], callbacks: Haza
               }
             }
 
-            // Vertical buoyancy / sinking.
+            // Vertical buoyancy / sinking (buffered to prevent single-tick multi-Z cascades).
             if (gType === GasType.FIREDAMP || gType === GasType.SPORES) {
               const nz = z + 1;
               if (
@@ -719,7 +740,7 @@ function stepGasDiffusion(world: WorldState, events: SimEvent[], callbacks: Haza
                     density -= transfer;
                     buf.gasDensity[off] = density;
                     if (density === 0) buf.gasType[off] = GasType.NONE;
-                    setTileGas(world, x, y, nz, gType, upDensity + transfer);
+                    pendingTransfers.push({ x, y, z: nz, gasType: gType, amount: transfer });
                     chunkChanged = true;
                   }
                 }
@@ -742,7 +763,7 @@ function stepGasDiffusion(world: WorldState, events: SimEvent[], callbacks: Haza
                     density -= transfer;
                     buf.gasDensity[off] = density;
                     if (density === 0) buf.gasType[off] = GasType.NONE;
-                    setTileGas(world, x, y, nz, gType, downDensity + transfer);
+                    pendingTransfers.push({ x, y, z: nz, gasType: gType, amount: transfer });
                     chunkChanged = true;
                   }
                 }
@@ -751,7 +772,7 @@ function stepGasDiffusion(world: WorldState, events: SimEvent[], callbacks: Haza
 
             if (density === 0) continue;
 
-            // Horizontal 4-way diffusion.
+            // Horizontal 4-way diffusion (buffered to avoid directional sweep bias).
             for (const [dx, dy] of CARDINAL_DIRS) {
               if (density < 4) break;
               const nx = x + dx;
@@ -771,7 +792,7 @@ function stepGasDiffusion(world: WorldState, events: SimEvent[], callbacks: Haza
                   density -= transfer;
                   buf.gasDensity[off] = density;
                   if (density === 0) buf.gasType[off] = GasType.NONE;
-                  setTileGas(world, nx, ny, z, gType, nDensity + transfer);
+                  pendingTransfers.push({ x: nx, y: ny, z, gasType: gType, amount: transfer });
                   chunkChanged = true;
                 }
               }
@@ -788,7 +809,18 @@ function stepGasDiffusion(world: WorldState, events: SimEvent[], callbacks: Haza
         }
       }
 
-      if (nonZeroTiles === 0) {
+      chunkFlags.set(chunkIdx, { nonZeroTiles, chunkChanged, hasActiveExposure });
+    }
+
+    for (const tr of pendingTransfers) {
+      addTileGas(world, tr.x, tr.y, tr.z, tr.gasType, tr.amount);
+    }
+
+    for (const chunkIdx of activeBatch) {
+      const buf = hazards.gasChunks.get(chunkIdx);
+      const st = chunkFlags.get(chunkIdx);
+      if (buf === undefined || st === undefined) continue;
+      if (st.nonZeroTiles === 0) {
         let hasAnyGas = false;
         for (let i = 0; i < CHUNK_VOLUME; i++) {
           if ((buf.gasDensity[i] ?? 0) > 0) {
@@ -799,10 +831,10 @@ function stepGasDiffusion(world: WorldState, events: SimEvent[], callbacks: Haza
         if (!hasAnyGas) {
           hazards.gasChunks.delete(chunkIdx);
           hazards.activeGasChunks.delete(chunkIdx);
-        } else if (chunkChanged || hasActiveExposure) {
+        } else if (st.chunkChanged || st.hasActiveExposure) {
           hazards.activeGasChunks.add(chunkIdx);
         }
-      } else if (chunkChanged || hasActiveExposure) {
+      } else if (st.chunkChanged || st.hasActiveExposure) {
         hazards.activeGasChunks.add(chunkIdx);
       }
     }
@@ -1278,6 +1310,27 @@ export function evaluateHydrostaticPressureAt(
   }
 }
 
+function getBarrierRuptureThreshold(world: WorldState, tileIdx: TileIndex): number {
+  const { grid, raws } = world;
+  const shape = getTileShapeAt(grid, tileIdx);
+  if (shape === TileShape.SOLID_WALL) {
+    const bx = indexToX(grid, tileIdx);
+    const by = indexToY(grid, tileIdx);
+    const bz = indexToZ(grid, tileIdx);
+    const matDef = getMaterialDef(raws, getTileMaterial(grid, bx, by, bz));
+    return matDef.hardness <= 1 ? 3 : 0;
+  }
+  if ((getTileFlagsAt(grid, tileIdx) & TileFlag.BARRIER_BLOCKS_FLUID) !== 0) {
+    const bId = getBuildingAtTile(world.buildings, tileIdx);
+    if (bId !== NO_BUILDING && isBuildingAlive(world.buildings, bId)) {
+      const bMat = asMaterialId(getU16(world.buildings.columns.materialId, bId));
+      const bMatDef = getMaterialDef(raws, bMat);
+      return bMatDef.materialClass === "WOOD" ? 3 : 6;
+    }
+  }
+  return 0;
+}
+
 function stepSeepingBarriers(
   world: WorldState,
   events: SimEvent[],
@@ -1294,11 +1347,17 @@ function stepSeepingBarriers(
       world.tickDiagnostics.seepingBarriersTicked++;
     }
 
+    const threshold = getBarrierRuptureThreshold(world, tileIdx);
+    if (threshold === 0) {
+      hazards.seepingBarriers.delete(tileIdx);
+      continue;
+    }
+
     const sx = indexToX(grid, entry.sourceTile);
     const sy = indexToY(grid, entry.sourceTile);
     const sz = indexToZ(grid, entry.sourceTile);
     const curHead = computeVerticalFluidHead(world, sx, sy, sz, entry.liquidKind);
-    if (curHead < 3) {
+    if (curHead < threshold) {
       hazards.seepingBarriers.delete(tileIdx);
       continue;
     }
@@ -1451,6 +1510,15 @@ export function purifyWaterTile(
 }
 
 function stepFoulWaterExposure(world: WorldState): void {
+  if (world.hazards.foulWaterTiles.size === 0) return;
+  for (const tileIdx of world.hazards.foulWaterTiles) {
+    if (
+      getTileLiquidKindAt(world.grid, tileIdx) !== LiquidKind.WATER ||
+      getTileLiquidAt(world.grid, tileIdx) === 0
+    ) {
+      world.hazards.foulWaterTiles.delete(tileIdx);
+    }
+  }
   if (world.hazards.foulWaterTiles.size === 0 || world.tick % 20 !== 0) return;
   const uc = world.units.columns;
   for (let rawId = 1; rawId < world.units.nextId; rawId++) {

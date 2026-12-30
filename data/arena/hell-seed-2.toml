@@ -4,6 +4,6 @@ world_seed = "202"
 embark_size = [64, 64, 96]
 governor = "HELL_INVASION"
 stop_tick = 25200
-season_hashes = ["2901b44e429e3aab"]
+season_hashes = ["d80a4e7c6ba0a2dc"]
 macro_interval = 200
 aquifer = true

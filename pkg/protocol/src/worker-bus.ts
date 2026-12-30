@@ -82,19 +82,34 @@ export function drainCommands(ring: CommandRingBuffer, maxCount = 256): Command[
   const out: Command[] = [];
   let tail = Atomics.load(ring.header, 1);
   const head = Atomics.load(ring.header, 0);
+  if (tail < 0 || tail >= ring.capacity || head < 0 || head >= ring.capacity) {
+    Atomics.store(ring.header, 1, 0);
+    return out;
+  }
+  let remaining = head >= tail ? head - tail : ring.capacity - tail + head;
+  const readByte = (pos: number): number => ring.payload[pos % ring.capacity] ?? 0;
 
-  while (tail !== head && out.length < maxCount) {
-    const readByte = (pos: number): number => ring.payload[pos % ring.capacity] ?? 0;
+  while (remaining > 0 && out.length < maxCount) {
+    if (remaining < 4) {
+      tail = head;
+      break;
+    }
     const len =
-      readByte(tail) |
-      (readByte(tail + 1) << 8) |
-      (readByte(tail + 2) << 16) |
-      (readByte(tail + 3) << 24);
+      (readByte(tail) |
+        (readByte(tail + 1) << 8) |
+        (readByte(tail + 2) << 16) |
+        (readByte(tail + 3) << 24)) >>>
+      0;
+    if (len === 0 || 4 + len > remaining) {
+      tail = head;
+      break;
+    }
     const buf = new Uint8Array(len);
     for (let i = 0; i < len; i++) {
       buf[i] = readByte(tail + 4 + i);
     }
     tail = (tail + 4 + len) % ring.capacity;
+    remaining -= 4 + len;
     try {
       const parsed: unknown = JSON.parse(textDecoder.decode(buf));
       out.push(validateCommand(parsed));
@@ -478,7 +493,8 @@ export function encodeSnapshotMetadataSafe(
       stocks: {},
     }),
   );
-  return minimal.byteLength <= maxBytes ? minimal : textEncoder.encode("{}");
+  if (minimal.byteLength <= maxBytes) return minimal;
+  return maxBytes >= 2 ? textEncoder.encode("{}") : new Uint8Array(0);
 }
 
 export function publishSnapshot(
@@ -525,9 +541,12 @@ export function publishSnapshot(
   const buildingById = new Map<number, (typeof buildings)[number]>();
   for (const b of buildings) buildingById.set(b.id, b);
 
-  const camX = Math.max(0, Math.min(Math.max(0, view.width - buf.viewCols), options.camX));
-  const camY = Math.max(0, Math.min(Math.max(0, view.height - buf.viewRows), options.camY));
-  const camZ = Math.max(0, Math.min(view.depth - 1, options.camZ));
+  const rawCamX = Number.isFinite(options.camX) ? Math.trunc(options.camX) : 0;
+  const rawCamY = Number.isFinite(options.camY) ? Math.trunc(options.camY) : 0;
+  const rawCamZ = Number.isFinite(options.camZ) ? Math.trunc(options.camZ) : 0;
+  const camX = Math.max(0, Math.min(Math.max(0, view.width - buf.viewCols), rawCamX));
+  const camY = Math.max(0, Math.min(Math.max(0, view.height - buf.viewRows), rawCamY));
+  const camZ = Math.max(0, Math.min(Math.max(0, view.depth - 1), rawCamZ));
 
   for (let row = 0; row < buf.viewRows; row++) {
     const wy = camY + row;
@@ -908,7 +927,28 @@ export function readSnapshot(buf: DoubleBufferedSnapshot): SnapshotFrame {
   const metaRaw = new Uint8Array(buf.sab, slotBase + metaLenOffsetBytes + 4, metaLen).slice();
   let meta: SnapshotMetadata;
   try {
-    meta = JSON.parse(textDecoder.decode(metaRaw)) as SnapshotMetadata;
+    const parsed: unknown = JSON.parse(textDecoder.decode(metaRaw));
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      Array.isArray(parsed) ||
+      !Array.isArray((parsed as Record<string, unknown>)["announcements"]) ||
+      !Array.isArray((parsed as Record<string, unknown>)["units"]) ||
+      !Array.isArray((parsed as Record<string, unknown>)["buildings"]) ||
+      !Array.isArray((parsed as Record<string, unknown>)["workOrders"]) ||
+      !Array.isArray((parsed as Record<string, unknown>)["relations"]) ||
+      !Array.isArray((parsed as Record<string, unknown>)["squads"]) ||
+      !Array.isArray((parsed as Record<string, unknown>)["zWatches"]) ||
+      typeof (parsed as Record<string, unknown>)["calendar"] !== "object" ||
+      (parsed as Record<string, unknown>)["calendar"] === null ||
+      typeof (parsed as Record<string, unknown>)["economy"] !== "object" ||
+      (parsed as Record<string, unknown>)["economy"] === null ||
+      typeof (parsed as Record<string, unknown>)["stocks"] !== "object" ||
+      (parsed as Record<string, unknown>)["stocks"] === null
+    ) {
+      throw new Error("Invalid SnapshotMetadata structure");
+    }
+    meta = parsed as SnapshotMetadata;
   } catch {
     meta = {
       tick: 0,
