@@ -743,6 +743,52 @@ function generateVerticalStackWorld(options: EmbarkOptions): WorldState {
 }
 
 /**
+ * Per-column surface Z for the single-cavern embark generator. Raw noise hills are relaxed
+ * (low columns are raised) until all 8-neighbour columns differ by at most 1 Z.
+ */
+function buildSurfaceHeights(
+  width: number,
+  height: number,
+  centerX: number,
+  centerY: number,
+  baseSurfaceZ: number,
+  minZ: number,
+  maxZ: number,
+  seedLow: number,
+): Int16Array {
+  const out = new Int16Array(width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const distCenter = Math.hypot(x - centerX, y - centerY);
+      const hillOffset =
+        distCenter < 9 ? 0 : Math.round((smoothNoise2D(x, y, 16, seedLow + 17) - 0.5) * 2);
+      out[y * width + x] = Math.max(minZ, Math.min(maxZ, baseSurfaceZ + hillOffset));
+    }
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const h = out[y * width + x] ?? minZ;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = x + dx;
+            const ny = y + dy;
+            if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+            if ((out[ny * width + nx] ?? h) < h - 1) {
+              out[ny * width + nx] = h - 1;
+              changed = true;
+            }
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
  * Deterministic seeded local embark generator producing layered rock strata,
  * ore/coal/clay veins, surface soil/trees, a surface brook, one subterranean
  * cavern layer (or the full 7-band 96-Z vertical stack when `depth >= 96`),
@@ -809,13 +855,23 @@ export function generateEmbarkWorld(options: EmbarkOptions): WorldState {
     brookYAtX[x] = Math.max(2, Math.min(height - 3, brookBaseY + wave));
   }
 
+  // Surface heightmap: gentle rolling hills, flat around the embark clearing, relaxed so
+  // 8-neighbour columns never differ by more than 1 Z (every step is climbable by a ramp).
+  const surfaceHeights = buildSurfaceHeights(
+    width,
+    height,
+    centerX,
+    centerY,
+    baseSurfaceZ,
+    cavernZ + 6,
+    depth - 2,
+    seedLow,
+  );
+
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       // Gentle rolling hills around baseSurfaceZ, flat around embark clearing.
-      const distCenter = Math.hypot(x - centerX, y - centerY);
-      const hillOffset =
-        distCenter < 9 ? 0 : Math.round((smoothNoise2D(x, y, 16, seedLow + 17) - 0.5) * 2);
-      const surfaceZ = Math.max(cavernZ + 6, Math.min(depth - 2, baseSurfaceZ + hillOffset));
+      const surfaceZ = surfaceHeights[y * width + x] ?? baseSurfaceZ;
       const by = brookYAtX[x] ?? brookBaseY;
       const inBrook = Math.abs(y - by) <= 1;
 
@@ -958,12 +1014,47 @@ export function generateEmbarkWorld(options: EmbarkOptions): WorldState {
   // Ensure a flat starter ramp/clearing connecting surface to edge for raids & dwarves.
   applyTileGeometryAndUpdateRegions(world, changes);
 
+  // Carve RAMP_UP tiles wherever a neighbouring surface column is exactly one Z higher so
+  // dwarves, livestock, and wildlife can walk between surface levels.
+  const rampChanges: typeof changes = [];
+  const rampTiles = new Set<number>();
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const h = surfaceHeights[y * width + x] ?? baseSurfaceZ;
+      let needsRamp = false;
+      for (let dy = -1; dy <= 1 && !needsRamp; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+          if ((surfaceHeights[ny * width + nx] ?? h) === h + 1) {
+            needsRamp = true;
+            break;
+          }
+        }
+      }
+      if (!needsRamp) continue;
+      rampTiles.add(y * width + x);
+      rampChanges.push({
+        x,
+        y,
+        z: h,
+        shape: TileShape.RAMP_UP,
+        materialId: loam,
+        naturalFlag: true,
+      });
+    }
+  }
+  if (rampChanges.length > 0) {
+    applyTileGeometryAndUpdateRegions(world, rampChanges);
+  }
+  const notRamp = (t: { x: number; y: number }): boolean => !rampTiles.has(t.y * width + t.x);
+
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const distCenter = Math.hypot(x - centerX, y - centerY);
-      const hillOffset =
-        distCenter < 9 ? 0 : Math.round((smoothNoise2D(x, y, 16, seedLow + 17) - 0.5) * 2);
-      const surfaceZ = Math.max(cavernZ + 6, Math.min(depth - 2, baseSurfaceZ + hillOffset));
+      const surfaceZ = surfaceHeights[y * width + x] ?? baseSurfaceZ;
       for (let z = 0; z < surfaceZ; z++) {
         setTileStratumLayer(
           world.grid,
@@ -979,10 +1070,14 @@ export function generateEmbarkWorld(options: EmbarkOptions): WorldState {
     }
   }
 
-  for (const w of waterTiles) {
+  for (const w of waterTiles.filter(
+    (t) => notRamp(t) || t.z !== (surfaceHeights[t.y * width + t.x] ?? -1),
+  )) {
     setTileLiquid(world.grid, w.x, w.y, w.z, 7);
   }
-  for (const m of mudTiles) {
+  for (const m of mudTiles.filter(
+    (t) => notRamp(t) || t.z !== (surfaceHeights[t.y * width + t.x] ?? -1),
+  )) {
     setTileSpatter(world.grid, m.x, m.y, m.z, SpatterFlag.MUD);
   }
 
@@ -995,10 +1090,8 @@ export function generateEmbarkWorld(options: EmbarkOptions): WorldState {
     if (Math.abs(ty - by) <= 1) continue;
     const distCenter = Math.hypot(tx - centerX, ty - centerY);
     if (distCenter < 6) continue;
-    const hillOffset =
-      distCenter < 9 ? 0 : Math.round((smoothNoise2D(tx, ty, 16, seedLow + 17) - 0.5) * 2);
-    const tz = Math.max(cavernZ + 6, Math.min(depth - 2, baseSurfaceZ + hillOffset));
-    if (!isTileWalkable(world.grid, tx, ty, tz)) continue;
+    const tz = surfaceHeights[ty * width + tx] ?? baseSurfaceZ;
+    if (!isTileWalkable(world.grid, tx, ty, tz) || rampTiles.has(ty * width + tx)) continue;
     const ti = coordsToIndex(world.grid, tx, ty, tz);
     if (world.surfacePlants.has(ti)) continue;
     setSurfacePlant(
@@ -1019,10 +1112,8 @@ export function generateEmbarkWorld(options: EmbarkOptions): WorldState {
     if (Math.abs(sy - by) <= 1) continue;
     const distCenter = Math.hypot(sx - centerX, sy - centerY);
     if (distCenter < 5) continue;
-    const hillOffset =
-      distCenter < 9 ? 0 : Math.round((smoothNoise2D(sx, sy, 16, seedLow + 17) - 0.5) * 2);
-    const sz = Math.max(cavernZ + 6, Math.min(depth - 2, baseSurfaceZ + hillOffset));
-    if (!isTileWalkable(world.grid, sx, sy, sz)) continue;
+    const sz = surfaceHeights[sy * width + sx] ?? baseSurfaceZ;
+    if (!isTileWalkable(world.grid, sx, sy, sz) || rampTiles.has(sy * width + sx)) continue;
     const ti = coordsToIndex(world.grid, sx, sy, sz);
     if (world.surfacePlants.has(ti)) continue;
     setSurfacePlant(world.surfacePlants, ti, SurfacePlantKind.SHRUB, plumpHelmet, 2);
@@ -1109,9 +1200,7 @@ export function generateEmbarkWorld(options: EmbarkOptions): WorldState {
       if (Math.abs(wy - by) <= 1) continue;
       const distCenter = Math.hypot(wx - centerX, wy - centerY);
       if (distCenter < 10) continue;
-      const hillOffset =
-        distCenter < 9 ? 0 : Math.round((smoothNoise2D(wx, wy, 16, seedLow + 17) - 0.5) * 2);
-      const wz = Math.max(cavernZ + 6, Math.min(depth - 2, baseSurfaceZ + hillOffset));
+      const wz = surfaceHeights[wy * width + wx] ?? baseSurfaceZ;
       if (!isTileWalkable(world.grid, wx, wy, wz)) continue;
       const ti = coordsToIndex(world.grid, wx, wy, wz);
       if (getBuildingAtTile(world.buildings, ti) !== 0) continue;

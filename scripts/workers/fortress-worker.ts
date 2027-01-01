@@ -16,11 +16,14 @@ import {
   translateSimEventsToCivCommands,
   type ZWatchConfig,
 } from "@adit/protocol";
-import { createStarterRawRegistry } from "@adit/raws";
+import { asTileIndex, asUnitId, createStarterRawRegistry } from "@adit/raws";
 import {
   deserializeWorld,
   generateEmbarkWorld,
   hashWorld,
+  indexToX,
+  indexToY,
+  indexToZ,
   serializeWorld,
   stepWorld,
   TICKS_PER_DAY,
@@ -110,9 +113,43 @@ let timePolicyConfig: TimePolicyConfig = {
   combatSlowdownDurationTicks: DEFAULT_COMBAT_SLOWDOWN_TICKS,
 };
 let tickAccumulator = 0;
+let lastTimerMs = 0;
+/** Dwarf Fortress pace: 100 sim ticks/sec at 1x => one 1200-tick day per ~12s wall clock. */
+const BASE_TICKS_PER_SECOND = 100;
+const MAX_STEPS_PER_TIMER = 64;
 const pendingIpcCommands: Command[] = [];
 const pendingBoundarySimCommands: SimCommand[] = [];
 const pendingDailyCivCommands: CivCommand[] = [];
+
+/**
+ * Lay down a starter "ALL" stockpile a few tiles east of the embark wagon so the crew
+ * immediately hauls the loose embark supplies instead of idling until the player acts.
+ */
+function seedStarterStockpile(w: WorldState): void {
+  const uc = w.units.columns;
+  let maxX = -1;
+  let minY = Number.POSITIVE_INFINITY;
+  let z = 0;
+  for (let rawId = 1; rawId < w.units.nextId; rawId++) {
+    const id = asUnitId(rawId);
+    if (uc.alive[id] === 0 || uc.creatureTypeId[id] !== w.dwarfCreatureTypeId) continue;
+    const ti = asTileIndex(uc.tileIndex[id] ?? 0);
+    maxX = Math.max(maxX, indexToX(w.grid, ti));
+    minY = Math.min(minY, indexToY(w.grid, ti));
+    z = indexToZ(w.grid, ti);
+  }
+  if (maxX < 0) return;
+  pendingBoundarySimCommands.push({
+    kind: "CreateStockpile",
+    x0: maxX + 3,
+    y0: minY,
+    z0: z,
+    x1: maxX + 5,
+    y1: minY + 2,
+    z1: z,
+    presetCode: "ALL",
+  });
+}
 
 function publish(): void {
   if (world === null || snapshotBuf === null) return;
@@ -207,6 +244,7 @@ self.onmessage = (event: MessageEvent<FortressWorkerInboundMsg>) => {
       aquifer: msg.aquifer,
       dwarfCount: msg.dwarfCount,
     });
+    seedStarterStockpile(world);
     commandRing = attachCommandRingBuffer(msg.commandRingSab);
     snapshotBuf = attachDoubleBufferedSnapshot(msg.snapshotSab);
     const centered = computeCenteredCameraForWorld(
@@ -222,14 +260,17 @@ self.onmessage = (event: MessageEvent<FortressWorkerInboundMsg>) => {
     const intervalMs = msg.tickIntervalMs ?? 20;
     if (intervalMs > 0) {
       timer = setInterval(() => {
+        const nowMs = performance.now();
+        const elapsedMs = Math.min(lastTimerMs === 0 ? intervalMs : nowMs - lastTimerMs, 250);
+        lastTimerMs = nowMs;
         if (!paused) {
           const eff =
             timePolicyState.combatSlowdownRemainingTicks > 0
               ? Math.min(timePolicyState.userSpeed, 0.25)
               : timePolicyState.userSpeed;
-          tickAccumulator += eff;
-          const steps = Math.floor(tickAccumulator);
-          tickAccumulator -= steps;
+          tickAccumulator += eff * BASE_TICKS_PER_SECOND * (elapsedMs / 1000);
+          const steps = Math.min(Math.floor(tickAccumulator), MAX_STEPS_PER_TIMER);
+          tickAccumulator = Math.min(tickAccumulator - steps, MAX_STEPS_PER_TIMER);
           for (let i = 0; i < steps; i++) {
             advanceOneTick();
             if (paused) break;
